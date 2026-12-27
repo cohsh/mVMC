@@ -2,6 +2,20 @@
 
 A numerical solver package for a wide range of quantum lattice models based on many-variable Variational Monte Carlo method
 
+## Using this fork
+
+The default branch, `main`, contains the stable version. The `develop` branch
+collects changes to the C solver, regression tests and research tools. Cite
+the exact revision and build settings when reporting numerical results.
+The [upstream project](https://github.com/issp-center-dev/mVMC) maintains
+the original releases. Changes in its development branch are evaluated
+individually in this fork.
+
+See the [validation guide](skills/mvmc-validation/SKILL.md) for checks on
+the sampled state, projection components and statistical precision.
+The [English manual](doc/en/source/index.rst) and
+[Japanese manual](doc/ja/source/index.rst) are available in the source tree.
+
 ### What is mVMC ?
 
 mVMC (many-variable Variational Monte Carlo method)
@@ -33,11 +47,12 @@ Hubbard model, Heisenberg model, Kondo lattice model, multi-orbital Hubbard mode
 ground-state energy, spin/charge structure factors, superconducting correlations, etc.
 
 
-## Requirement
+## Build requirements
 
-- C compiler (intel, Fujitsu, GNU, etc. ) 
-- ScaLAPACK library (intel MKL, Fujitsu, ATLAS, etc.) 
-- MPI library
+- C, C++11 and Fortran compilers, CMake, BLAS and LAPACK
+- MPI and OpenMP for parallel builds, with optional ScaLAPACK
+- Python and NumPy for regression tests
+- GMP and MPFR development files for optional high-precision refinement
 
 ## Install
 
