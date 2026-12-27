@@ -634,10 +634,8 @@ static int RunPowerLanczosGC(int outputIndex, MPI_Comm world_communicator,
     view.data.unsupported_amplitude_features |=
         MVMC_CLASSIC_KRYLOV_UNSUPPORTED_BACKFLOW;
   }
-#ifdef _pf_block_update
-  view.data.unsupported_amplitude_features |=
-      MVMC_CLASSIC_KRYLOV_UNSUPPORTED_BLOCK_UPDATE;
-#endif
+  /* The GC driver evaluates absolute amplitudes. It never constructs a
+   * delayed Pfaffian update, even when that backend is linked. */
   /* General pairing is a configuration domain, not an unsupported bit. */
   view.domain = iFlgOrbitalGeneral != 0 ? MVMC_KRYLOV_DOMAIN_GC_EVEN
                                         : MVMC_KRYLOV_DOMAIN_GC_BALANCED;

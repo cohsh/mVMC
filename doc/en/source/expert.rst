@@ -1024,8 +1024,8 @@ Keywords and parameters
    measurements are rejected. ``NQPFull`` remains a run-time value and is not
    fixed by this feature.
 
-   With ``NGrandCanonical=1``, build with ``PFAFFIAN_BLOCKED=OFF``
-   (the default). The estimator requires ``NLanczosMode=1``,
+   With ``NGrandCanonical=1``, the estimator evaluates absolute Pfaffians
+   regardless of the ``PFAFFIAN_BLOCKED`` build option. It requires ``NLanczosMode=1``,
    ``NLanczosStep=1``, ``NLanczosEstimatorMode=1``,
    ``NVMCCalMode=1``, ``NExUpdatePath=0``, and ``reweight=0``. Any other
    Lanczos setting, including the legacy estimator, is rejected when the input

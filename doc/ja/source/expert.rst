@@ -959,8 +959,7 @@ ModParaファイル (modpara.def)
    native model coupling、special update、Green関数測定は対象外です。
    ``NQPFull`` はruntime入力値であり、本機能では固定しません。
 
-   ``NGrandCanonical=1`` でこの推定器を使うには、``PFAFFIAN_BLOCKED=OFF``
-   （既定値）でビルドしてください。使用できるのは第1ステップのみです。
+   ``NGrandCanonical=1`` でこの推定器を使用できるのは第1ステップのみです。
    ``NLanczosMode=1``、``NLanczosStep=1``、``NLanczosEstimatorMode=1``、
    ``NVMCCalMode=1``、``NExUpdatePath=0``、``reweight=0`` が必要で、従来の
    estimatorを含むそれ以外のLanczos設定は入力読込み時に拒否します。補正状態は
