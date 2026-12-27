@@ -11,7 +11,8 @@ The [upstream project](https://github.com/issp-center-dev/mVMC) maintains
 the original releases. Changes in its development branch are evaluated
 individually in this fork.
 
-See the [validation guide](skills/mvmc-validation/SKILL.md) for checks on
+See the [research tools and agent skills](skills/README.md) for examples and
+the [validation guide](skills/mvmc-validation/SKILL.md) for checks on
 the sampled state, projection components and statistical precision.
 The [English manual](doc/en/source/index.rst) and
 [Japanese manual](doc/ja/source/index.rst) are available in the source tree.
