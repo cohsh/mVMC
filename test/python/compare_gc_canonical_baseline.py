@@ -7,7 +7,8 @@ import shutil
 import subprocess
 import sys
 
-from runtest_gc import mpi_command, write_fixture
+from regression import solver_command
+from runtest_gc import write_fixture
 
 
 OUTPUTS = (
@@ -34,8 +35,7 @@ def canonicalize_modpara(path):
 
 def run(binary, workdir, procs):
     command = [binary, "-e", "namelist.def", "initial.def"]
-    if procs > 1:
-        command = mpi_command(procs, command)
+    command = solver_command(procs, command)
     environment = os.environ.copy()
     environment["OMP_NUM_THREADS"] = "1"
     environment["OPENBLAS_NUM_THREADS"] = "1"

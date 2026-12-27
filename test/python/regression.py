@@ -51,8 +51,8 @@ def check_mpi_size(output, ranks):
         raise AssertionError("Expected {} MPI ranks, observed {}".format(ranks, sizes))
 
 
-def mpi_command(procs, command):
-    configured = os.environ.get("MVMC_MPIEXEC")
+def mpi_command(procs, command, *, launcher=None):
+    configured = launcher or os.environ.get("MVMC_MPIEXEC")
     if configured:
         launcher = [configured] if os.path.isfile(configured) else shlex.split(configured)
     else:
@@ -61,6 +61,16 @@ def mpi_command(procs, command):
         raise RuntimeError("MPI launcher was not found")
     flag = os.environ.get("MVMC_MPIEXEC_NUMPROC_FLAG") or "-np"
     return launcher + [flag, str(procs)] + command
+
+
+def solver_command(procs, command, *, launcher=None):
+    """Optionally launch one-rank MPI references on systems without singleton support."""
+    count = int(1 if procs is None else procs)
+    if count < 1:
+        raise ValueError("Expected a positive rank count")
+    if count == 1 and os.environ.get("MVMC_MPI_SINGLETON", "0") != "1":
+        return command
+    return mpi_command(count, command, launcher=launcher)
 
 
 def update_modpara(filename, updates):
@@ -95,4 +105,4 @@ def prepare_expert(data, work, updates=None, ranks=1):
     command = [str(Path.cwd().parents[1] / "src/mVMC/vmc.out"), "-e", "namelist.def"]
     if (work / "initial.def").is_file():
         command.append("initial.def")
-    return mpi_command(ranks, command) if int(ranks or 1) > 1 else command
+    return solver_command(ranks, command)

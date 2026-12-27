@@ -4,9 +4,20 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
+
+from regression import solver_command
 
 
 def main():
+    reference = ["vmc.out", "-e", "namelist.def"]
+    with patch.dict(os.environ, MVMC_MPI_SINGLETON="0", MVMC_MPIEXEC="launch",
+                    MVMC_MPIEXEC_NUMPROC_FLAG="-n"):
+        assert solver_command(None, reference) == reference
+        os.environ["MVMC_MPI_SINGLETON"] = "1"
+        for ranks in (1, 2):
+            assert solver_command(ranks, reference) == ["launch", "-n", str(ranks)] + reference
+        assert solver_command(1, reference, launcher="override")[0] == "override"
     drivers = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(dir=".") as tmp:
         root = Path(tmp).resolve()
@@ -32,7 +43,7 @@ def main():
             'esac\n'
         )
         solver.chmod(0o755)
-        env = dict(os.environ, PROBE_DATA=str(root / "probe.dat"),
+        env = dict(os.environ, MVMC_MPI_SINGLETON="0", PROBE_DATA=str(root / "probe.dat"),
                    PROBE_CONTROL=str(root / "equal.dat"))
         launcher = root / "launcher"
         launcher.write_text(

@@ -7,7 +7,7 @@ import subprocess
 
 import numpy as np
 
-from regression import check_mpi_size, prepare_expert, mpi_command
+from regression import check_mpi_size, prepare_expert, solver_command
 
 
 def read_vector(path):
@@ -68,8 +68,7 @@ def main():
         initial = data / ("zqp_opt.dat" if args.mode == "lanczos" else "initial.def")
         if args.mode == "lanczos" or initial.is_file():
             command.append(str(initial))
-        if args.ranks > 1:
-            command = mpi_command(args.ranks, command)
+        command = solver_command(args.ranks, command)
     if args.ranks > 1:
         result = subprocess.run(command, cwd=str(work), stdout=subprocess.PIPE,
                                 env=dict(os.environ, MVMC_TEST_REPORT_SIZE="1"),

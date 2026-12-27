@@ -50,6 +50,12 @@ cases and failures. Verify actual rank counts in the solver output.
 A label or name suffix alone misses some cases. Use one CTest process
 per build directory so fixtures can share resource locks.
 
+If multi-rank checks run but their single-process references fail in
+`MPI_Init`, use `MVMC_MPI_SINGLETON=1` for the MPI build. Drivers using
+`solver_command` will explicitly launch one rank for the reference.
+Keep the same inputs and numerical tolerances. When several launchers
+share a node, inspect CPU binding if unrelated tests time out together.
+
 ## Diagnose the first failure
 
 - A C compiler alone is insufficient. The [build](../../CMakeLists.txt) enables
