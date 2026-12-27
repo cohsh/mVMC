@@ -21,21 +21,14 @@
 
 #define EXPANDNAME( funcname, cblachar ) funcname##_##cblachar
 
-#define GENIMPL( ctype, cblachar ) \
-  void EXPANDNAME( updated_tdi_v_init, cblachar ) \
-    ( uint64_t  num_qp, \
-      uint64_t  nsite, \
-      uint64_t  norbs, \
-      uint64_t  nelec, \
-      ctype    *orbmat_base, \
-      int64_t   orbmat_stride, \
-      ctype    *invmat_base, \
-      int64_t   invmat_stride, \
-      int32_t  *eleidx, \
-      int32_t  *elespn, \
-      uint64_t  mmax, \
-      void     *objv[], \
-      void     *orbv[] ) \
+#define GENIMPL(ctype, cblachar) \
+  void EXPANDNAME(updated_tdi_v_init, cblachar)(MVMC_BLOCK_INIT_ARGS(ctype)) { \
+    EXPANDNAME(updated_tdi_v_prepare, cblachar)(num_qp, nsite, norbs, nelec, \
+        orbmat_base, orbmat_stride, invmat_base, invmat_stride, eleidx, elespn, \
+        mmax, objv, orbv, nullptr); \
+  } \
+  void EXPANDNAME(updated_tdi_v_prepare, cblachar)(MVMC_BLOCK_INIT_ARGS(ctype), \
+                                                   const ctype *canonical_pf) \
 { \
   OMP_PARALLEL_FOR_SHARED \
   for (int iqp = 0; iqp < num_qp; ++iqp) { \
@@ -48,7 +41,10 @@
     auto &cfg_i = objv(iqp, ctype)->elem_cfg; \
     for (int msi = 0; msi < nelec; ++msi) \
       cfg_i.at(msi) = eleidx[msi] + elespn[msi]*nsite; \
-    objv(iqp, ctype)->initialize(); \
+    /* Row-major InvM is already the column-major inverse for Xij. \
+     * Match the minus sign in updated_tdi_v_get_pfa for every slice. */ \
+    if (canonical_pf) objv(iqp, ctype)->Pfa = -canonical_pf[iqp]; \
+    else objv(iqp, ctype)->initialize(); \
   } \
 }
 // GENIMPL( float,    s )

@@ -24,9 +24,10 @@ extern "C" {
 
 #define EXPANDNAME( funcname, cblachar ) funcname##_##cblachar
 
-#define GENDEF( ctype, cblachar ) \
-   void EXPANDNAME( updated_tdi_v_init, cblachar ) \
-    ( uint64_t  num_qp, \
+/* The prepared variant reuses a complete canonical factorization.
+ * The original entry point still constructs its own inverse. */
+#define MVMC_BLOCK_INIT_ARGS(ctype) \
+    uint64_t  num_qp, \
       uint64_t  nsite, \
       uint64_t  norbs, \
       uint64_t  nelec, \
@@ -38,7 +39,12 @@ extern "C" {
       int32_t  *elespn, \
       uint64_t  mmax, \
       void     *objv[], \
-      void     *orbv[] );
+      void     *orbv[]
+
+#define GENDEF(ctype, suffix) \
+  void EXPANDNAME(updated_tdi_v_init, suffix)(MVMC_BLOCK_INIT_ARGS(ctype)); \
+  void EXPANDNAME(updated_tdi_v_prepare, suffix)(MVMC_BLOCK_INIT_ARGS(ctype), \
+                                                  const ctype *canonical_pf);
 
 // GENDEF( float,    s )
 GENDEF( double,   d )
