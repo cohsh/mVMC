@@ -1,0 +1,67 @@
+---
+name: mvmc-validation
+description: Trace and validate changes to the mVMC C solver, its MPI regression tests, and the statistical accuracy of fixed-state Monte Carlo measurements.
+---
+
+# Validate an mVMC calculation
+
+## Identify the calculation
+
+Read the effective Expert definitions, including initial parameter overrides.
+For Standard input, use the same build of `vmcdry.out` to inspect what StdFace generated.
+Check the model, particle and spin sectors, boundary signs, active transformations,
+orbital type, update path and requested operators against [the Expert manual](../../doc/en/source/expert.rst).
+Follow the dispatch in [vmcmain.c](../../src/mVMC/vmcmain.c) and the C files
+included by [vmcmain.h](../../src/mVMC/include/vmcmain.h).
+
+Record the source revision, dependency pins, build options, BLAS provider and
+thread counts. Use the configured CTest inventory to confirm which tests exist,
+which are disabled and how many processes they start. For a build with testing
+and MPI, a small selection from the build directory is
+
+```sh
+ctest -N -V -R '^(HubbardChain(_mpi)?|Regression_Nonfinite_Comparison)$'
+ctest --output-on-failure --no-tests=error -R '^(HubbardChain(_mpi)?|Regression_Nonfinite_Comparison)$'
+```
+
+Verify the actual process count from the solver or per-rank diagnostics.
+A test name ending in `_mpi` alone cannot distinguish a single process,
+several independent serial processes and an MPI group.
+In ordinary sampling, ranks in one inner group share a chain. Projection
+components are split during proposals and saved observations are split during
+measurement. Keep the chain identity and time index when combining estimates.
+
+## Locate a numerical discrepancy
+
+- Freeze the same parameters and configuration. Compare signed amplitudes
+  up to a common phase, then projected sums, the proposal ratio, the random
+  draw, the acceptance decision and the state after commit or rollback.
+- Separate a singular projection component from a zero total amplitude.
+  Use `ClassicPfaffianLegacyExecutionAB_Unit` to locate the partial-singularity
+  fixture. Check derivatives as well as values. An inverse may be unavailable
+  even when the derivative of the Pfaffian is finite.
+- For Green functions, preserve the original ordered site and spin labels.
+  Check repeated indices, transverse exchange and fermionic signs on a small
+  Fock basis. Read the support condition for split products in
+  [the algorithm manual](../../doc/en/source/algorithm.rst).
+- For stochastic reconfiguration, compare the same sample columns, total
+  weight, moments, active indices, diagonal shift, residual and parameter update.
+  A successful solver status cannot establish that the samples were complete.
+
+## Compare accuracy and cost
+
+For small systems use an enumerated expectation in the fixed trial state
+to test the estimator. Compare the exact ground state separately to assess
+variational quality. Remeasure the saved optimized parameters with independent
+seeds. The spread over optimization steps includes changes in the state.
+
+Report uncertainty per observable with autocorrelation and block-size checks.
+Preserve numerator and denominator together for reweighted estimates. Use
+[the output manual](../../doc/en/source/output.rst) for the Power-Lanczos
+autocorrelation convention and available diagnostics. A constant trace
+can indicate a frozen chain. Check sector visits and independent starts.
+
+Measure setup, equilibration, optimization, frozen measurement and output
+separately. Compare peak memory, actual proposals and wall time to the same
+preselected uncertainty targets, including a slow correlation function.
+Report inconclusive and failed runs alongside the successful ones.
