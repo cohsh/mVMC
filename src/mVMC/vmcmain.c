@@ -990,8 +990,20 @@ int main(int argc, char* argv[])
   MPI_Comm comm0 = MPI_COMM_WORLD, comm1 = MPI_COMM_WORLD,
            comm2 = MPI_COMM_WORLD;
 
+#if defined(_mpi_use) && defined(_OPENMP)
+  int provided;
+  if (MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided) != MPI_SUCCESS)
+    return EXIT_FAILURE;
+#else
   MPI_Init(&argc, &argv);
+#endif
   NThread = omp_get_max_threads();
+#if defined(_mpi_use) && defined(_OPENMP)
+  if (NThread > 1 && provided < MPI_THREAD_FUNNELED) {
+    fprintf(stderr, "Error: OpenMP requires MPI_THREAD_FUNNELED support.\n");
+    MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+  }
+#endif
 
   InitTimer();
   StartTimer(0);

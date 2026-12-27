@@ -37,21 +37,10 @@ double CalculateLogIP_real(double* const pfM, const int qpStart, const int qpEnd
 
 /* Calculate inner product <phi|L|x> */
 double  CalculateIP_real(double* const pfM, const int qpStart, const int qpEnd, MPI_Comm comm) {
-  const int qpNum = qpEnd-qpStart;
-  double ip=0.0+0.0*I, ip2;
-  int qpidx;
-  int size;
-  MPI_Comm_size(comm,&size);
-
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    ip += creal(QPFullWeight[qpidx+qpStart]) * pfM[qpidx];
-    //printf("DEBUG: qpidx =%d: %lf %lf   \n",qpidx,creal( QPFullWeight[qpidx+qpStart] ),creal(pfM[qpidx]));
-  }
-  if(size>1) {
-    MPI_Allreduce(&ip, &ip2, 1, MPI_DOUBLE, MPI_SUM, comm);
-    ip = ip2;
-  }
+  double ip = 0.0;
+  for (int q = 0; q < qpEnd - qpStart; ++q)
+    ip += creal(QPFullWeight[qpStart+q]) * pfM[q];
+  reduceProjection(&ip, MPI_DOUBLE, comm);
   return ip;
 }
 #endif

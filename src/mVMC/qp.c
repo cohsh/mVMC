@@ -142,6 +142,15 @@ void GCTestDumpSpinQP(MPI_Comm comm) {
 #endif
 
 
+/* Local Green estimators run on OpenMP workers with a complete sum.
+ * Only the sampler splits a projection across an MPI communicator. */
+static void reduceProjection(void *ip, MPI_Datatype type, MPI_Comm comm) {
+  if (comm == MPI_COMM_SELF) return;
+  int size;
+  MPI_Comm_size(comm, &size);
+  if (size > 1) MPI_Allreduce(MPI_IN_PLACE, ip, 1, type, MPI_SUM, comm);
+}
+
 /* Calculate logarithm of inner product <phi|L|x> */
 double complex CalculateLogIP_fcmp(double complex * const pfM, const int qpStart, const int qpEnd, MPI_Comm comm) {
   return clog(CalculateIP_fcmp(pfM, qpStart, qpEnd, comm));
@@ -149,21 +158,10 @@ double complex CalculateLogIP_fcmp(double complex * const pfM, const int qpStart
 
 /* Calculate inner product <phi|L|x> */
 double complex CalculateIP_fcmp(double complex * const pfM, const int qpStart, const int qpEnd, MPI_Comm comm) {
-  const int qpNum = qpEnd-qpStart;
-  double complex ip=0.0+0.0*I, ip2;
-  int qpidx;
-  int size;
-  MPI_Comm_size(comm,&size);
-
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    ip += QPFullWeight[qpidx+qpStart] * pfM[qpidx];
-    //printf("DEBUG: qpidx =%d: %lf %lf   \n",qpidx,creal( QPFullWeight[qpidx+qpStart] ),creal(pfM[qpidx]));
-  }
-  if(size>1) {
-    MPI_Allreduce(&ip, &ip2, 1, MPI_DOUBLE_COMPLEX, MPI_SUM, comm);
-    ip = ip2;
-  }
+  double complex ip = 0.0;
+  for (int q = 0; q < qpEnd - qpStart; ++q)
+    ip += QPFullWeight[qpStart+q] * pfM[q];
+  reduceProjection(&ip, MPI_DOUBLE_COMPLEX, comm);
   return ip;
 }
 
