@@ -914,16 +914,21 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     }
 
     SamplerRepairMeasureFinish(sample, w, creal(e), 0);
-    accumulateMeasurement(&batch, sample, &s, ip, w, e);
     if (NVMCCalMode == 1) {
       StartTimer(42);
       /* Calculate Green Function */
 #ifdef _DEBUG_VMCCAL
       fprintf(stdout, "Debug: Start: CalcGreenFunc\n");
 #endif
-      CalculateGreenFunc(w,ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
+      const int valid = CalculateGreenFunc(w,ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
       StopTimer(42);
-
+      if (batch.require_complete && !valid) {
+        batch.error = "nonfinite Green function";
+        continue;
+      }
+    }
+    accumulateMeasurement(&batch, sample, &s, ip, w, e);
+    if (NVMCCalMode == 1) {
       if(NLanczosMode>0){
 #ifdef _DEBUG_VMCCAL
   fprintf(stdout, "Debug: Start: Lanczos\n");

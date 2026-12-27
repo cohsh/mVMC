@@ -26,6 +26,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #include "calgrn.h"
+#include "finite_complex.h"
 #ifndef _CALGRN_SRC
 #define _CALGRN_SRC
 
@@ -50,7 +51,7 @@ static int DirectGreenAllowed(const int *row, int pairs) {
   return 1;
 }
 
-void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int *eleCfg,
+int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int *eleCfg,
                         int *eleNum, int *eleProjCnt, const double complex *rbmCnt) {
 
   int idx,idx0,idx1;
@@ -68,6 +69,7 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
   double weight;
   int maxNBodyG = (NBodyGMaxN > 2) ? NBodyGMaxN : 2;
   int needNBodyRWork = (NNBodyG > 0 && NBodyGMaxN > 2);
+  int invalid = 0;
 
 
 
@@ -77,7 +79,7 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
   //RequestWorkSpaceThreadComplex(NQPFull+2*Nsize);
   /* GreenFunc1: NQPFull, GreenFunc2/NBodyG: NQPFull+maxNBodyG*Nsize */
 
-#pragma omp parallel default(shared)		\
+#pragma omp parallel default(shared) reduction(|:invalid) \
   private(myRBMCntNew, myEleIdx,myEleNum,myProjCntNew,myRsi,myRsj,myBuffer,myRWork,idx)
   {
     myEleIdx = GetWorkSpaceThreadInt(Nsize);
@@ -149,11 +151,13 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
     #pragma omp for private(idx) nowait
     for(idx=0;idx<NCisAjs;idx++) {
       PhysCisAjs[idx] += w*LocalCisAjs[idx];
+      invalid |= !finite_complex(PhysCisAjs[idx]);
     }
 
     #pragma omp for private(idx) nowait
     for (idx=0;idx<NCisAjsCktAltDC;idx++) {
       PhysCisAjsCktAltDC[idx] += w*LocalCisAjsCktAltDC[idx];
+      invalid |= !finite_complex(PhysCisAjsCktAltDC[idx]);
     }
 
     #pragma omp master
@@ -164,6 +168,7 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
       idx0 = CisAjsCktAltIdx[idx][0];
       idx1 = CisAjsCktAltIdx[idx][1];
       PhysCisAjsCktAlt[idx] += w*LocalCisAjs[idx0]*conj(LocalCisAjs[idx1]);// TBC conj ok?
+      invalid |= !finite_complex(PhysCisAjsCktAlt[idx]);
     }
 
     #pragma omp master
@@ -190,7 +195,10 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
         weight += tmp*(double)myEleNum[rsi];
       }
       #pragma omp single
-      PhysTwist[idx] += w*cexp(I*two_pi*weight);
+      {
+        PhysTwist[idx] += w*cexp(I*two_pi*weight);
+        invalid |= !finite_complex(PhysTwist[idx]);
+      }
     }
 
     #pragma omp for private(idx,k,offset,nbody,tmp) schedule(dynamic)
@@ -205,6 +213,7 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
                        eleProjCnt,rbmCnt,myRBMCntNew,myBuffer,
                        myProjCntNew,myRWork);
       PhysNBodyG[idx] += w*tmp;
+      invalid |= !finite_complex(PhysNBodyG[idx]);
     }
 
     #pragma omp master
@@ -214,7 +223,7 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
   ReleaseWorkSpaceThreadInt();
   ReleaseWorkSpaceThreadComplex();
   if (needNBodyRWork) ReleaseWorkSpaceThreadDouble();
-  return;
+  return !invalid;
 }
 
 
