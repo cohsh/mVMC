@@ -13,12 +13,6 @@ the Free Software Foundation, either version 3 of the License, or
 #include <limits.h>
 #include <stddef.h>
 
-/* A null spin array denotes the spin-major layout used by the classic
- * state and Krylov evaluators. The FSZ sampler supplies explicit spins. */
-static int orbital(int i, int sites, int half, const int *idx, const int *spin) {
-  return idx[i] + sites * (spin ? spin[i] : i >= half);
-}
-
 MVMCPfaffianStatus mvmc_build_projection_matrix(
     int nsite, int nsize, const int *idx, const int *spin,
     const double *slater, double *matrix,
@@ -36,9 +30,9 @@ MVMCPfaffianStatus mvmc_build_projection_matrix(
   }
   const int half = nsize / 2;
   for (int col = 0; col < nsize; ++col) {
-    const size_t base = (size_t)orbital(col, nsite, half, idx, spin) * (2 * nsite);
+    const size_t base = (size_t)mvmc_occupied_orbital(col, nsite, half, idx, spin) * (2 * nsite);
     for (int row = 0; row < nsize; ++row) {
-      const size_t input = base + orbital(row, nsite, half, idx, spin);
+      const size_t input = base + mvmc_occupied_orbital(row, nsite, half, idx, spin);
       const size_t output = (size_t)col * nsize + row;
       if (matrix) matrix[output] = -slater[input];
       else zmatrix[output] = -zslater[input];

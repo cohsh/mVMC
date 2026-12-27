@@ -39,7 +39,7 @@ int getLWork_fcmp_dim(int nDim);
 /* For fixed-Sz sampling and measurement. A zero PfM slot has no
  * inverse. Its transitions must use the absolute proposed amplitude. */
 int RebuildCanonicalRange(const int *idx, int start, int end, int real_mode);
-double complex ClassicProposalPfaffian(const int *idx, int qp, int real_mode);
+double complex ClassicProposalPfaffian(const int *idx, const int *spin, int qp, int real_mode);
 
 int CalculateMAll_fcmp(const int *eleIdx, const int qpStart, const int qpEnd);
 int CalculateMAll_real(const int *eleIdx, const int qpStart, const int qpEnd);

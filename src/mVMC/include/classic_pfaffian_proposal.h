@@ -19,6 +19,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <stdint.h>
 #include "matrix.h"
+#include "classic_pfaffian_matrix.h"
 
 #if MVMC_PROPOSAL_REAL
 #define PF_VALUE double
@@ -106,38 +107,45 @@ static PF_VALUE PF_PATH(ClassicManyRowRatio)(
 /* idx already contains all moves. A zero component has no inverse and may
  * become nonzero at the destination. Rebuild only that component, retaining
  * the fast ratios for the regular terms of the same projected state. */
-static inline PF_VALUE PF_PATH(ClassicProposalComponent)(
-    int local, int global, const int *idx, int n, const int *rows,
-    PF_VALUE *vec, double *rwork) {
+static inline PF_VALUE PF_PATH(ProposalForRows)(
+    int local, int global, const int *idx, const int *spin,
+    int n, const int *rows, PF_VALUE *vec, PF_VALUE *second, double *rwork) {
   const PF_VALUE pf = PF_PATH(PfM)[local];
-  if (pf == 0.0) return ClassicProposalPfaffian(idx, global, MVMC_PROPOSAL_REAL);
+  if (pf == 0.0) return ClassicProposalPfaffian(idx, spin, global, MVMC_PROPOSAL_REAL);
   const PF_VALUE *slater = PF_PATH(SlaterElm) + (size_t)global*Nsite2*Nsite2;
   const PF_VALUE *inv = PF_PATH(InvM) + (size_t)local*Nsize*Nsize;
   const int a = rows[0];
   const PF_VALUE *inv_a = inv + (size_t)a*Nsize;
   if (n == 1 || (n == 2 && a == rows[1])) {
-    const int site = idx[a] + (a/Ne)*Nsite;
+    const int site = mvmc_occupied_orbital(a, Nsite, Ne, idx, spin);
     const PF_VALUE *v = slater + (size_t)site*Nsite2;
     PF_VALUE ratio = 0.0;
+    /* Preserve the two contiguous spin runs of the fixed-Sz reduction. */
+    if (spin) {
 #pragma omp simd reduction(+:ratio)
-    for (int j = 0; j < Ne; ++j) ratio += inv_a[j] * v[idx[j]];
+      for (int j = 0; j < Nsize; ++j)
+        ratio += inv_a[j] * v[mvmc_occupied_orbital(j, Nsite, Ne, idx, spin)];
+    } else {
 #pragma omp simd reduction(+:ratio)
-    for (int j = Ne; j < Nsize; ++j) ratio += inv_a[j] * v[idx[j]+Nsite];
+      for (int j = 0; j < Ne; ++j) ratio += inv_a[j] * v[idx[j]];
+#pragma omp simd reduction(+:ratio)
+      for (int j = Ne; j < Nsize; ++j) ratio += inv_a[j] * v[idx[j]+Nsite];
+    }
     return -ratio*pf;
   }
 
   for (int k = 0; k < n; ++k) {
-    const int site = idx[rows[k]] + (rows[k]/Ne)*Nsite;
+    const int site = mvmc_occupied_orbital(rows[k], Nsite, Ne, idx, spin);
     const PF_VALUE *v = slater + (size_t)site*Nsite2;
-    PF_VALUE *target = vec + (size_t)k*Nsize;
+    PF_VALUE *target = k == 1 && second ? second : vec + (size_t)k*Nsize;
 #pragma omp simd
-    for (int i = 0; i < Nsize; ++i) target[i] = v[idx[i] + (i/Ne)*Nsite];
+    for (int i = 0; i < Nsize; ++i) target[i] = v[mvmc_occupied_orbital(i, Nsite, Ne, idx, spin)];
   }
   if (n > 2) return PF_PATH(ClassicManyRowRatio)(n, rows, inv, vec, rwork)*pf;
 
   const int b = rows[1];
   const PF_VALUE *inv_b = inv + (size_t)b*Nsize;
-  const PF_VALUE *vec_b = vec + Nsize;
+  const PF_VALUE *vec_b = second ? second : vec + Nsize;
   PF_VALUE pa = 0.0, pb = 0.0, qa = 0.0, qb = 0.0;
 #pragma omp simd reduction(+:pa,pb,qa,qb)
   for (int i = 0; i < Nsize; ++i) {
@@ -150,150 +158,144 @@ static inline PF_VALUE PF_PATH(ClassicProposalComponent)(
   return (inv_a[b]*vec_b[a] + inv_a[b]*bMa + pa*qb - pb*qa)*pf;
 }
 
-void PF_PATH(CalculateNewPfM)(int ma, int s, PF_VALUE *out, const int *idx,
-                              int start, int end) {
-  const int row = ma + s*Ne;
-  for (int q = start; q < end; ++q)
-    out[q-start] = PF_PATH(ClassicProposalComponent)(q-start, q, idx, 1, &row, NULL, NULL);
+static inline PF_VALUE PF_PATH(ClassicProposalComponent)(
+    int local, int global, const int *idx, int n, const int *rows,
+    PF_VALUE *vec, double *rwork) {
+  return PF_PATH(ProposalForRows)(local, global, idx, NULL, n, rows, vec, NULL, rwork);
 }
 
-void PF_PATH(CalculateNewPfM2)(int ma, int s, PF_VALUE *out, const int *idx,
-                               int start, int end) {
-  if (NThread == 1 || end - start <= 1) {
-    PF_PATH(CalculateNewPfM)(ma, s, out, idx, start, end);
-    return;
+/* The caller has already moved both site and spin labels. A repeated
+ * electron only changes one row. Operators supply private scratch, while
+ * a parallel sampler borrows one buffer per worker. */
+static void PF_PATH(ProposeRows)(int a, int b, const int *idx, const int *spin,
+    int start, int end, PF_VALUE *out, PF_VALUE *scratch, int threaded) {
+  if (start == end) return;
+  const int rows[] = {a, b};
+  const int n = b < 0 || a == b ? 1 : 2;
+  const int length = n == 2 ? 2*Nsize : 0;
+  if (threaded && length) PF_WORK(RequestWorkSpaceThread)(length);
+  if (!threaded || NThread == 1 || end - start == 1) {
+    if (threaded && length) scratch = PF_WORK(GetWorkSpaceThread)(length);
+    for (int q = 0; q < end-start; ++q)
+      out[q] = PF_PATH(ProposalForRows)(q, start+q, idx, spin, n, rows, scratch, NULL, NULL);
+  } else {
+#pragma omp parallel
+    {
+      PF_VALUE *vec = length ? PF_WORK(GetWorkSpaceThread)(length) : NULL;
+#pragma omp for
+      for (int q = 0; q < end-start; ++q)
+        out[q] = PF_PATH(ProposalForRows)(q, start+q, idx, spin, n, rows, vec, NULL, NULL);
+    }
   }
-  const int row = ma + s*Ne;
-#pragma omp parallel for
-  for (int q = 0; q < end-start; ++q)
-    out[q] = PF_PATH(ClassicProposalComponent)(q, start+q, idx, 1, &row, NULL, NULL);
+  if (threaded && length) PF_WORK(ReleaseWorkSpaceThread)();
 }
+
+/* The legacy serial and parallel entry points differ only in scheduling.
+ * With explicit spins the particle index already identifies the full row. */
+#define MVMC_ONE_ROW(name, explicit_name, threaded) \
+  void PF_PATH(name)(int m, int s, PF_VALUE *out, const int *idx, int lo, int hi) { \
+    PF_PATH(ProposeRows)(m+s*Ne, -1, idx, NULL, lo, hi, out, NULL, threaded); \
+  } \
+  void PF_PATH(explicit_name)(int m, int s, PF_VALUE *out, const int *idx, \
+                               const int *spin, int lo, int hi) { \
+    (void)s; \
+    PF_PATH(ProposeRows)(m, -1, idx, spin, lo, hi, out, NULL, threaded); \
+  }
+
+MVMC_ONE_ROW(CalculateNewPfM, CalculateNewPfM_fsz, 0)
+MVMC_ONE_ROW(CalculateNewPfM2, CalculateNewPfM2_fsz, 1)
+#undef MVMC_ONE_ROW
 
 void PF_TWO(CalculateNewPfMTwo)(int ma, int s, int mb, int t, PF_VALUE *out,
                                  const int *idx, int start, int end, PF_VALUE *vec) {
-  const int rows[] = {ma + s*Ne, mb + t*Ne};
-  for (int q = 0; q < end-start; ++q)
-    out[q] = PF_PATH(ClassicProposalComponent)(q, start+q, idx, 2, rows, vec, NULL);
+  PF_PATH(ProposeRows)(ma+s*Ne, mb+t*Ne, idx, NULL, start, end, out, vec, 0);
 }
 
 void PF_TWO(CalculateNewPfMTwo2)(int ma, int s, int mb, int t, PF_VALUE *out,
                                   const int *idx, int start, int end) {
-  if (end == start) return;
-  PF_WORK(RequestWorkSpaceThread)(2*Nsize);
-  if (NThread == 1 || end - start == 1) {
-    PF_TWO(CalculateNewPfMTwo)(ma, s, mb, t, out, idx, start, end,
-                              PF_WORK(GetWorkSpaceThread)(2*Nsize));
-  } else {
-    const int rows[] = {ma + s*Ne, mb + t*Ne};
-#pragma omp parallel
-    {
-      PF_VALUE *vec = PF_WORK(GetWorkSpaceThread)(2*Nsize);
-#pragma omp for
-      for (int q = 0; q < end-start; ++q)
-        out[q] = PF_PATH(ClassicProposalComponent)(q, start+q, idx, 2, rows, vec, NULL);
-    }
-  }
-  PF_WORK(ReleaseWorkSpaceThread)();
+  PF_PATH(ProposeRows)(ma+s*Ne, mb+t*Ne, idx, NULL, start, end, out, NULL, 1);
+}
+
+void PF_PATH(CalculateNewPfMTwo_fsz)(int a, int s, int b, int t, PF_VALUE *out,
+    const int *idx, const int *spin, int start, int end, PF_VALUE *vec) {
+  (void)s; (void)t;
+  PF_PATH(ProposeRows)(a, b, idx, spin, start, end, out, vec, 0);
+}
+
+void PF_PATH(CalculateNewPfMTwo2_fsz)(int a, int s, int b, int t, PF_VALUE *out,
+    const int *idx, const int *spin, int start, int end) {
+  (void)s; (void)t;
+  PF_PATH(ProposeRows)(a, b, idx, spin, start, end, out, NULL, 1);
+}
+
+void PF_PATH(calculateNewPfMTwo_child_fsz)(int a, int s, int b, int t, PF_VALUE *out,
+    const int *idx, const int *spin, int start, int end, int q,
+    PF_VALUE *v, PF_VALUE *w) {
+  (void)s; (void)t; (void)end;
+  const int rows[] = {a, b};
+  out[q] = PF_PATH(ProposalForRows)(q, start+q, idx, spin, 2, rows, v, w, NULL);
 }
 
 /* The accepted state uses the same skew updates for both scalar types.
  * Only regular endpoints reach these inverse kernels in ordinary VMC. */
-void PF_PATH(updateMAll_child)(const int ma, const int s, const int *eleIdx,
-                      const int qpStart, const int qpEnd, const int qpidx,
-                      PF_VALUE *vec1, PF_VALUE *vec2) {
-  #pragma procedure serial
-  (void)qpEnd;
-  const int msa = ma+s*Ne;
-  const int rsa = eleIdx[msa] + s*Nsite;
-  const int nsize = Nsize; /* optimization for Kei */
+static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
+    const int *spin, int global, int local, PF_VALUE *product, PF_VALUE *scaled) {
+  const size_t n = (size_t)Nsize;
+  const PF_VALUE *v = PF_PATH(SlaterElm) +
+      ((size_t)global*Nsite2 + site)*Nsite2;
+  PF_VALUE *inverse = PF_PATH(InvM) + (size_t)local*n*n;
+  PF_VALUE *pivot = inverse + (size_t)row*n;
+  for (size_t i = 0; i < n; ++i) product[i] = 0;
 
-  int msi,msj,rsj;
-
-  const PF_VALUE *sltE_a; /* update elements of msa-th row */
-  PF_VALUE sltE_aj;
-  PF_VALUE *invM;
-  PF_VALUE *invM_i,*invM_j,*invM_a;
-
-  PF_VALUE vec1_i,vec2_i;
-  PF_VALUE invVec1_a;
-  PF_VALUE tmp;
-
-  sltE_a = PF_PATH(SlaterElm) + (size_t)(qpidx+qpStart)*Nsite2*Nsite2 + rsa*Nsite2;
-
-  invM = PF_PATH(InvM) + (size_t)qpidx*Nsize*Nsize;
-  invM_a = invM + msa*Nsize;
-
-  #pragma omp simd
-  for(msi=0;msi<nsize;msi++) vec1[msi] = 0.0;
-
-  /* Calculate vec1[i] = sum_j invM[i][j] sltE[a][j] */
-  /* Note that invM[i][j] = -invM[j][i] */
-  #pragma loop noalias
-  for(msj=0;msj<nsize;msj++) {
-    rsj = eleIdx[msj] + (msj/Ne)*Nsite;
-    sltE_aj = sltE_a[rsj];
-    invM_j = invM + msj*Nsize;
-
-    #pragma omp simd
-    for(msi=0;msi<nsize;msi++) {
-      vec1[msi] += -invM_j[msi] * sltE_aj;
-    }
+  /* Form the matrix-vector product by rows using skew symmetry. */
+  for (int j = 0; j < Nsize; ++j) {
+    const PF_VALUE entry = v[mvmc_occupied_orbital(j, Nsite, Ne, idx, spin)];
+    const PF_VALUE *line = inverse + (size_t)j*n;
+#pragma omp simd
+    for (size_t i = 0; i < n; ++i) product[i] -= line[i] * entry;
   }
-
-  /* Update Pfaffian */
-  tmp = vec1[msa];
-  PF_PATH(PfM)[qpidx] *= -tmp;
-  invVec1_a = -1.0/tmp;
-
-  /* Scale the inverse row by the reciprocal update ratio. */
-  #pragma loop noalias
-  #pragma omp simd
-  for(msi=0;msi<nsize;msi++) {
-    vec2[msi] = invM_a[msi] * invVec1_a;
+  const PF_VALUE ratio = -product[row];
+  PF_PATH(PfM)[local] *= ratio;
+  const PF_VALUE reciprocal = 1.0 / ratio;
+  for (size_t i = 0; i < n; ++i) scaled[i] = pivot[i] * reciprocal;
+  for (size_t i = 0; i < n; ++i) {
+    PF_VALUE *line = inverse + i*n;
+    const PF_VALUE a = product[i], b = scaled[i];
+#pragma omp simd
+    for (size_t j = 0; j < n; ++j)
+      line[j] += a * scaled[j] - product[j] * b;
+    line[row] -= b;
   }
-
-  /* Update the inverse. */
-  #pragma loop noalias
-  for(msi=0;msi<nsize;msi++) {
-    invM_i = invM + msi*Nsize;
-    vec1_i = vec1[msi];
-    vec2_i = vec2[msi];
-
-    #pragma omp simd
-    for(msj=0;msj<nsize;msj++) {
-      invM_i[msj] += vec1_i * vec2[msj] - vec1[msj] * vec2_i;
-    }
-
-    invM_i[msa] -= vec2_i;
-  }
-
-  #pragma loop noalias
-  #pragma omp simd
-  for(msj=0;msj<nsize;msj++) {
-    invM_a[msj] += vec2[msj];
-  }
-
-  return;
+  for (size_t j = 0; j < n; ++j) pivot[j] += scaled[j];
 }
 
-void PF_TWO(updateMAllTwo_child)(const int ma, const int s, const int mb, const int t,
-                         const int raOld, const int rbOld,
-                         const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
-                         PF_VALUE *vecP, PF_VALUE *vecQ, PF_VALUE *vecS, PF_VALUE *vecT) {
-  (void)qpEnd;
-  #pragma procedure serial
-  const int msa = ma+s*Ne;
-  const int msb = mb+t*Ne;
+void PF_PATH(updateMAll_child)(int ma, int s, const int *idx, int start,
+                               int end, int q, PF_VALUE *first, PF_VALUE *second) {
+  (void)end;
+  const int row = ma + s*Ne;
+  PF_PATH(UpdateSingleRow)(row, idx[row] + s*Nsite, idx, NULL,
+                            start + q, q, first, second);
+}
+
+void PF_PATH(updateMAll_child_fsz)(int row, int s, const int *idx, const int *spin,
+                                   int start, int end, int q,
+                                   PF_VALUE *first, PF_VALUE *second) {
+  (void)end;
+  PF_PATH(UpdateSingleRow)(row, idx[row] + s*Nsite, idx, spin,
+                            start + q, q, first, second);
+}
+
+static void PF_PATH(UpdateTwoRows)(int msa, int s, int msb, int t,
+    int rsaOld, int rsbOld, const int *eleIdx, const int *spin, int global, int qpidx,
+    PF_VALUE *vecP, PF_VALUE *vecQ, PF_VALUE *vecS, PF_VALUE *vecT) {
   const int rsa = eleIdx[msa] + s*Nsite;
   const int rsb = eleIdx[msb] + t*Nsite;
-  const int rsaOld = raOld + s*Nsite;
-  const int rsbOld = rbOld + t*Nsite;
   const int nsize = Nsize;
 
-  const PF_VALUE *sltE = PF_PATH(SlaterElm) + (size_t)(qpidx+qpStart)*Nsite2*Nsite2;
-  const PF_VALUE *sltE_a = sltE + rsa*Nsite2; /* update elements of msa-th row */
-  const PF_VALUE *sltE_b = sltE + rsb*Nsite2; /* update elements of msb-th row */
-  const PF_VALUE mOld_ab = sltE[rsaOld*Nsite2 + rsbOld];
+  const PF_VALUE *sltE = PF_PATH(SlaterElm) + (size_t)global*Nsite2*Nsite2;
+  const PF_VALUE *sltE_a = sltE + (size_t)rsa*Nsite2; /* update elements of msa-th row */
+  const PF_VALUE *sltE_b = sltE + (size_t)rsb*Nsite2; /* update elements of msb-th row */
+  const PF_VALUE mOld_ab = sltE[(size_t)rsaOld*Nsite2 + rsbOld];
 
   PF_VALUE *invM = PF_PATH(InvM) + (size_t)qpidx*Nsize*Nsize;
   PF_VALUE *invM_a = invM + msa*Nsize;
@@ -314,7 +316,7 @@ void PF_TWO(updateMAllTwo_child)(const int ma, const int s, const int mb, const 
   #pragma loop noalias
   #pragma omp simd private(rsi)
   for(msi=0;msi<nsize;msi++) {
-    rsi = eleIdx[msi] + (msi/Ne)*Nsite;
+    rsi = mvmc_occupied_orbital(msi, Nsite, Ne, eleIdx, spin);
     vecS[msi]=sltE_a[rsi];
     vecT[msi]=sltE_b[rsi];
   }
@@ -414,21 +416,29 @@ void PF_TWO(updateMAllTwo_child)(const int ma, const int s, const int mb, const 
   return;
 }
 
+void PF_PATH(updateMAllTwo_child_fsz)(int a, int s, int b, int t,
+    int ri, int si, int rj, int sj, const int *idx, const int *spin,
+    int start, int end, int q, PF_VALUE *p, PF_VALUE *u, PF_VALUE *v, PF_VALUE *w) {
+  (void)end;
+  PF_PATH(UpdateTwoRows)(a, s, b, t, ri + si*Nsite, rj + sj*Nsite,
+                         idx, spin, start + q, q, p, u, v, w);
+}
+
 static inline void PF_PATH(CommitComponent)(
-    int ma, int s, int mb, int t, int oldA, int oldB, const int *idx,
-    int start, int end, int q, PF_VALUE *v) {
-  if (mb < 0)
-    PF_PATH(updateMAll_child)(ma, s, idx, start, end, q, v, v + Nsize);
+    int a, int s, int b, int t, int oldA, int oldB,
+    const int *idx, const int *spin, int start, int q, PF_VALUE *v) {
+  if (b < 0)
+    PF_PATH(UpdateSingleRow)(a, idx[a] + s*Nsite, idx, spin, start + q, q, v, v + Nsize);
   else
-    PF_TWO(updateMAllTwo_child)(ma, s, mb, t, oldA, oldB, idx, start, end,
-                                q, v, v + Nsize, v + 2*Nsize, v + 3*Nsize);
+    PF_PATH(UpdateTwoRows)(a, s, b, t, oldA, oldB, idx, spin, start + q, q,
+                           v, v + Nsize, v + 2*Nsize, v + 3*Nsize);
 }
 
 /* Each worker reuses its own two or four vectors for the whole slice.
  * A single worker needs no OpenMP team for independent projections. */
-static void PF_PATH(ApplyClassicUpdate)(
+static void PF_PATH(ApplyRowUpdate)(
     int ma, int s, int mb, int t, int oldA, int oldB,
-    const int *idx, int start, int end) {
+    const int *idx, const int *spin, int start, int end) {
   if (end == start) return;
   const int two = mb >= 0;
   const int length = (two ? 4 : 2) * Nsize;
@@ -436,17 +446,23 @@ static void PF_PATH(ApplyClassicUpdate)(
   if (NThread == 1 || end - start == 1) {
     PF_VALUE *v = PF_WORK(GetWorkSpaceThread)(length);
     for (int q = 0; q < end-start; ++q)
-      PF_PATH(CommitComponent)(ma, s, mb, t, oldA, oldB, idx, start, end, q, v);
+      PF_PATH(CommitComponent)(ma, s, mb, t, oldA, oldB, idx, spin, start, q, v);
   } else {
 #pragma omp parallel
     {
       PF_VALUE *v = PF_WORK(GetWorkSpaceThread)(length);
 #pragma omp for
       for (int q = 0; q < end-start; ++q)
-        PF_PATH(CommitComponent)(ma, s, mb, t, oldA, oldB, idx, start, end, q, v);
+        PF_PATH(CommitComponent)(ma, s, mb, t, oldA, oldB, idx, spin, start, q, v);
     }
   }
   PF_WORK(ReleaseWorkSpaceThread)();
+}
+
+static void PF_PATH(ApplyClassicUpdate)(int ma, int s, int mb, int t,
+    int oldA, int oldB, const int *idx, int start, int end) {
+  PF_PATH(ApplyRowUpdate)(ma + s*Ne, s, mb < 0 ? -1 : mb + t*Ne, t,
+      oldA + s*Nsite, oldB + t*Nsite, idx, NULL, start, end);
 }
 
 #undef PF_VALUE

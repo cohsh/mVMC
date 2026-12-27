@@ -171,10 +171,10 @@ static int buildComponent(const int *idx, const int *spin, int qp,
 /* A failed inverse alone cannot establish a zero. Confirm it with a
  * value-only factorization, keeping underflow and invalid data distinct.
  * Scratch must be private to this invocation (also inside Green loops). */
-static double complex componentValue(const int *idx, int qp,
+static double complex componentValue(const int *idx, const int *spin, int qp,
                                      double *a, double complex *z) {
   MVMCAbsolutePfaffianValueResult result;
-  if (!buildComponent(idx, NULL, qp, a, z)) return NAN;
+  if (!buildComponent(idx, spin, qp, a, z)) return NAN;
   const MVMCPfaffianStatus status = a
       ? mvmc_absolute_pfaffian_real_value(a, Nsize, Nsize, 0, &result)
       : mvmc_absolute_pfaffian_complex_value(z, Nsize, Nsize, 0, &result);
@@ -182,13 +182,13 @@ static double complex componentValue(const int *idx, int qp,
   return mvmc_checked_pfaffian_value(&result);
 }
 
-double complex ClassicProposalPfaffian(const int *idx, int qp, int real_mode) {
+double complex ClassicProposalPfaffian(const int *idx, const int *spin, int qp, int real_mode) {
   const size_t element = real_mode ? sizeof(double) : sizeof(double complex);
   if (Nsize <= 0 || (size_t)Nsize > SIZE_MAX / element / Nsize ||
       qp < 0 || qp >= NQPFull) return NAN;
   void *buffer = malloc(element * Nsize * Nsize);
   if (!buffer) return NAN;
-  const double complex value = componentValue(idx, qp,
+  const double complex value = componentValue(idx, spin, qp,
       real_mode ? buffer : NULL, real_mode ? NULL : buffer);
   free(buffer);
   return value;
@@ -215,7 +215,7 @@ static int CheckClassicTransition(const int *idx, int start, int end,
     }
     const double next = values ? fabs(values[q]) : cabs(zvalues[q]);
     if (isfinite(next) && next > sqrt(DBL_EPSILON) * old) continue;
-    const double complex direct = ClassicProposalPfaffian(idx, start + q, values != NULL);
+    const double complex direct = ClassicProposalPfaffian(idx, NULL, start + q, values != NULL);
     if (values) values[q] = creal(direct);
     else zvalues[q] = direct;
     refresh = 1;
@@ -273,7 +273,7 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
                           real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
       if (mode == ALLOW_SINGULAR && local_error >= 0 &&
           (local_error || (real ? PfM_real[q] : PfM[q]) == 0)) {
-        if (componentValue(idx, start + q, matrix, zmatrix) == 0) {
+        if (componentValue(idx, spin, start + q, matrix, zmatrix) == 0) {
           /* An accepted zero has no inverse. Clear the stale factorization. */
           const size_t base = (size_t)q * square;
           if (real) {

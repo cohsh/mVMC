@@ -15,6 +15,12 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include <complex.h>
 
+/* A null spin array denotes the spin-major layout used by the classic
+ * state and Krylov evaluators. The FSZ sampler supplies explicit spins. */
+static inline int mvmc_occupied_orbital(int i, int sites, int half, const int *idx, const int *spin) {
+  return idx[i] + sites * (spin ? spin[i] : i >= half);
+}
+
 /* Supply exactly one typed input/output pair. Explicit spins are optional. */
 MVMCPfaffianStatus mvmc_build_projection_matrix(
     int nsite, int nsize, const int *idx, const int *spin,
