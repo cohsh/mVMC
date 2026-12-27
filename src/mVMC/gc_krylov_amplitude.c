@@ -8,6 +8,9 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
+#include "include/krylov_amplitude_common.h"
+#include "include/finite_complex.h"
 #include "gc_krylov_amplitude.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -71,42 +74,6 @@ static int testing_fault_active(MVMCGCKrylovAmplitudeFault fault) {
 }
 #endif
 
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
-
-static uint64_t hash_bytes(uint64_t hash, const void *data,
-                           size_t byte_count) {
-  const unsigned char *bytes = (const unsigned char *)data;
-  size_t index;
-  for (index = 0; index < byte_count; ++index) {
-    hash ^= (uint64_t)bytes[index];
-    hash *= UINT64_C(1099511628211);
-  }
-  return hash;
-}
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
-}
-
-static MVMCKrylovStatus map_pfaffian_status(MVMCPfaffianStatus status) {
-  switch (status) {
-    case MVMC_PFAFFIAN_STATUS_OK:
-      return MVMC_KRYLOV_STATUS_OK;
-    case MVMC_PFAFFIAN_STATUS_ALLOCATION_FAILURE:
-      return MVMC_KRYLOV_STATUS_ALLOCATION_FAILURE;
-    case MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT:
-      return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
-    case MVMC_PFAFFIAN_STATUS_UNSUPPORTED_FP_MODE:
-    case MVMC_PFAFFIAN_STATUS_FACTORIZATION_FAILURE:
-      return MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE;
-  }
-  return MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE;
-}
-
 static MVMCKrylovStatus validate_layout(
     const MVMCGCKrylovAmplitudeLayout *layout,
     const double complex *slater, const double complex *qp_weights) {
@@ -153,16 +120,16 @@ static int allocate_buffers(MVMCGCKrylovAmplitudeWorkspace *workspace,
     return 0;
   }
 #endif
-  if (!checked_multiply((size_t)layout->qp_total,
+  if (!checked_multiply_size((size_t)layout->qp_total,
                         workspace->slater_matrix_count, &slater_count) ||
-      !checked_multiply(slater_count, sizeof(*workspace->slater), &bytes) ||
-      !checked_multiply(workspace->slater_matrix_count,
+      !checked_multiply_size(slater_count, sizeof(*workspace->slater), &bytes) ||
+      !checked_multiply_size(workspace->slater_matrix_count,
                         sizeof(*workspace->matrix), &bytes) ||
-      !checked_multiply((size_t)layout->qp_total,
+      !checked_multiply_size((size_t)layout->qp_total,
                         sizeof(*workspace->global_weights), &bytes) ||
-      !checked_multiply(workspace->orbital_count,
+      !checked_multiply_size(workspace->orbital_count,
                         sizeof(*workspace->ele_idx), &bytes) ||
-      !checked_multiply(workspace->local_qp_count,
+      !checked_multiply_size(workspace->local_qp_count,
                         sizeof(*workspace->scaled_components), &bytes)) {
     return 0;
   }
@@ -354,7 +321,7 @@ MVMCKrylovStatus mvmc_gc_krylov_amplitude_workspace_create(
   created->boundary_exact_zero = boundary;
   created->spin_support = layout->spin_support;
   created->projection_parameter_count = (size_t)layout->projection.nproj;
-  status = checked_multiply(created->orbital_count, created->orbital_count,
+  status = checked_multiply_size(created->orbital_count, created->orbital_count,
                             &created->slater_matrix_count) &&
                    created->word_count != 0 &&
                    allocate_buffers(created, layout)

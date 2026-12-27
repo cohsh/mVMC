@@ -8,6 +8,8 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
+#include "include/finite_complex.h"
 #include "krylov_fock_proposal.h"
 
 #if !defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) &&                        \
@@ -21,28 +23,8 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 
-static int checked_add_size(size_t lhs, size_t rhs, size_t *result) {
-  if (result == NULL || lhs > SIZE_MAX - rhs) return 0;
-  *result = lhs + rhs;
-  return 1;
-}
-
-static int checked_multiply_size(size_t lhs, size_t rhs, size_t *result) {
-  if (result == NULL || (lhs != 0 && rhs > SIZE_MAX / lhs)) return 0;
-  *result = lhs * rhs;
-  return 1;
-}
-
 static int binomial_limited(size_t n, size_t k, size_t limit,
                             size_t *value, int *exceeded);
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
-}
-
-static int configuration_bit(const uint64_t *words, size_t orbital) {
-  return (int)((words[orbital / 64] >> (orbital % 64)) & UINT64_C(1));
-}
 
 static void configuration_set_bit(uint64_t *words, size_t orbital, int value) {
   const uint64_t mask = UINT64_C(1) << (orbital % 64);

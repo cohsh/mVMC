@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
 #include "classic_krylov_projection.h"
 
 #if defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) ||                     \
@@ -38,18 +39,6 @@ struct MVMCClassicKrylovProjectionWorkspace {
   size_t binding_byte_count;
 };
 
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
-
-static int checked_add(size_t left, size_t right, size_t *sum) {
-  if (sum == NULL || right > SIZE_MAX - left) return 0;
-  *sum = left + right;
-  return 1;
-}
-
 static int append_bytes(unsigned char **cursor, size_t *remaining,
                         const void *source, size_t byte_count) {
   if (cursor == NULL || *cursor == NULL || remaining == NULL ||
@@ -76,8 +65,8 @@ static int expected_projection_count(
     return 0;
   }
   value = (size_t)layout->ngutzwiller_idx;
-  if (!checked_add(value, (size_t)layout->njastrow_idx, &value) ||
-      !checked_add(value, (size_t)layout->nspin_jastrow_idx, &value) ||
+  if (!checked_add_size(value, (size_t)layout->njastrow_idx, &value) ||
+      !checked_add_size(value, (size_t)layout->nspin_jastrow_idx, &value) ||
       (size_t)layout->ndoublon_holon_2site_idx >
           (SIZE_MAX - value) / 6u) {
     return 0;
@@ -124,7 +113,7 @@ static int valid_dh_binding(const int *const *binding, size_t site_count,
 
   if (shell_count == 0) return 1;
   if (binding == NULL ||
-      !checked_multiply(site_count, neighbor_count, &row_count)) {
+      !checked_multiply_size(site_count, neighbor_count, &row_count)) {
     return 0;
   }
   for (shell = 0; shell < shell_count; ++shell) {
@@ -148,9 +137,9 @@ static int copy_flat_rows(int **destination, const int *const *source,
   if (destination == NULL) return 0;
   *destination = NULL;
   if (row_count == 0 || column_count == 0) return 1;
-  if (source == NULL || !checked_multiply(row_count, column_count,
+  if (source == NULL || !checked_multiply_size(row_count, column_count,
                                           &element_count) ||
-      !checked_multiply(element_count, sizeof(**destination), &byte_count)) {
+      !checked_multiply_size(element_count, sizeof(**destination), &byte_count)) {
     return 0;
   }
   *destination = (int *)malloc(byte_count);
@@ -168,7 +157,7 @@ static int allocate_and_copy(
   size_t byte_count;
 
   if (layout->ngutzwiller_idx != 0) {
-    if (!checked_multiply(layout->site_count,
+    if (!checked_multiply_size(layout->site_count,
                           sizeof(*workspace->gutzwiller_idx), &byte_count)) {
       return 0;
     }
@@ -194,7 +183,7 @@ static int allocate_and_copy(
     return 0;
   }
   if (workspace->nproj != 0) {
-    if (!checked_multiply(workspace->nproj,
+    if (!checked_multiply_size(workspace->nproj,
                           sizeof(*workspace->parameters), &byte_count)) {
       return 0;
     }
@@ -212,8 +201,8 @@ static int allocate_and_copy(
 static int add_array_bytes(size_t count, size_t element_size,
                            size_t *total) {
   size_t bytes;
-  return checked_multiply(count, element_size, &bytes) &&
-         checked_add(*total, bytes, total);
+  return checked_multiply_size(count, element_size, &bytes) &&
+         checked_add_size(*total, bytes, total);
 }
 
 static int create_binding_record(
@@ -226,11 +215,11 @@ static int create_binding_record(
   unsigned char *cursor;
   size_t remaining;
 
-  if (!checked_multiply(workspace->site_count, workspace->site_count,
+  if (!checked_multiply_size(workspace->site_count, workspace->site_count,
                         &jastrow_count) ||
-      !checked_multiply((size_t)workspace->ndoublon_holon_2site_idx,
+      !checked_multiply_size((size_t)workspace->ndoublon_holon_2site_idx,
                         2u * workspace->site_count, &dh2_count) ||
-      !checked_multiply((size_t)workspace->ndoublon_holon_4site_idx,
+      !checked_multiply_size((size_t)workspace->ndoublon_holon_4site_idx,
                         4u * workspace->site_count, &dh4_count) ||
       !add_array_bytes(workspace->ngutzwiller_idx == 0
                            ? 0 : workspace->site_count,
@@ -300,11 +289,11 @@ MVMCKrylovStatus mvmc_classic_krylov_projection_workspace_create(
   if (workspace == NULL) return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
   *workspace = NULL;
   if (!expected_projection_count(layout, &expected) ||
-      !checked_multiply(layout->site_count, 2u, &orbital_count) ||
-      !checked_multiply(layout->site_count, layout->site_count,
+      !checked_multiply_size(layout->site_count, 2u, &orbital_count) ||
+      !checked_multiply_size(layout->site_count, layout->site_count,
                         &matrix_count) ||
-      !checked_multiply(layout->site_count, 2u, &dh2_row_count) ||
-      !checked_multiply(layout->site_count, 4u, &dh4_row_count) ||
+      !checked_multiply_size(layout->site_count, 2u, &dh2_row_count) ||
+      !checked_multiply_size(layout->site_count, 4u, &dh4_row_count) ||
       orbital_count == 0 || matrix_count == 0 || dh2_row_count == 0 ||
       dh4_row_count == 0 ||
       (layout->ngutzwiller_idx != 0 && layout->gutzwiller_idx == NULL) ||
@@ -379,11 +368,11 @@ size_t mvmc_classic_krylov_projection_workspace_bytes(
   size_t dh4_count;
 
   if (workspace == NULL ||
-      !checked_multiply(workspace->site_count, workspace->site_count,
+      !checked_multiply_size(workspace->site_count, workspace->site_count,
                         &jastrow_count) ||
-      !checked_multiply((size_t)workspace->ndoublon_holon_2site_idx,
+      !checked_multiply_size((size_t)workspace->ndoublon_holon_2site_idx,
                         2u * workspace->site_count, &dh2_count) ||
-      !checked_multiply((size_t)workspace->ndoublon_holon_4site_idx,
+      !checked_multiply_size((size_t)workspace->ndoublon_holon_4site_idx,
                         4u * workspace->site_count, &dh4_count)) {
     return 0;
   }
@@ -403,7 +392,7 @@ size_t mvmc_classic_krylov_projection_workspace_bytes(
                        &bytes) ||
       !add_array_bytes(workspace->nproj, sizeof(*workspace->scratch_counts),
                        &bytes) ||
-      !checked_add(bytes, workspace->binding_byte_count, &bytes)) {
+      !checked_add_size(bytes, workspace->binding_byte_count, &bytes)) {
     return 0;
   }
   return bytes;

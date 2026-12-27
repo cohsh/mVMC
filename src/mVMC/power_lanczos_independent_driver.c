@@ -1,3 +1,4 @@
+#include "include/finite_complex.h"
 #include "power_lanczos_independent.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE) || \
@@ -44,10 +45,6 @@ typedef struct {
     MVMCScaledComplex local_energy;
     double log_weight;
 } FinalSnapshot;
-
-static int finite_complex(double complex value) {
-    return isfinite(creal(value)) && isfinite(cimag(value));
-}
 
 static void invalidate_result(MVMCKrylovStatus status,
                               MVMCPowerLanczosIndependentResult *result) {

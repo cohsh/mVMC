@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
 #include "classic_pfaffian_state.h"
 #include "classic_pfaffian_matrix.h"
 
@@ -53,12 +54,6 @@ struct MVMCClassicPfaffianComplexWorkspace {
   MVMCAbsolutePfaffianComplexWorkspace *absolute_workspace;
 };
 
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
-
 static int initialize_layout(int nsite, int nsize, int qp_total,
                              int qp_start, int qp_end,
                              size_t element_size,
@@ -77,19 +72,19 @@ static int initialize_layout(int nsite, int nsize, int qp_total,
     return 0;
   }
   nsite2 = (size_t)nsite * 2;
-  if (!checked_multiply((size_t)nsize, (size_t)nsize,
+  if (!checked_multiply_size((size_t)nsize, (size_t)nsize,
                         &layout->matrix_count) ||
       layout->matrix_count > SIZE_MAX / element_size ||
-      !checked_multiply(nsite2, nsite2, &layout->slater_matrix_count) ||
+      !checked_multiply_size(nsite2, nsite2, &layout->slater_matrix_count) ||
       layout->slater_matrix_count > SIZE_MAX / element_size ||
-      !checked_multiply((size_t)qp_total, layout->slater_matrix_count,
+      !checked_multiply_size((size_t)qp_total, layout->slater_matrix_count,
                         &total_matrix_elements) ||
       total_matrix_elements > SIZE_MAX / element_size ||
-      !checked_multiply((size_t)(qp_end - qp_start),
+      !checked_multiply_size((size_t)(qp_end - qp_start),
                         layout->matrix_count, &layout->inverse_count) ||
       layout->inverse_count > SIZE_MAX / element_size ||
       layout->matrix_count == SIZE_MAX ||
-      !checked_multiply((size_t)qp_total, layout->matrix_count + 1,
+      !checked_multiply_size((size_t)qp_total, layout->matrix_count + 1,
                         &layout->legacy_element_count) ||
       layout->legacy_element_count > SIZE_MAX / element_size) {
     return 0;

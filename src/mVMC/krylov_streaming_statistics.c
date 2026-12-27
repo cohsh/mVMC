@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/finite_complex.h"
 #include "krylov_streaming_statistics.h"
 
 #if !defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) &&                        \
@@ -65,10 +66,6 @@ static MVMCKrylovStatus complex_sum_add(
 static double complex complex_sum_value(
     const MVMCKrylovStreamingComplexSum *sum) {
   return real_sum_value(&sum->real) + I * real_sum_value(&sum->imag);
-}
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
 }
 
 static void invalidate_matrix_accumulator(

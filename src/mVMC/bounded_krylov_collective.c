@@ -8,6 +8,8 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
+#include "include/finite_complex.h"
 #include "bounded_krylov_collective.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -39,32 +41,6 @@ struct MVMCKrylovBoundedCollectiveWorkspace {
 #endif
 };
 
-static int checked_add_size(size_t left, size_t right, size_t *result) {
-  if (result == NULL || left > SIZE_MAX - right) return 0;
-  *result = left + right;
-  return 1;
-}
-
-static int checked_multiply_size(size_t left, size_t right, size_t *result) {
-  if (result == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *result = left * right;
-  return 1;
-}
-
-static int reserve_aligned(size_t *offset, size_t count, size_t item_size,
-                           size_t alignment, size_t *start) {
-  size_t aligned;
-  size_t bytes;
-  if (offset == NULL || start == NULL || alignment == 0 ||
-      (alignment & (alignment - 1)) != 0 ||
-      *offset > SIZE_MAX - (alignment - 1)) return 0;
-  aligned = (*offset + alignment - 1) & ~(alignment - 1);
-  if (!checked_multiply_size(count, item_size, &bytes) ||
-      !checked_add_size(aligned, bytes, offset)) return 0;
-  *start = aligned;
-  return 1;
-}
-
 static int valid_status(MVMCKrylovStatus status) {
   return status >= MVMC_KRYLOV_STATUS_OK &&
          status <= MVMC_KRYLOV_STATUS_INTERNAL_INVARIANT_FAILURE;
@@ -83,10 +59,6 @@ static void hash_u64(uint64_t *hash, uint64_t value) {
     *hash *= UINT64_C(1099511628211);
     value >>= 8;
   }
-}
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
 }
 
 static int exact_scaled_weight(double complex weight,

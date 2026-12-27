@@ -1,3 +1,4 @@
+#include "include/finite_complex.h"
 #include <complex.h>
 #include <float.h>
 #include <math.h>
@@ -18,10 +19,6 @@ typedef int MPI_Comm;
   ((size_t)(row) * (size_t)(dimension) + (size_t)(column))
 
 enum { MVMC_KRYLOV_GEVP_WORK_SIZE = 256 };
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
-}
 
 static int valid_dimension(int dimension) {
   return dimension == 2 || dimension == 3;

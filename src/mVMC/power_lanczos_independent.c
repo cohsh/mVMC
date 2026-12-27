@@ -1,3 +1,5 @@
+#include "include/krylov_checked.h"
+#include "include/finite_complex.h"
 #include "power_lanczos_independent.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -43,22 +45,6 @@ typedef struct {
 } ScaledAccumulator;
 
 static double log_add(double left, double right);
-
-static int finite_complex(double complex value) {
-    return isfinite(creal(value)) && isfinite(cimag(value));
-}
-
-static int checked_add(size_t left, size_t right, size_t *sum) {
-    if (sum == NULL || right > SIZE_MAX - left) return 0;
-    *sum = left + right;
-    return 1;
-}
-
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-    if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-    *product = left * right;
-    return 1;
-}
 
 static int valid_transfer_row(int site_count, const int *row) {
     return row != NULL && row[0] >= 0 && row[0] < site_count && row[1] >= 0 &&
@@ -255,13 +241,13 @@ MVMCKrylovStatus mvmc_power_lanczos_independent_model_create(
          (transfer_indices == NULL || transfer_parameters == NULL)) ||
         (inter_all_count != 0 &&
          (inter_all_indices == NULL || inter_all_parameters == NULL)) ||
-        !checked_add(transfer_count, inter_all_count, &term_count) ||
-        !checked_multiply(transfer_count, 2, &operator_count) ||
+        !checked_add_size(transfer_count, inter_all_count, &term_count) ||
+        !checked_multiply_size(transfer_count, 2, &operator_count) ||
         inter_all_count > (SIZE_MAX - operator_count) / 4)
         return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
     operator_count += 4 * inter_all_count;
-    if (!checked_multiply(term_count, sizeof(*owned->terms), &term_bytes) ||
-        !checked_multiply(operator_count, sizeof(*owned->operators),
+    if (!checked_multiply_size(term_count, sizeof(*owned->terms), &term_bytes) ||
+        !checked_multiply_size(operator_count, sizeof(*owned->operators),
                           &operator_bytes))
         return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
     owned = (MVMCPowerLanczosIndependentModel *)calloc(1, sizeof(*owned));

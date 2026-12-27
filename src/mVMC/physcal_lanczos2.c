@@ -1,3 +1,4 @@
+#include "include/finite_complex.h"
 #include <complex.h>
 #include <float.h>
 #include <math.h>
@@ -106,10 +107,10 @@ Lanczos2SolveStatus RecordPowerLanczosSupportSampleComplex(
     m03 = weight * conj(localPower[0]) * localPower[3];
     m12 = weight * conj(localPower[1]) * localPower[2];
   }
-  if (!isfinite(creal(m02)) || !isfinite(cimag(m02)) ||
-      !isfinite(creal(m11)) || !isfinite(cimag(m11)) ||
-      !isfinite(creal(m03)) || !isfinite(cimag(m03)) ||
-      !isfinite(creal(m12)) || !isfinite(cimag(m12))) {
+  if (!finite_complex(m02) ||
+      !finite_complex(m11) ||
+      !finite_complex(m03) ||
+      !finite_complex(m12)) {
     return LANCZOS2_SOLVE_NONFINITE_MOMENT;
   }
   sample[SUPPORT_VALID] = 1.0;
@@ -141,10 +142,6 @@ Lanczos2SolveStatus RecordPowerLanczosSupportSampleReal(
 
 static double complex SupportValue(const double *sample, int realIndex) {
   return sample[realIndex] + I * sample[realIndex + 1];
-}
-
-static int FiniteComplex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
 }
 
 static double ComplexBlockStandardError(
@@ -237,8 +234,8 @@ PowerLanczosSupportStatus AnalyzePowerLanczosSupport(
   }
   if (!isfinite(sumWeight) || !isfinite(sumWeightSquared) ||
       !(sumWeight > 0.0) || !(sumWeightSquared > 0.0) ||
-      !FiniteComplex(totalM02) || !FiniteComplex(totalM11) ||
-      !FiniteComplex(totalM03) || !FiniteComplex(totalM12)) {
+      !finite_complex(totalM02) || !finite_complex(totalM11) ||
+      !finite_complex(totalM03) || !finite_complex(totalM12)) {
     return diagnostic->status;
   }
   diagnostic->totalWeight = sumWeight;
@@ -257,10 +254,10 @@ PowerLanczosSupportStatus AnalyzePowerLanczosSupport(
       RelativeResidual(cabs(diagnostic->delta3),
                        fmax(cabs(diagnostic->m03), cabs(diagnostic->m12)));
   if (!isfinite(diagnostic->effectiveSampleCount) ||
-      !FiniteComplex(diagnostic->m02) || !FiniteComplex(diagnostic->m11) ||
-      !FiniteComplex(diagnostic->m03) || !FiniteComplex(diagnostic->m12) ||
-      !FiniteComplex(diagnostic->delta2) ||
-      !FiniteComplex(diagnostic->delta3) ||
+      !finite_complex(diagnostic->m02) || !finite_complex(diagnostic->m11) ||
+      !finite_complex(diagnostic->m03) || !finite_complex(diagnostic->m12) ||
+      !finite_complex(diagnostic->delta2) ||
+      !finite_complex(diagnostic->delta3) ||
       !isfinite(diagnostic->relativeDifference2) ||
       !isfinite(diagnostic->relativeDifference3)) {
     return diagnostic->status;
@@ -268,10 +265,10 @@ PowerLanczosSupportStatus AnalyzePowerLanczosSupport(
 
   for (block = 0; block < blockCount; block++) {
     if (!(blockWeight[block] > 0.0) ||
-        !FiniteComplex(blockM02[block]) ||
-        !FiniteComplex(blockM11[block]) ||
-        !FiniteComplex(blockM03[block]) ||
-        !FiniteComplex(blockM12[block])) {
+        !finite_complex(blockM02[block]) ||
+        !finite_complex(blockM11[block]) ||
+        !finite_complex(blockM03[block]) ||
+        !finite_complex(blockM12[block])) {
       return diagnostic->status;
     }
     blockDelta2[block] =

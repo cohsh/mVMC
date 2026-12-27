@@ -8,6 +8,9 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
+#include "include/krylov_timing.h"
+#include "include/finite_complex.h"
 #include "krylov_fock_reference.h"
 
 #if !defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) &&                        \
@@ -70,62 +73,6 @@ typedef struct {
   MVMCKrylovStatistics *statistics;
   MVMCKrylovFailure *failure;
 } MVMCEvaluation;
-
-static int checked_add_size(size_t lhs, size_t rhs, size_t *result) {
-  if (result == NULL || lhs > SIZE_MAX - rhs) return 0;
-  *result = lhs + rhs;
-  return 1;
-}
-
-static int checked_multiply_size(size_t lhs, size_t rhs, size_t *result) {
-  if (result == NULL || (lhs != 0 && rhs > SIZE_MAX / lhs)) return 0;
-  *result = lhs * rhs;
-  return 1;
-}
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
-}
-
-static double wall_seconds(void) {
-  struct timespec now;
-  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1.0;
-  return (double)now.tv_sec + 1.0e-9 * (double)now.tv_nsec;
-}
-
-static double elapsed_seconds(double start) {
-  const double end = wall_seconds();
-  return start >= 0.0 && end >= start ? end - start : 0.0;
-}
-
-static int exact_complex_zero(double complex value) {
-  return creal(value) == 0.0 && cimag(value) == 0.0;
-}
-
-static int increment_u64(uint64_t *value) {
-  if (value == NULL || *value == UINT64_MAX) return 0;
-  ++(*value);
-  return 1;
-}
-
-static int add_u64(uint64_t *value, uint64_t increment) {
-  if (value == NULL || increment > UINT64_MAX - *value) return 0;
-  *value += increment;
-  return 1;
-}
-
-static uint64_t popcount_word(uint64_t value) {
-  uint64_t count = 0;
-  while (value != 0) {
-    value &= value - 1;
-    ++count;
-  }
-  return count;
-}
-
-static int configuration_bit(const uint64_t *words, size_t orbital) {
-  return (int)((words[orbital / 64] >> (orbital % 64)) & UINT64_C(1));
-}
 
 static void configuration_set_bit(uint64_t *words, size_t orbital, int value) {
   const uint64_t mask = UINT64_C(1) << (orbital % 64);

@@ -1,3 +1,4 @@
+#include "include/krylov_checked.h"
 #include "power_lanczos_classic_bridge.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -25,12 +26,6 @@ struct MVMCPowerLanczosClassicBridge {
   MVMCClassicKrylovComplexAmplitudeWorkspace *complex_amplitude_workspace;
   uint64_t amplitude_generation_hash;
 };
-
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
 
 static int valid_complex(double complex value) {
   return isfinite(creal(value)) && isfinite(cimag(value));
@@ -249,7 +244,7 @@ static int allocate_array(int count, size_t element_size, void **output) {
   if (output == NULL) return 0;
   *output = NULL;
   if (count == 0) return 1;
-  if (count < 0 || !checked_multiply((size_t)count, element_size, &bytes)) {
+  if (count < 0 || !checked_multiply_size((size_t)count, element_size, &bytes)) {
     return 0;
   }
   *output = calloc(1, bytes);

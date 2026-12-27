@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/finite_complex.h"
 #include "krylov_matrix_measurement.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -49,10 +50,6 @@ static MVMCKrylovStatus real_sum_add(
 
 static double real_sum_value(const MVMCKrylovStreamingRealSum *sum) {
   return sum->sum + sum->compensation;
-}
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
 }
 
 static void invalidate_sample_diagnostics(

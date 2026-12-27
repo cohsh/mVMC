@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/finite_complex.h"
 #include "krylov_final_state_sensitivity.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_P5_TESTING) ||                          \
@@ -21,10 +22,6 @@ the Free Software Foundation, either version 3 of the License, or
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
-}
 
 static uint64_t hash_u64(uint64_t hash, uint64_t value) {
   int byte;

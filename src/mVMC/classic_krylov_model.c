@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
 #include "classic_krylov_model.h"
 
 #if defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) ||                     \
@@ -38,18 +39,6 @@ typedef struct {
   MVMCClassicKrylovPairCoupling *hund;
   MVMCClassicKrylovPairCoupling *exchange;
 } RawCopies;
-
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
-
-static int checked_add(size_t left, size_t right, size_t *sum) {
-  if (sum == NULL || right > SIZE_MAX - left) return 0;
-  *sum = left + right;
-  return 1;
-}
 
 static int valid_site(int site, int site_count) {
   return site >= 0 && site < site_count;
@@ -191,7 +180,7 @@ static int allocate_array(int count, size_t item_size, void **array) {
   size_t bytes;
   *array = NULL;
   if (count == 0) return 1;
-  if (count < 0 || !checked_multiply((size_t)count, item_size, &bytes)) {
+  if (count < 0 || !checked_multiply_size((size_t)count, item_size, &bytes)) {
     return 0;
   }
   *array = malloc(bytes);
@@ -248,7 +237,7 @@ static int copy_or_broadcast_array(void *destination, const void *root_source,
                                    MVMCClassicPfaffianCommunicator communicator) {
   size_t bytes;
   if (count == 0) return 1;
-  if (!checked_multiply((size_t)count, item_size, &bytes)) return 0;
+  if (!checked_multiply_size((size_t)count, item_size, &bytes)) return 0;
   if (destination == NULL) return 0;
   if (rank == 0 && root_source == NULL) return 0;
   if (rank == 0) memcpy(destination, root_source, bytes);
@@ -573,9 +562,9 @@ static MVMCKrylovStatus build_model(MVMCClassicKrylovRawModel *raw,
 #define ADD_TERMS(count, multiplier)                                      \
   do {                                                                     \
     size_t addition;                                                       \
-    if (!checked_multiply((size_t)(count), (size_t)(multiplier),           \
+    if (!checked_multiply_size((size_t)(count), (size_t)(multiplier),           \
                           &addition) ||                                    \
-        !checked_add(term_count, addition, &term_count)) {                 \
+        !checked_add_size(term_count, addition, &term_count)) {                 \
       return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;                          \
     }                                                                      \
   } while (0)
@@ -585,15 +574,15 @@ static MVMCKrylovStatus build_model(MVMCClassicKrylovRawModel *raw,
   ADD_TERMS(hund_count, 2);
   ADD_TERMS(exchange_count, 2);
 #undef ADD_TERMS
-  if (!checked_multiply((size_t)transfer_count, 2, &operator_count)) {
+  if (!checked_multiply_size((size_t)transfer_count, 2, &operator_count)) {
     return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
   }
 #define ADD_OPERATORS(count, multiplier)                                  \
   do {                                                                     \
     size_t addition;                                                       \
-    if (!checked_multiply((size_t)(count), (size_t)(multiplier),           \
+    if (!checked_multiply_size((size_t)(count), (size_t)(multiplier),           \
                           &addition) ||                                    \
-        !checked_add(operator_count, addition, &operator_count)) {         \
+        !checked_add_size(operator_count, addition, &operator_count)) {         \
       return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;                          \
     }                                                                      \
   } while (0)
@@ -602,8 +591,8 @@ static MVMCKrylovStatus build_model(MVMCClassicKrylovRawModel *raw,
   ADD_OPERATORS(hund_count, 8);
   ADD_OPERATORS(exchange_count, 8);
 #undef ADD_OPERATORS
-  if (!checked_multiply(term_count, sizeof(*workspace->terms), &term_bytes) ||
-      !checked_multiply(operator_count, sizeof(*workspace->operators),
+  if (!checked_multiply_size(term_count, sizeof(*workspace->terms), &term_bytes) ||
+      !checked_multiply_size(operator_count, sizeof(*workspace->operators),
                         &operator_bytes)) {
     return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
   }
@@ -719,9 +708,9 @@ static MVMCKrylovStatus build_model(MVMCClassicKrylovRawModel *raw,
   workspace->model.term_count = term_count;
   workspace->model.operators = workspace->operators;
   workspace->model.operator_count = operator_count;
-  if (!checked_add(sizeof(*workspace), term_bytes,
+  if (!checked_add_size(sizeof(*workspace), term_bytes,
                    &workspace->allocated_bytes) ||
-      !checked_add(workspace->allocated_bytes, operator_bytes,
+      !checked_add_size(workspace->allocated_bytes, operator_bytes,
                    &workspace->allocated_bytes)) {
     mvmc_classic_krylov_model_workspace_destroy(workspace);
     return MVMC_KRYLOV_STATUS_INTERNAL_INVARIANT_FAILURE;

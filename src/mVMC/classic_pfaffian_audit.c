@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
 #include "classic_pfaffian_audit.h"
 
 #if !defined(MVMC_ENABLE_PFAFFIAN_STATE_AUDIT)
@@ -47,12 +48,6 @@ static int valid_mode(MVMCClassicPfaffianAuditMode mode) {
          mode <= MVMC_CLASSIC_AUDIT_ALWAYS;
 }
 
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
-
 static int initialize_layout(int nsize, int qp_total, int qp_start, int qp_end,
                              MVMCClassicPfaffianAuditMode mode,
                              double absolute_tolerance,
@@ -63,9 +58,9 @@ static int initialize_layout(int nsize, int qp_total, int qp_start, int qp_end,
       qp_end > qp_total || !isfinite(absolute_tolerance) ||
       !isfinite(relative_tolerance) || absolute_tolerance < 0.0 ||
       relative_tolerance < 0.0 ||
-      !checked_multiply((size_t)nsize, (size_t)nsize,
+      !checked_multiply_size((size_t)nsize, (size_t)nsize,
                         &layout->matrix_count) ||
-      !checked_multiply((size_t)(qp_end - qp_start), layout->matrix_count,
+      !checked_multiply_size((size_t)(qp_end - qp_start), layout->matrix_count,
                         &layout->inverse_count)) {
     return 0;
   }

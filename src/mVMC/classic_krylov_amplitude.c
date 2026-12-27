@@ -8,6 +8,8 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
+#include "include/krylov_amplitude_common.h"
 #include "classic_krylov_amplitude.h"
 
 #if defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) ||                     \
@@ -71,44 +73,6 @@ struct MVMCClassicKrylovComplexAmplitudeWorkspace {
   MVMCAbsolutePfaffianComplexValueWorkspace *value_workspace;
 };
 
-static int checked_multiply(size_t left, size_t right, size_t *product) {
-  if (product == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *product = left * right;
-  return 1;
-}
-
-static int checked_add(size_t left, size_t right, size_t *sum) {
-  if (sum == NULL || right > SIZE_MAX - left) return 0;
-  *sum = left + right;
-  return 1;
-}
-
-static uint64_t hash_bytes(uint64_t hash, const void *data,
-                           size_t byte_count) {
-  const unsigned char *bytes = (const unsigned char *)data;
-  size_t index;
-  for (index = 0; index < byte_count; ++index) {
-    hash ^= (uint64_t)bytes[index];
-    hash *= UINT64_C(1099511628211);
-  }
-  return hash;
-}
-
-static MVMCKrylovStatus map_create_status(MVMCPfaffianStatus status) {
-  switch (status) {
-    case MVMC_PFAFFIAN_STATUS_OK:
-      return MVMC_KRYLOV_STATUS_OK;
-    case MVMC_PFAFFIAN_STATUS_ALLOCATION_FAILURE:
-      return MVMC_KRYLOV_STATUS_ALLOCATION_FAILURE;
-    case MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT:
-      return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
-    case MVMC_PFAFFIAN_STATUS_UNSUPPORTED_FP_MODE:
-    case MVMC_PFAFFIAN_STATUS_FACTORIZATION_FAILURE:
-      return MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE;
-  }
-  return MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE;
-}
-
 static MVMCKrylovStatus initialize_common(
     const MVMCClassicKrylovAmplitudeLayout *layout,
     const double complex *global_weights,
@@ -141,11 +105,11 @@ static MVMCKrylovStatus initialize_common(
   }
   nsize = layout->up_electron_count + layout->down_electron_count;
   if (nsize > (size_t)INT_MAX ||
-      !checked_multiply(layout->site_count, 2, &orbital_count) ||
+      !checked_multiply_size(layout->site_count, 2, &orbital_count) ||
       orbital_count > SIZE_MAX - 63 ||
-      !checked_multiply(nsize, nsize, &matrix_count) ||
-      !checked_multiply(layout->site_count, 2, &slater_dimension) ||
-      !checked_multiply(slater_dimension, slater_dimension,
+      !checked_multiply_size(nsize, nsize, &matrix_count) ||
+      !checked_multiply_size(layout->site_count, 2, &slater_dimension) ||
+      !checked_multiply_size(slater_dimension, slater_dimension,
                         &slater_matrix_count)) {
     return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
   }
@@ -203,20 +167,20 @@ static MVMCKrylovStatus initialize_common(
 static int allocate_common(MVMCClassicKrylovAmplitudeCommon *common) {
   size_t byte_count;
   if (common == NULL || common->nsize <= 0 ||
-      !checked_multiply((size_t)common->nsize, sizeof(*common->ele_idx),
+      !checked_multiply_size((size_t)common->nsize, sizeof(*common->ele_idx),
                         &byte_count) ||
-      !checked_multiply(common->orbital_count, sizeof(*common->ele_cfg),
+      !checked_multiply_size(common->orbital_count, sizeof(*common->ele_cfg),
                         &byte_count) ||
-      !checked_multiply(common->orbital_count, sizeof(*common->ele_num),
+      !checked_multiply_size(common->orbital_count, sizeof(*common->ele_num),
                         &byte_count) ||
-      !checked_multiply((size_t)common->qp_total,
+      !checked_multiply_size((size_t)common->qp_total,
                         sizeof(*common->global_weights), &byte_count) ||
-      !checked_multiply(common->local_qp_count,
+      !checked_multiply_size(common->local_qp_count,
                         sizeof(*common->components), &byte_count) ||
-      !checked_multiply((size_t)common->qp_total,
+      !checked_multiply_size((size_t)common->qp_total,
                         sizeof(*common->global_components), &byte_count)
 #if defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
-      || !checked_multiply(common->local_qp_count,
+      || !checked_multiply_size(common->local_qp_count,
                            sizeof(*common->scaled_components), &byte_count)
 #endif
       ) {
@@ -518,7 +482,7 @@ MVMCKrylovStatus mvmc_classic_krylov_real_amplitude_workspace_create(
   if (layout == NULL) return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
   pf_status = mvmc_classic_pfaffian_collective_workspace_create(
       layout->communicator, &collective_workspace);
-  if (pf_status != MVMC_PFAFFIAN_STATUS_OK) return map_create_status(pf_status);
+  if (pf_status != MVMC_PFAFFIAN_STATUS_OK) return map_pfaffian_status(pf_status);
   created = (MVMCClassicKrylovRealAmplitudeWorkspace *)calloc(
       1, sizeof(*created));
   pf_status = mvmc_classic_pfaffian_collective_all_true(
@@ -529,7 +493,7 @@ MVMCKrylovStatus mvmc_classic_krylov_real_amplitude_workspace_create(
     free(created);
     return pf_status == MVMC_PFAFFIAN_STATUS_OK
                ? MVMC_KRYLOV_STATUS_ALLOCATION_FAILURE
-               : map_create_status(pf_status);
+               : map_pfaffian_status(pf_status);
   }
   created->common.collective_workspace = collective_workspace;
   local_status = slater_elm == NULL
@@ -554,11 +518,11 @@ MVMCKrylovStatus mvmc_classic_krylov_real_amplitude_workspace_create(
     return (MVMCKrylovStatus)global_status;
   }
   local_ready =
-      checked_multiply((size_t)created->common.qp_total,
+      checked_multiply_size((size_t)created->common.qp_total,
                        created->common.slater_matrix_count, &slater_count) &&
-      checked_multiply(slater_count, sizeof(*created->slater_elm),
+      checked_multiply_size(slater_count, sizeof(*created->slater_elm),
                        &slater_bytes) &&
-      checked_multiply(created->common.matrix_count,
+      checked_multiply_size(created->common.matrix_count,
                        sizeof(*created->matrix), &matrix_bytes) &&
       allocate_common(&created->common);
   if (local_ready) {
@@ -576,7 +540,7 @@ MVMCKrylovStatus mvmc_classic_krylov_real_amplitude_workspace_create(
   if (pf_status != MVMC_PFAFFIAN_STATUS_OK || !all_ready) {
     mvmc_classic_krylov_real_amplitude_workspace_destroy(created);
     return pf_status != MVMC_PFAFFIAN_STATUS_OK
-               ? map_create_status(pf_status)
+               ? map_pfaffian_status(pf_status)
                : MVMC_KRYLOV_STATUS_ALLOCATION_FAILURE;
   }
 #if defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -628,7 +592,7 @@ size_t mvmc_classic_krylov_real_amplitude_workspace_bytes(
   size_t slater_count;
 
   if (workspace == NULL ||
-      !checked_multiply((size_t)workspace->common.qp_total,
+      !checked_multiply_size((size_t)workspace->common.qp_total,
                         workspace->common.slater_matrix_count,
                         &slater_count)) {
     return 0;
@@ -636,8 +600,8 @@ size_t mvmc_classic_krylov_real_amplitude_workspace_bytes(
   bytes = sizeof(*workspace);
 #define ADD_REAL_BYTES(count, type)                                      \
   do {                                                                    \
-    if (!checked_multiply((count), sizeof(type), &item) ||                \
-        !checked_add(bytes, item, &bytes)) return 0;                       \
+    if (!checked_multiply_size((count), sizeof(type), &item) ||                \
+        !checked_add_size(bytes, item, &bytes)) return 0;                       \
   } while (0)
   ADD_REAL_BYTES((size_t)workspace->common.nsize, int);
   ADD_REAL_BYTES(workspace->common.orbital_count, int);
@@ -654,22 +618,22 @@ size_t mvmc_classic_krylov_real_amplitude_workspace_bytes(
   ADD_REAL_BYTES(slater_count, double);
   ADD_REAL_BYTES(workspace->common.matrix_count, double);
 #undef ADD_REAL_BYTES
-  if (!checked_add(bytes,
+  if (!checked_add_size(bytes,
                    mvmc_absolute_pfaffian_real_value_workspace_bytes(
                        workspace->value_workspace),
                    &bytes) ||
-      !checked_add(bytes,
+      !checked_add_size(bytes,
                    mvmc_classic_pfaffian_collective_workspace_bytes(
                        workspace->common.collective_workspace),
                    &bytes) ||
-      !checked_add(bytes,
+      !checked_add_size(bytes,
                    mvmc_classic_krylov_projection_workspace_bytes(
                        workspace->common.projection_workspace),
                    &bytes)) {
     return 0;
   }
 #if defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
-  if (!checked_add(bytes,
+  if (!checked_add_size(bytes,
                    mvmc_bounded_krylov_collective_workspace_bytes(
                        workspace->common.bounded_collective_workspace),
                    &bytes)) {
@@ -700,7 +664,7 @@ MVMCKrylovStatus mvmc_classic_krylov_complex_amplitude_workspace_create(
   if (layout == NULL) return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
   pf_status = mvmc_classic_pfaffian_collective_workspace_create(
       layout->communicator, &collective_workspace);
-  if (pf_status != MVMC_PFAFFIAN_STATUS_OK) return map_create_status(pf_status);
+  if (pf_status != MVMC_PFAFFIAN_STATUS_OK) return map_pfaffian_status(pf_status);
   created = (MVMCClassicKrylovComplexAmplitudeWorkspace *)calloc(
       1, sizeof(*created));
   pf_status = mvmc_classic_pfaffian_collective_all_true(
@@ -711,7 +675,7 @@ MVMCKrylovStatus mvmc_classic_krylov_complex_amplitude_workspace_create(
     free(created);
     return pf_status == MVMC_PFAFFIAN_STATUS_OK
                ? MVMC_KRYLOV_STATUS_ALLOCATION_FAILURE
-               : map_create_status(pf_status);
+               : map_pfaffian_status(pf_status);
   }
   created->common.collective_workspace = collective_workspace;
   local_status = slater_elm == NULL
@@ -729,11 +693,11 @@ MVMCKrylovStatus mvmc_classic_krylov_complex_amplitude_workspace_create(
     return (MVMCKrylovStatus)global_status;
   }
   local_ready =
-      checked_multiply((size_t)created->common.qp_total,
+      checked_multiply_size((size_t)created->common.qp_total,
                        created->common.slater_matrix_count, &slater_count) &&
-      checked_multiply(slater_count, sizeof(*created->slater_elm),
+      checked_multiply_size(slater_count, sizeof(*created->slater_elm),
                        &slater_bytes) &&
-      checked_multiply(created->common.matrix_count,
+      checked_multiply_size(created->common.matrix_count,
                        sizeof(*created->matrix), &matrix_bytes) &&
       allocate_common(&created->common);
   if (local_ready) {
@@ -752,7 +716,7 @@ MVMCKrylovStatus mvmc_classic_krylov_complex_amplitude_workspace_create(
   if (pf_status != MVMC_PFAFFIAN_STATUS_OK || !all_ready) {
     mvmc_classic_krylov_complex_amplitude_workspace_destroy(created);
     return pf_status != MVMC_PFAFFIAN_STATUS_OK
-               ? map_create_status(pf_status)
+               ? map_pfaffian_status(pf_status)
                : MVMC_KRYLOV_STATUS_ALLOCATION_FAILURE;
   }
 #if defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -804,7 +768,7 @@ size_t mvmc_classic_krylov_complex_amplitude_workspace_bytes(
   size_t slater_count;
 
   if (workspace == NULL ||
-      !checked_multiply((size_t)workspace->common.qp_total,
+      !checked_multiply_size((size_t)workspace->common.qp_total,
                         workspace->common.slater_matrix_count,
                         &slater_count)) {
     return 0;
@@ -812,8 +776,8 @@ size_t mvmc_classic_krylov_complex_amplitude_workspace_bytes(
   bytes = sizeof(*workspace);
 #define ADD_COMPLEX_BYTES(count, type)                                   \
   do {                                                                    \
-    if (!checked_multiply((count), sizeof(type), &item) ||                \
-        !checked_add(bytes, item, &bytes)) return 0;                       \
+    if (!checked_multiply_size((count), sizeof(type), &item) ||                \
+        !checked_add_size(bytes, item, &bytes)) return 0;                       \
   } while (0)
   ADD_COMPLEX_BYTES((size_t)workspace->common.nsize, int);
   ADD_COMPLEX_BYTES(workspace->common.orbital_count, int);
@@ -830,22 +794,22 @@ size_t mvmc_classic_krylov_complex_amplitude_workspace_bytes(
   ADD_COMPLEX_BYTES(slater_count, double complex);
   ADD_COMPLEX_BYTES(workspace->common.matrix_count, double complex);
 #undef ADD_COMPLEX_BYTES
-  if (!checked_add(bytes,
+  if (!checked_add_size(bytes,
                    mvmc_absolute_pfaffian_complex_value_workspace_bytes(
                        workspace->value_workspace),
                    &bytes) ||
-      !checked_add(bytes,
+      !checked_add_size(bytes,
                    mvmc_classic_pfaffian_collective_workspace_bytes(
                        workspace->common.collective_workspace),
                    &bytes) ||
-      !checked_add(bytes,
+      !checked_add_size(bytes,
                    mvmc_classic_krylov_projection_workspace_bytes(
                        workspace->common.projection_workspace),
                    &bytes)) {
     return 0;
   }
 #if defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
-  if (!checked_add(bytes,
+  if (!checked_add_size(bytes,
                    mvmc_bounded_krylov_collective_workspace_bytes(
                        workspace->common.bounded_collective_workspace),
                    &bytes)) {
@@ -1181,7 +1145,7 @@ MVMCKrylovStatus mvmc_classic_krylov_real_scaled_amplitude(
     if (pf_status != MVMC_PFAFFIAN_STATUS_OK) {
       status = pf_status == MVMC_PFAFFIAN_STATUS_UNSUPPORTED_FP_MODE
                    ? MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE
-                   : map_create_status(pf_status);
+                   : map_pfaffian_status(pf_status);
     } else if (common->scaled_components[local_qp].factor_state ==
                MVMC_PFAFFIAN_VALUE_NONFINITE) {
       status = MVMC_KRYLOV_STATUS_NONFINITE;
@@ -1238,7 +1202,7 @@ MVMCKrylovStatus mvmc_classic_krylov_complex_scaled_amplitude(
     if (pf_status != MVMC_PFAFFIAN_STATUS_OK) {
       status = pf_status == MVMC_PFAFFIAN_STATUS_UNSUPPORTED_FP_MODE
                    ? MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE
-                   : map_create_status(pf_status);
+                   : map_pfaffian_status(pf_status);
     } else if (common->scaled_components[local_qp].factor_state ==
                MVMC_PFAFFIAN_VALUE_NONFINITE) {
       status = MVMC_KRYLOV_STATUS_NONFINITE;

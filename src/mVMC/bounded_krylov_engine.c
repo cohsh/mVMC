@@ -8,6 +8,9 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
+#include "include/krylov_timing.h"
+#include "include/finite_complex.h"
 #include "bounded_krylov_engine.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -93,80 +96,6 @@ typedef struct {
   double imag_sum;
   double imag_compensation;
 } MVMCRawComplexAccumulator;
-
-static int checked_add_size(size_t lhs, size_t rhs, size_t *result) {
-  if (result == NULL || lhs > SIZE_MAX - rhs) return 0;
-  *result = lhs + rhs;
-  return 1;
-}
-
-static int checked_multiply_size(size_t lhs, size_t rhs, size_t *result) {
-  if (result == NULL || (lhs != 0 && rhs > SIZE_MAX / lhs)) return 0;
-  *result = lhs * rhs;
-  return 1;
-}
-
-static int reserve_aligned(size_t *offset, size_t count, size_t item_size,
-                           size_t alignment, size_t *start) {
-  size_t aligned;
-  size_t bytes;
-  if (offset == NULL || start == NULL || alignment == 0 ||
-      (alignment & (alignment - 1)) != 0 ||
-      *offset > SIZE_MAX - (alignment - 1)) {
-    return 0;
-  }
-  aligned = (*offset + alignment - 1) & ~(alignment - 1);
-  if (!checked_multiply_size(count, item_size, &bytes) ||
-      !checked_add_size(aligned, bytes, offset)) {
-    return 0;
-  }
-  *start = aligned;
-  return 1;
-}
-
-static int finite_complex(double complex value) {
-  return isfinite(creal(value)) && isfinite(cimag(value));
-}
-
-static int exact_complex_zero(double complex value) {
-  return creal(value) == 0.0 && cimag(value) == 0.0;
-}
-
-static double wall_seconds(void) {
-  struct timespec now;
-  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1.0;
-  return (double)now.tv_sec + 1.0e-9 * (double)now.tv_nsec;
-}
-
-static double elapsed_seconds(double start) {
-  const double end = wall_seconds();
-  return start >= 0.0 && end >= start ? end - start : 0.0;
-}
-
-static int increment_u64(uint64_t *value) {
-  if (value == NULL || *value == UINT64_MAX) return 0;
-  ++(*value);
-  return 1;
-}
-
-static int add_u64(uint64_t *value, uint64_t increment) {
-  if (value == NULL || increment > UINT64_MAX - *value) return 0;
-  *value += increment;
-  return 1;
-}
-
-static uint64_t popcount_word(uint64_t value) {
-  uint64_t count = 0;
-  while (value != 0) {
-    value &= value - 1;
-    ++count;
-  }
-  return count;
-}
-
-static int configuration_bit(const uint64_t *words, size_t orbital) {
-  return (int)((words[orbital / 64] >> (orbital % 64)) & UINT64_C(1));
-}
 
 static void configuration_set_bit(uint64_t *words, size_t orbital,
                                   int value) {

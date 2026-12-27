@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/krylov_checked.h"
 #include "krylov_positive_sampler.h"
 
 #if !defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
@@ -50,18 +51,6 @@ static uint64_t double_bits(double value) {
     memcpy(&bits, &value, sizeof(bits));
   }
   return bits;
-}
-
-static int increment_u64(uint64_t *value) {
-  if (value == NULL || *value == UINT64_MAX) return 0;
-  ++(*value);
-  return 1;
-}
-
-static int add_u64(uint64_t *value, uint64_t increment) {
-  if (value == NULL || increment > UINT64_MAX - *value) return 0;
-  *value += increment;
-  return 1;
 }
 
 static uint64_t hash_configuration_words(const uint64_t *words,
