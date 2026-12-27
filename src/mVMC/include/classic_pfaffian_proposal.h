@@ -16,6 +16,8 @@ the Free Software Foundation, either version 3 of the License, or
  * Green functions partition operators across threads and use serial proposals. */
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
+#include <stdint.h>
 #include "matrix.h"
 
 #if MVMC_PROPOSAL_REAL
@@ -50,8 +52,23 @@ static PF_VALUE PF_PATH(ClassicManyRowRatio)(
     double *rwork) {
   if (n > INT_MAX / 2 || 2*n > INT_MAX / (2*n)) return NAN;
   const int dim = 2*n, lwork = dim*dim;
-  PF_VALUE mat[lwork], work[lwork], pfaff;
-  int iwork[dim], info = 0;
+  /* Bound per-thread stack space independently of the operator order. */
+  enum { small = 8 };
+  PF_VALUE local[2 * small * small], pfaff;
+  int pivots[small], info = 0;
+  PF_VALUE *mat = local;
+  int *iwork = pivots;
+  if (dim > small) {
+    if ((size_t)lwork > SIZE_MAX / sizeof(*mat) / 2) return NAN;
+    mat = malloc(2 * sizeof(*mat) * (size_t)lwork);
+    iwork = malloc(sizeof(*iwork) * (size_t)dim);
+    if (!mat || !iwork) {
+      free(mat);
+      free(iwork);
+      return NAN;
+    }
+  }
+  PF_VALUE *work = mat + lwork;
 
   for (int k = 0; k < n; ++k) {
     const PF_VALUE *v = vec + (size_t)k*Nsize;
@@ -78,6 +95,10 @@ static PF_VALUE PF_PATH(ClassicManyRowRatio)(
 #else
   M_ZSKPFA("U", "P", &dim, mat, &dim, &pfaff, iwork, work, &lwork, rwork, &info);
 #endif
+  if (mat != local) {
+    free(iwork);
+    free(mat);
+  }
   if (info != 0) return NAN;
   return (n*(n-1)/2) % 2 ? -pfaff : pfaff;
 }
