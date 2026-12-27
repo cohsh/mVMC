@@ -37,9 +37,10 @@ measurement. Keep the chain identity and time index when combining estimates.
   up to a common phase, then projected sums, the proposal ratio, the random
   draw, the acceptance decision and the state after commit or rollback.
 - Separate a singular projection component from a zero total amplitude.
-  Use `ClassicPfaffianLegacyExecutionAB_Unit` to locate the partial-singularity
-  fixture. Check derivatives as well as values. An inverse may be unavailable
-  even when the derivative of the Pfaffian is finite.
+  Use the [projected dimer](references/dimer.md#distinguish-a-singular-projection-term-from-a-node)
+  to check transitions, Green functions and SR updates. Compare the
+  full projected sum before rejecting a configuration. A zero component
+  can have a nonzero derivative.
 - For Green functions, preserve the original ordered site and spin labels.
   Check repeated indices, transverse exchange and fermionic signs on a small
   Fock basis. Read the support condition for split products in

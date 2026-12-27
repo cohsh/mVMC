@@ -3,7 +3,7 @@
 Algorithm
 =========
 
-Variational Monte Calro Method
+Variational Monte Carlo Method
 ------------------------------
 
 The variational Monte Carlo (VMC) method is a method for calculating
@@ -49,12 +49,50 @@ for sampling with respect to :math:`x`. The local Green’s function
 
 .. math::
 
-   G_{ij\sigma\sigma'}(x)=\frac{\langle \psi | c_{i\sigma}^{\dagger} c_{j\sigma'} | \psi \rangle}{\langle \psi | x \rangle},
+   G_{ij\sigma\sigma'}(x)=\frac{\langle \psi | c_{i\sigma}^{\dagger} c_{j\sigma'} | x \rangle}{\langle \psi | x \rangle},
 
 is also evaluated by the same sampling method by taking
 :math:`A = c_{i\sigma}^{\dagger} c_{j\sigma'}`. We adopt the Mersenne
 twister method as a random number generator for
 sampling [Mutsuo2008_ ].
+
+Zeros in a projected pair state
+-------------------------------
+
+For ordinary fixed-particle calculations with anti-parallel pairing
+(``Orbital``), the pair amplitude at a configuration :math:`x` is
+
+.. math::
+
+   P(x) = \sum_q w_q\,\operatorname{Pf} A_q(x).
+
+The matrices :math:`A_q` are the occupied skew matrices after the
+specified transformations. A single zero Pfaffian contributes zero to
+this sum but can become nonzero after a hop. Sampling and local Green
+functions use the ratio of the complete sums at the two configurations,
+together with the correlation factors. A proposed node with
+:math:`P(x')=0` has zero probability under ordinary sampling.
+
+The fixed-spin sampler uses inverse updates for regular components and
+evaluates the destination Pfaffian directly when a component has no
+inverse. A small update ratio can trigger a direct evaluation. Its
+magnitude alone never establishes a node. For a singular component, SR
+uses the skew cofactor identity for independent upper-triangular entries
+:math:`i<j` (indices starting at one),
+
+.. math::
+
+   \frac{\partial\operatorname{Pf} A}{\partial A_{ij}}
+      = (-1)^{i+j+1}\operatorname{Pf} A_{\widehat{i}\widehat{j}}.
+
+The minor removes rows and columns :math:`i,j`, and the empty Pfaffian
+equals one. This derivative can be finite and nonzero even at a zero
+of the component. The logarithmic derivative divides by the full
+projected amplitude after summing the weighted derivatives.
+
+This treatment applies to canonical SR and ordinary measurements
+without BackFlow. General orbitals, Lanczos estimators and
+grand-canonical calculations have separate sampling paths.
 
 Bogoliubov representation
 -------------------------

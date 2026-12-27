@@ -45,3 +45,43 @@ With one seed or identical replica means, `inconclusive` leaves the standard
 error and standardized deviation null. Both statuses exit successfully.
 Failed numerical identities return 1. A solver error, malformed record or
 existing destination returns 2. Retain such runs in the record of attempts.
+
+## Distinguish a singular projection term from a node
+
+Run the [projected dimer regression](../../../test/python/runtest_projected_dimer.py)
+with a testing build. Inspect the test inventory for active MPI cases.
+
+```sh
+ctest --test-dir build -N -R 'ProjectedDimer|Canonical_SP_SlaterDiff|ClassicPfaffianLegacyExecutionAB'
+ctest --test-dir build --output-on-failure --no-tests=error \
+    -R 'ProjectedDimer|Canonical_SP_SlaterDiff|ClassicPfaffianLegacyExecutionAB'
+```
+
+For one up and one down electron, each component Pfaffian equals one entry
+of the pair matrix. Let T swap the two sites. Project with equal weights
+for the identity and T. Up to normalization, both input families below
+give the same matrix after averaging F and T F Tᵀ.
+
+```text
+A(λ) = [[λ, 1], [1, λ]]
+B(λ) = [[1, 2], [0, 2λ − 1]]
+```
+
+At λ = 1/2 each configuration in B has one zero component. The projected
+probabilities in site order (0,0), (0,1), (1,0), (1,1) are 0.1, 0.4, 0.4
+and 0.1. A hop may restore a zero component. Omitting that term when
+evaluating the destination changes both transition rates and hopping
+observables.
+
+The derivative of the lower right entry of B is 2 even at its zero.
+The exact energy along this family is (4λ² − 4λ)/(1 + λ²), with slope
+0.64 at λ = 1/2. The one-step SR test activates only the lower right
+entry and compares the update after removing the global parameter
+rescaling. The sampled variance cancels in this scalar equation when
+both energy levels occur. A separate four-electron test checks nonempty
+Pfaffian minors against finite differences.
+
+Use the node control to check the opposite failure. Opposite diagonal
+entries cancel under translation, so no doublon can be sampled. A rank
+with zero local weight, or no assigned components, still participates
+in the full projected sum. The four-rank test exercises both conditions.
