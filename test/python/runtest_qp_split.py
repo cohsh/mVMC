@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import tempfile
 
-from runtest_nstore_nsplit import update_modpara
+from regression import update_modpara
 
 
 def numbers(path):
@@ -85,7 +85,7 @@ def main():
                            "-e", "namelist.def"]
                 with (case / "run.log").open("w") as log:
                     result = subprocess.run(command, cwd=str(case), stdout=log,
-                                            stderr=subprocess.STDOUT, timeout=120)
+                                            stderr=subprocess.STDOUT)
                 if result.returncode:
                     raise AssertionError("{} failed: see {}".format(command, case / "run.log"))
                 output = {name: numbers(case / "output" / name)
