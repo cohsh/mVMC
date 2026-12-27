@@ -18,8 +18,9 @@ import sys
 import grandcanonical_ap_oracle as oracle
 from grandcanonical_exact_oracle import default_parameters, slater_matrix
 from runtest_gc import (
+    binary_path,
+    execute_expert,
     fmt,
-    mpi_command,
     parse_complex_rows,
     parse_sr_dump,
     prepare_work,
@@ -996,18 +997,7 @@ def comparator_guard_case(rootdir):
 
 
 def run_expect_failure(rootdir, workdir, procs, extra_env):
-    binary = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    command = [binary, "-e", "namelist.def", "initial.def"]
-    if procs > 1:
-        command = mpi_command(procs, command)
-    environment = os.environ.copy()
-    environment["OMP_NUM_THREADS"] = "1"
-    environment.update(extra_env)
-    process = subprocess.run(command, cwd=workdir, env=environment,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             universal_newlines=True)
-    write(os.path.join(workdir, "run.log"), process.stdout)
-    return process.returncode, process.stdout
+    return execute_expert(binary_path(rootdir), workdir, procs, extra_env, threads="1")
 
 
 def audit_write_failure_case(rootdir, procs):

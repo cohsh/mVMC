@@ -12,13 +12,12 @@ import argparse
 import math
 import os
 import shutil
-import subprocess
 import sys
 
 import numpy as np
 
 import grandcanonical_antiparallel_oracle as oracle
-from runtest_gc import mpi_command, state_dump_records
+from runtest_gc import binary_path, execute_expert, state_dump_records
 from gc_antiparallel_failure import reject_signal_reports, require_expected_failure
 
 
@@ -457,36 +456,10 @@ def check_hamiltonian(workdir, ap):
 # ---------------------------------------------------------------------------
 # Execution
 # ---------------------------------------------------------------------------
-def binary_path(rootdir):
-    return os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-
-
 def execute(rootdir, workdir, procs=1, extra_env=None, timeout=RUN_TIMEOUT,
             options=()):
-    command = [binary_path(rootdir)] + list(options) + \
-        ["-e", "namelist.def", "initial.def"]
-    if procs > 1:
-        command = mpi_command(procs, command)
-    environment = os.environ.copy()
-    environment["OMP_NUM_THREADS"] = environment.get("OMP_NUM_THREADS", "1")
-    environment["OPENBLAS_NUM_THREADS"] = "1"
-    environment["MKL_NUM_THREADS"] = "1"
-    if extra_env:
-        environment.update(extra_env)
-    try:
-        process = subprocess.run(command, cwd=workdir, env=environment,
-                                 stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT,
-                                 universal_newlines=True, timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        output = error.stdout or ""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", "replace")
-        write(os.path.join(workdir, "run.log"), output)
-        raise AssertionError("vmc.out timed out after {} s in {}".format(
-            timeout, workdir))
-    write(os.path.join(workdir, "run.log"), process.stdout)
-    return process.returncode, process.stdout
+    return execute_expert(binary_path(rootdir), workdir, procs, extra_env,
+                          timeout, options)
 
 
 def run_binary(rootdir, workdir, procs=1, extra_env=None):

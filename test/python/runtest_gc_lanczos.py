@@ -27,7 +27,7 @@ Tolerances are the frozen plan values (fixture-policy):
 """
 from __future__ import print_function
 
-from regression import mpi_command
+from regression import solver_command
 import argparse
 import cmath
 import math
@@ -349,9 +349,7 @@ def run_probe(probe, case, workdir, nproc):
     source = work / (case["name"] + ".in")
     target = work / (case["name"] + ".tsv")
     write_probe_input(case, source)
-    command = [probe, str(source), str(target)]
-    if nproc > 1:
-        command = mpi_command(nproc, command)
+    command = solver_command(nproc, [probe, str(source), str(target)])
     done = subprocess.run(command, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, timeout=180)
     (work / (case["name"] + ".process.log")).write_text(done.stdout)
@@ -1025,8 +1023,7 @@ def write_namelist(work, names):
 def run_vmc(vmc, workdir, nproc=1, env=None, timeout=None, options=()):
     command = [os.path.abspath(vmc)] + list(options) + [
         "-e", "namelist.def", "initial.def"]
-    if nproc > 1:
-        command = mpi_command(nproc, command)
+    command = solver_command(nproc, command)
     if timeout is None:
         timeout = MPI_TIMEOUT if nproc > 1 else SERIAL_TIMEOUT
     environment = dict(os.environ, OMP_NUM_THREADS="1",

@@ -1,6 +1,6 @@
 from __future__ import print_function
 
-from regression import mpi_command
+from regression import mpi_command, solver_command
 import math
 import os
 import shutil
@@ -388,24 +388,43 @@ def write_fixture(workdir, mode=1, samples=60000, seed=93617, nstore=1,
     write_initial(workdir, parameters, None if vacuum else jastrow)
 
 
-def run_binary(rootdir, workdir, procs=1, extra_env=None):
-    binary = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    command = [binary, "-e", "namelist.def", "initial.def"]
-    if procs > 1:
-        command = mpi_command(procs, command)
+def binary_path(rootdir):
+    return os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
+
+
+def execute_expert(binary, workdir, procs=1, extra_env=None, timeout=None,
+                   options=(), use_initial=True, threads=None):
+    command = [binary] + list(options) + ["-e", "namelist.def"]
+    if use_initial:
+        command.append("initial.def")
+    command = solver_command(procs, command)
     environment = os.environ.copy()
-    environment["OMP_NUM_THREADS"] = environment.get("OMP_NUM_THREADS", "1")
+    environment["OMP_NUM_THREADS"] = threads or environment.get("OMP_NUM_THREADS", "1")
     environment["OPENBLAS_NUM_THREADS"] = "1"
     environment["MKL_NUM_THREADS"] = "1"
     if extra_env:
         environment.update(extra_env)
-    process = subprocess.run(command, cwd=workdir, env=environment,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             universal_newlines=True)
+    try:
+        process = subprocess.run(command, cwd=workdir, env=environment,
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT,
+                                 universal_newlines=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        write(os.path.join(workdir, "run.log"), output)
+        raise AssertionError("vmc.out timed out after {} s in {}".format(
+            timeout, workdir))
     write(os.path.join(workdir, "run.log"), process.stdout)
-    if process.returncode != 0:
-        raise AssertionError("vmc.out failed:\n{}".format(process.stdout[-8000:]))
-    return process.stdout
+    return process.returncode, process.stdout
+
+
+def run_binary(rootdir, workdir, procs=1, extra_env=None):
+    status, output = execute_expert(binary_path(rootdir), workdir, procs, extra_env)
+    if status != 0:
+        raise AssertionError("vmc.out failed:\n{}".format(output[-8000:]))
+    return output
 
 
 def parse_complex_rows(path, value_columns):

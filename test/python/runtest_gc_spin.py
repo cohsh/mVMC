@@ -25,8 +25,9 @@ import grandcanonical_spin_oracle as spin
 import runtest_gc_mp as mp
 from grandcanonical_exact_oracle import apply_ops, nbody, one_body
 from runtest_gc import (
+    binary_path,
+    execute_expert,
     fmt,
-    mpi_command,
     prepare_work,
     run_binary,
     state_dump_records,
@@ -725,25 +726,8 @@ SIGNAL_PATTERN = re.compile(
 
 def run_vmc(rootdir, workdir, procs, options, use_initial=True,
             extra_env=None, timeout=NEGATIVE_TIMEOUT):
-    binary = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    command = [binary] + list(options) + ["-e", "namelist.def"]
-    if use_initial:
-        command.append("initial.def")
-    if procs > 1:
-        command = mpi_command(procs, command)
-    environment = os.environ.copy()
-    environment["OMP_NUM_THREADS"] = "1"
-    if extra_env:
-        environment.update(extra_env)
-    try:
-        process = subprocess.run(command, cwd=workdir, env=environment,
-                                 stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT,
-                                 universal_newlines=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise AssertionError("vmc.out timed out after {} s".format(timeout))
-    write(os.path.join(workdir, "run.log"), process.stdout)
-    return process.returncode, process.stdout
+    return execute_expert(binary_path(rootdir), workdir, procs, extra_env, timeout,
+                          options, use_initial, threads="1")
 
 
 def input_case(rootdir, args):

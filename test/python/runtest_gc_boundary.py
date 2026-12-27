@@ -3,21 +3,22 @@ import argparse
 import os
 import subprocess
 from gc_antiparallel_failure import reject_signal_reports, require_expected_failure
+from regression import solver_command
 
 parser = argparse.ArgumentParser()
 parser.add_argument("sampler")
 parser.add_argument("green")
 parser.add_argument("--mpiexec")
 args = parser.parse_args()
-commands = [([args.green, "--boundary"], None)]
+commands = [(1, [args.green, "--boundary"], None)]
 for ranks in ([1, 2, 3] if args.mpiexec else [1]):
-    prefix = [args.mpiexec, "-np", str(ranks)] if ranks > 1 else []
     for mode, n in [("--boundary", None), ("--boundary-vacuum", 0), ("--boundary-full", 4)]:
         if ranks == 3 and n is not None:
             continue
-        commands.append((prefix + [args.sampler, mode], n))
+        commands.append((ranks, [args.sampler, mode], n))
 env = dict(os.environ, OMPI_MCA_rmaps_base_oversubscribe="1")
-for command, n in commands:
+for ranks, program, n in commands:
+    command = solver_command(ranks, program, launcher=args.mpiexec)
     proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           universal_newlines=True, env=env, timeout=45)
     print(" ".join(command), "exit", proc.returncode)
