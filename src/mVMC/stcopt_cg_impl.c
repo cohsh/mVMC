@@ -89,24 +89,10 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   const double complex *srOptOOdiag=SROptOO + 2*srOptSize;
 #endif
 
-  double sDiagElm[nPara]; /* the parameter change */
-  int nSmat;
-  int smatToParaIdx[nPara];
-
-  int cutNum=0,optNum=0;
-  double sDiag,sDiagMax,sDiagMin;
-  double diagCutThreshold;
-
-  int si; /* index for matrix S */
-  int pi; /* index for variational parameters */
-
-  double rmax;
-  int simax;
-  int info=0;
-
-  double complex *para=Para;
+  double *sDiagElm = GCCheckedMalloc(GCCheckedMulSize(nPara, sizeof(*sDiagElm)),
+                                      "CG diagonal");
+  int pi, info = 0;
   double *VecCG;
-  double *r;
   int alt_info;
   int fallback_iter;
   int alt_iter;
@@ -115,7 +101,6 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   const char *alt_solver_name;
   const char *failure_reason;
   static int fallback_info_printed = 0;
-  static int no_active_printed = 0;
 
 
   int rank,size;
@@ -142,50 +127,15 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   }
 #endif
 
-  sDiag = sDiagElm[0];
-  sDiagMax=sDiag; sDiagMin=sDiag;
-  for(pi=0;pi<nPara;pi++) {
-    sDiag = sDiagElm[pi];
-    if(sDiag>sDiagMax) sDiagMax=sDiag;
-    if(sDiag<sDiagMin) sDiagMin=sDiag;
-  }
-
-  diagCutThreshold = sDiagMax*DSROptRedCut;
-  si = 0;
-  for(pi=0;pi<nPara;pi++) {
-#ifdef MVMC_SRCG_REAL
-    if(OptFlag[2*pi]!=1) { /* fixed by OptFlag */
-      optNum++;
-      continue;
-    }
-#else
-    if(OptFlag[pi]!=1) { /* fixed by OptFlag */
-      optNum++;
-      continue;
-    }
-#endif
-
-    sDiag = sDiagElm[pi];
-    if(sDiag < diagCutThreshold) { /* fixed by diagCut */
-      cutNum++;
-    } else { /* optimized */
-      smatToParaIdx[si] = pi;
-      si += 1;
-    }
-  }
-  nSmat = si;
-  for(si=nSmat;si<nPara;si++) {
-    smatToParaIdx[si] = -1;
-  }
-
-#ifdef _DEBUG_STCOPT_CG
-  fprintf(stderr, "DEBUG in %s (%d): diagCutThreshold = %lg\n", __FILE__, __LINE__, diagCutThreshold);
-  fprintf(stderr, "DEBUG in %s (%d): optNum, cutNum, nSmat, nPara == %d, %d, %d, %d\n", __FILE__, __LINE__, optNum, cutNum, nSmat, nPara);
-#endif
-
+  const SRActiveSet set = SRSelectParameters(sDiagElm, 2 / OFFSET);
+  const int nSmat = set.count;
+  int *const smatToParaIdx = set.slots;
+  free(sDiagElm);
   StopTimer(50);
+  if (SRSkipEmpty(&set, rank))
+    return SRFinishStep(&set, NULL, 0, rank, comm);
   StartTimer(51);
-  
+
   RequestWorkSpaceDouble(SIZE_VecCG);
   VecCG = GetWorkSpaceDouble(SIZE_VecCG);
   fn_StochasticOptCG_Init(nSmat, smatToParaIdx, VecCG);
@@ -198,24 +148,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   abort();
 #endif
 
-  if (nSmat == 0) {
-    /* Every parameter is fixed by OptFlag or removed by the diagonal cut, so
-     * there is no linear system to solve.  Running CG with max_iter=0 would
-     * report a spurious "did not converge" failure, NSRCG=2 would call DGEMV
-     * with lda=0, and the SRinfo row would print r[0], which is then just
-     * the first word of the workspace (in bounds but meaningless).  nSmat is
-     * identical on every rank (OptFlag, DSROptRedCut and the reduced SROptOO
-     * are shared), so all ranks skip the collective solver together. */
-    if (rank == 0 && !no_active_printed) {
-      fprintf(stderr,
-              "warning: SR-CG has no active variational parameter "
-              "(%d of %d parameter slots fixed by OptFlag, %d removed by "
-              "DSROptRedCut); the parameter update is skipped.\n",
-              optNum, nPara, cutNum);
-      no_active_printed = 1;
-    }
-    info = 0;
-  } else if (useDiagScale){
+  if (useDiagScale){
     info = fn_StochasticOptPreconCG_DiagScale_Main(nSmat, VecCG, comm);
   }else{
     info = fn_StochasticOptCG_Main(nSmat, VecCG, comm);
@@ -281,7 +214,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
     }
   }
 #ifdef _DEBUG_STCOPT_CG
-  for(si=0; si<nSmat; ++si){
+  for(int si=0; si<nSmat; ++si){
     fprintf(stderr, "%lg\n", VecCG[si]);
   }
 #endif
@@ -289,78 +222,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   StopTimer(51);
   StartTimer(52);
 
-  r = VecCG;
-  /*** print zqp_SRinfo.dat ***/
-  if(rank==0) {
-    //if(info!=0) fprintf(stderr, "StcOpt: DPOSV info=%d\n",info);
-    /* r has nSmat entries; with nSmat==0 report rmax=0 and index -1. */
-    rmax = (nSmat > 0) ? r[0] : 0.0; simax=0;
-    for(si=0;si<nSmat;si++) {
-      if(fabs(rmax) < fabs(r[si])) {
-        rmax = r[si]; simax=si;
-      }
-    }
-
-    fprintf(FileSRinfo, "%5d %5d %5d %5d % .5e % .5e % .5e %5d %d\n",NPara,nSmat,optNum,cutNum,
-            sDiagMax,sDiagMin,rmax,(nSmat > 0) ? smatToParaIdx[simax] : -1, info);
-    //fprintf(FileSRinfo, "%5d %5d %5d %5d % .5e %5d %d\n",NPara,nSmat,optNum,cutNum,
-    //        rmax,smatToParaIdx[simax], info);
-  }
-  info=0;
-
-  /*** check inf and nan ***/
-  if(rank==0) {
-    for(si=0;si<nSmat;si++) {
-      if( !isfinite(r[si]) ) {
-        fprintf(stderr, "StcOpt: r[%d]=%.10lf\n",si,r[si]);
-        info = 1;
-        break;
-      }
-    }
-  }
-  MPI_Bcast(&info, 1, MPI_INT, 0, comm);
-  if(info != 0) {
-    if(rank==0) {
-      fprintf(stderr,
-              "%s: SR-CG produced non-finite parameter updates. %s.\n",
-              NSRCGAbortOnFail ? "error" : "warning",
-              NSRCGAbortOnFail ? "Abort" : "Skip this parameter update");
-    }
-    if(NSRCGAbortOnFail) {
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-  }
-
-  /* update variational parameters */
-  if(info==0 && rank==0) {
-#ifdef MVMC_SRCG_REAL
-    #pragma omp parallel for default(shared) private(si,pi)
-    #pragma loop noalias
-    #pragma loop norecurrence para
-    for(si=0;si<nSmat;si++) {
-      pi = smatToParaIdx[si];
-      para[pi]     += r[si];
-    }
-#else
-    /* Complex real/imag entries may map to the same Para element. */
-    for(si=0;si<nSmat;si++) {
-      pi = smatToParaIdx[si];
-      if(pi%2==0){
-        para[pi/2]     += creal(r[si]);  // real
-      }else{
-        para[(pi-1)/2] += creal(r[si])*I; // imag
-      }
-    }
-#endif
-  }
-
-#ifdef _DEBUG_STCOPT_CG
-  for(si=0; si<nSmat; ++si){
-      pi = smatToParaIdx[si];
-      fprintf(stderr, "%d %d %lg\n", si, pi, r[si]);
-  }
-#endif
-
+  info = SRFinishStep(&set, VecCG, info, rank, comm);
   StopTimer(52);
   ReleaseWorkSpaceDouble();
 

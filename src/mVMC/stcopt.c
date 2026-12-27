@@ -91,137 +91,129 @@ static inline double SRDirectRHS(int pi, double scale) {
                        - SRDirectEnergyMoment(0) * SRDirectMoment(i));
 }
 
-int StochasticOpt(MPI_Comm comm) {
-  const int nPara=NPara;
-  double *r; /* the parameter change */
-  int nSmat;
-  int smatToParaIdx[2*NPara];//TBC
+/* Only real CG packs its parameter map. Every other solver uses the
+ * interleaved real and imaginary slots of OptFlag, even for real states. */
+typedef struct {
+  int count, fixed, cut, stride;
+  double maximum, minimum;
+  int *slots;
+} SRActiveSet;
 
-  int cutNum=0,optNum=0;
-  double sDiag,sDiagMax,sDiagMin;
-  double diagCutThreshold;
-
-  int si; /* index for matrix S */
-  int pi; /* index for variational parameters */
-
-  double rmax;
-  int simax;
-  int info=0;
-
-  double complex *para=Para;
-
-  int rank,size;
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  r = GCCheckedMalloc(GCCheckedMulSize(2*(size_t)SROptSize, sizeof(*r)),
-                      "direct SR update");
-  r[0] = 0.0;
-
-  StartTimer(50);
-  #pragma omp parallel for default(shared) private(pi)
-  #pragma loop noalias
-  for(pi=0;pi<2*nPara;pi++) {
-    r[pi] = SRDirectCovariance(pi, pi);
-#ifdef _DEBUG_STCOPT
-  fprintf(stderr, "DEBUG in %s (%d): r[%d] = %lf\n", __FILE__, __LINE__, pi, r[pi]);
-#endif
-  }
-
-// search for max and min
-  sDiag = r[0];
-  sDiagMax=sDiag; sDiagMin=sDiag;
-  for(pi=0;pi<2*nPara;pi++) {
-    sDiag = r[pi];
-    if(sDiag>sDiagMax) sDiagMax=sDiag;
-    if(sDiag<sDiagMin) sDiagMin=sDiag;
-  }
-
-// threshold
-// optNum = number of parameters 
-// cutNum: number of paramers that are cut
-  diagCutThreshold = sDiagMax*DSROptRedCut;
-  si = 0;
-  for(pi=0;pi<2*nPara;pi++) {
-    //printf("DEBUG: nPara=%d pi=%d OptFlag=%d r=%lf\n",nPara,pi,OptFlag[pi],r[pi]);
-    if(OptFlag[pi]!=1) { /* fixed by OptFlag */
-      optNum++;
-      continue; //skip sDiag
+static SRActiveSet SRSelectParameters(const double *diagonal, int stride) {
+  SRActiveSet set = {.stride = stride};
+  const int slots = 2 * NPara / stride;
+  set.slots = GCCheckedMalloc(GCCheckedMulSize(slots, sizeof(*set.slots)), "SR slots");
+  if (diagonal && slots) {
+    set.minimum = set.maximum = diagonal[0];
+    for (int i = 1; i < slots; ++i) {
+      if (diagonal[i] > set.maximum) set.maximum = diagonal[i];
+      if (diagonal[i] < set.minimum) set.minimum = diagonal[i];
     }
-// s:this part will be skipped if OptFlag[pi]!=1
-    sDiag = r[pi];
-    if(sDiag < diagCutThreshold) { /* fixed by diagCut */
-      cutNum++;
-    } else { /* optimized */
-      smatToParaIdx[si] = pi; // si -> restricted parameters , pi -> full paramer 0 <-> 2*NPara
-      si += 1;
+  }
+  const double threshold = set.maximum * DSROptRedCut;
+  for (int i = 0; i < slots; ++i) {
+    if (OptFlag[i * stride] != 1) ++set.fixed;
+    else if (diagonal && diagonal[i] < threshold) ++set.cut;
+    else set.slots[set.count++] = i;
+  }
+  return set;
+}
+
+/* Reduced moments and flags agree across the communicator. No rank should
+ * enter LAPACK, ScaLAPACK or CG when the active system is empty. */
+static int SRSkipEmpty(const SRActiveSet *set, int rank) {
+  if (set->count) return 0;
+  static int warned = 0;
+  if (rank == 0 && !warned) {
+    fprintf(stderr, "warning: %s has no active variational parameter "
+            "(%d of %d parameter slots fixed by OptFlag, %d removed by "
+            "DSROptRedCut); the parameter update is skipped.\n",
+            NSRCG ? "SR-CG" : "Direct SR", set->fixed, set->fixed + set->cut, set->cut);
+    warned = 1;
+  }
+  return 1;
+}
+
+static void SRWriteInfo(const SRActiveSet *set, const double *update, int info) {
+  int largest = -1;
+  double maximum = 0.0;
+  for (int i = 0; i < set->count; ++i) {
+    if (i == 0 || fabs(update[i]) > fabs(maximum)) {
+      maximum = update[i];
+      largest = set->slots[i];
     }
-// e
   }
-  nSmat = si;
-  for(si=nSmat;si<2*nPara;si++) {
-    smatToParaIdx[si] = -1; // parameters that will not be optimized
-  }
+  fprintf(FileSRinfo, "%5d %5d %5d %5d % .5e % .5e % .5e %5d",
+          NPara, set->count, set->fixed, set->cut, set->maximum, set->minimum,
+          maximum, largest);
+  if (NSRCG) fprintf(FileSRinfo, " %d", info);
+  fputc('\n', FileSRinfo);
+}
 
-#ifdef _DEBUG_STCOPT
-  printf("DEBUG in %s (%d): diagCutThreshold = %lg\n", __FILE__, __LINE__, diagCutThreshold);
-  printf("DEBUG in %s (%d): optNum, cutNum, nSmat, 2*nPara == %d, %d, %d, %d\n", __FILE__, __LINE__, optNum, cutNum, nSmat, 2*nPara);
-#endif
-
-  StopTimer(50);
-  StartTimer(51);
-
-
-  //printf("DEBUG: nSmat=%d \n",nSmat);
-  /* calculate r[i]: global vector [nSmat] */
-  info = stcOptMain(r, nSmat, smatToParaIdx, comm);
-
-  StopTimer(51);
-  StartTimer(52);
-
-  /*** print zqp_SRinfo.dat ***/
-  if(rank==0) {
-    if(info!=0) fprintf(stderr, "StcOpt: DPOSV info=%d\n",info);
-    rmax = r[0]; simax=0;;
-    for(si=0;si<nSmat;si++) {
-      if(fabs(rmax) < fabs(r[si])) {
-        rmax = r[si]; simax=si;
-      }
-    }
-
-    fprintf(FileSRinfo, "%5d %5d %5d %5d % .5e % .5e % .5e %5d\n",NPara,nSmat,optNum,cutNum,
-            sDiagMax,sDiagMin,rmax,smatToParaIdx[simax]);
-  }
-
-  /*** check inf and nan ***/
-  if(rank==0) {
-    for(si=0;si<nSmat;si++) {
-      if( !isfinite(r[si]) ) {
-        fprintf(stderr, "StcOpt: r[%d]=%.10lf\n",si,r[si]);
-        info = 1;
+/* A CG iteration count or fallback marker is diagnostic. LAPACK returns
+ * a nonzero status on failure, which must reach the caller unchanged. */
+static int SRRecordStep(const SRActiveSet *set, const double *update,
+                        int info, int rank, MPI_Comm comm) {
+  if (rank == 0) {
+    if (!NSRCG && info) fprintf(stderr, "StcOpt: DPOSV info=%d\n", info);
+    SRWriteInfo(set, update, info);
+    if (NSRCG) info = 0;
+    for (int i = 0; i < set->count; ++i) {
+      if (!isfinite(update[i])) {
+        fprintf(stderr, "StcOpt: r[%d]=%.10lf\n", i, update[i]);
+        if (!info) info = 1;
         break;
       }
     }
   }
   MPI_Bcast(&info, 1, MPI_INT, 0, comm);
+  if (info && NSRCG) {
+    if (rank == 0)
+      fprintf(stderr, "%s: SR-CG produced non-finite parameter updates. %s.\n",
+              NSRCGAbortOnFail ? "error" : "warning",
+              NSRCGAbortOnFail ? "Abort" : "Skip this parameter update");
+    if (NSRCGAbortOnFail) MPI_Abort(comm, EXIT_FAILURE);
+  }
+  return info;
+}
 
-  /* update variational parameters */
-  if(info==0 && rank==0) {
-    //#pragma omp parallel for default(shared) private(si,pi)
-    #pragma loop noalias
-    #pragma loop norecurrence para
-    for(si=0;si<nSmat;si++) {
-      pi = smatToParaIdx[si];
-      if(pi%2==0){
-        para[pi/2]     += r[si];  // real
-      }else{
-        para[(pi-1)/2] += r[si]*I; // imag
-      }
+static void SRApplyStep(const SRActiveSet *set, const double *update,
+                        int info, int rank) {
+  if (!info && rank == 0) {
+    /* Both coordinates of a complex parameter can be present. */
+    for (int i = 0; i < set->count; ++i) {
+      const int slot = set->slots[i] * set->stride;
+      if (slot % 2) Para[slot / 2] += update[i] * I;
+      else Para[slot / 2] += update[i];
     }
   }
+  free(set->slots);
+}
 
-  free(r);
+static int SRFinishStep(const SRActiveSet *set, const double *update,
+                        int info, int rank, MPI_Comm comm) {
+  info = SRRecordStep(set, update, info, rank, comm);
+  SRApplyStep(set, update, info, rank);
+  return info;
+}
 
+int StochasticOpt(MPI_Comm comm) {
+  int rank;
+  MPI_Comm_rank(comm, &rank);
+  double *update = GCCheckedMalloc(GCCheckedMulSize(2*(size_t)SROptSize,
+                                                   sizeof(*update)), "direct SR update");
+  StartTimer(50);
+#pragma omp parallel for
+  for (int pi = 0; pi < 2*NPara; ++pi)
+    update[pi] = SRDirectCovariance(pi, pi);
+  const SRActiveSet set = SRSelectParameters(update, 1);
+  StopTimer(50);
+  StartTimer(51);
+  int info = SRSkipEmpty(&set, rank) ? 0 : stcOptMain(update, set.count, set.slots, comm);
+  StopTimer(51);
+  StartTimer(52);
+  info = SRFinishStep(&set, update, info, rank, comm);
+  free(update);
   StopTimer(52);
   return info;
 }

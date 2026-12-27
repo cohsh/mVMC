@@ -1,23 +1,12 @@
 from __future__ import print_function
 
-"""SR-CG with no active variational parameter must be a clean no-op.
+"""Both SR solvers must skip empty systems on every rank.
 
-Modes:
-  optflag            fixture SRCG_NoActiveParameter (every OptFlag is 0,
-                     parameters come from initial.def), NSRCG=1
-  optflag_diagscale  the same fixture with NSRCG=2 (diagonal scaling)
-  diagcut            HubbardChain_SpinJastrow with NSRCG=1 and
-                     DSROptRedCut=2.0, so the diagonal cut removes every
-                     parameter (nSmat == 0 although OptFlag == 1)
-
-Checks: the run exits 0 without a crash or sanitizer report, prints the
-"no active variational parameter" warning, every zvo_SRinfo.dat row has
-Msize == 0, absRmax == 0, imax == -1 and info == 0, and in the OptFlag
-modes zqp_opt.dat still equals initial.def (no parameter update).
-Set MVMC_MPI_PROCS to run through mpirun.
+Use a fully fixed fixture or a diagonal cut that excludes even the largest
+diagonal. Direct SR writes eight fields, CG also records the solver status.
 """
-
-from regression import prepare_expert
+from regression import check_mpi_size, prepare_expert
+from runtest import read_vector
 import os
 import re
 import subprocess
@@ -33,18 +22,16 @@ MODES = {
                  "NVMCSample": "20", "NSPGaussLeg": "2"}, False),
 }
 
-WARNING = "SR-CG has no active variational parameter"
+for mode in ("optflag", "diagcut"):
+    model, settings, compare = MODES[mode]
+    MODES["direct_" + mode] = model, dict(settings, NSRCG="0"), compare
+
 CRASH = re.compile(
     r"AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|"
     r"runtime error:|Segmentation fault|Bus error|core dumped|BLAS error")
 
 
-def read_values(path):
-    with open(path) as f:
-        return [float(x) for x in f.read().split()]
-
-
-def check_srinfo(path):
+def check_srinfo(path, cg):
     rows = 0
     with open(path) as f:
         for line in f:
@@ -54,10 +41,12 @@ def check_srinfo(path):
             if not cols:
                 continue
             rows += 1
+            if len(cols) != 8 + int(cg):
+                raise AssertionError("unexpected SRinfo width: " + line.rstrip())
             msize = int(cols[1])
             rmax = float(cols[6])
             imax = int(cols[7])
-            info = int(cols[8])
+            info = int(cols[8]) if cg else 0
             if msize != 0 or rmax != 0.0 or imax != -1 or info != 0:
                 raise AssertionError(
                     "unexpected SRinfo row (Msize={}, absRmax={}, imax={}, "
@@ -82,6 +71,11 @@ def main():
     workdir = os.path.join(
         workroot, "srcg_no_active_{}{}_{}".format(
             mode, "_mpi" if mpi_procs else "", os.getpid()))
+    cg = updates["NSRCG"] != "0"
+    if mpi_procs:
+        os.environ["MVMC_TEST_REPORT_SIZE"] = "1"
+        if not cg:
+            updates = dict(updates, NSplitSize=mpi_procs)
     command = prepare_expert(refdir, workdir, updates, mpi_procs)
     os.chdir(workdir)
     proc = subprocess.run(command, stdout=subprocess.PIPE,
@@ -94,12 +88,17 @@ def main():
             raise AssertionError("exit status {}".format(proc.returncode))
         if CRASH.search(proc.stdout):
             raise AssertionError("crash or sanitizer report")
-        if WARNING not in proc.stdout:
-            raise AssertionError("missing warning: {}".format(WARNING))
-        rows = check_srinfo(os.path.join("output", "zvo_SRinfo.dat"))
+        if mpi_procs:
+            check_mpi_size(proc.stdout, mpi_procs)
+        warning = ("SR-CG" if cg else "Direct SR") + " has no active variational parameter"
+        if proc.stdout.count(warning) != 1:
+            raise AssertionError("expected one warning: {}".format(warning))
+        rows = check_srinfo(os.path.join("output", "zvo_SRinfo.dat"), cg)
+        if rows != 4:
+            raise AssertionError("expected all four optimization steps")
         if compare_initial:
-            initial = read_values("initial.def")
-            final = read_values(os.path.join("output", "zqp_opt.dat"))
+            initial = read_vector("initial.def")
+            final = read_vector(os.path.join("output", "zqp_opt.dat"))
             if len(initial) != len(final):
                 raise AssertionError("zqp_opt.dat length {} != initial.def {}"
                                      .format(len(final), len(initial)))

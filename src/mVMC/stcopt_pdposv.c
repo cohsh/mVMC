@@ -213,78 +213,22 @@ int stcOptMain(double *r, const int nSmat, const int *smatToParaIdx, MPI_Comm co
 }
 
 int StochasticOptDiag(MPI_Comm comm) {
-  const int nPara=NPara;
-
-  double *r; /* the parameter change */
-  int nSmat;
-  int smatToParaIdx[2*NPara];
-
-  int optNum=0;//cutNum=0
-  //double sDiag,sDiagMax,sDiagMin;
-  //double diagCutThreshold;
-
-  int si; /* index for matrix S */
-  int pi; /* index for variational parameters */
-
-  //double rmax;
-  //int simax;
-  int info=0;
-
-  double complex *para=Para;
-
-  int rank,size;
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
+  int rank;
+  MPI_Comm_rank(comm, &rank);
   StartTimer(50);
-
-  si = 0;
-  //  for(pi=0;pi<nPara;pi++) {
-  for(pi=0;pi<2*nPara;pi++) {
-    if(OptFlag[pi]!=1) { /* fixed by OptFlag */
-      optNum++;
-      continue;
-    }else{
-      smatToParaIdx[si] = pi;
-      si += 1;
-    }
-  }
-  nSmat = si;
-  for(si=nSmat;si<2*nPara;si++) {
-    smatToParaIdx[si] = -1;
-  }
-
-  r  = (double*)malloc(sizeof(double)*nSmat);
-
+  /* This solver applies the reduction threshold to eigenvalues. */
+  const SRActiveSet set = SRSelectParameters(NULL, 1);
   StopTimer(50);
+  if (SRSkipEmpty(&set, rank))
+    return SRFinishStep(&set, NULL, 0, rank, comm);
+  double *r = GCCheckedMalloc(GCCheckedMulSize(set.count, sizeof(*r)), "SR eigenvector");
   StartTimer(51);
-
-  info = stcOptMainDiag(r,nSmat,smatToParaIdx,comm, optNum);
-  /*
-  for(pi=0;pi<nSmat;pi++) {
-    printf("DEBUG: pi=%d r= %lf \n",pi,r[pi]);
-  }
-  */
+  int info = stcOptMainDiag(r, set.count, set.slots, comm, set.fixed);
   StopTimer(51);
   StartTimer(52);
-
-  /* update variatonal parameters */
-  if(info==0 && rank==0) {
-    /* Complex real/imag entries may map to the same Para element. */
-    for(si=0;si<nSmat;si++) {
-      pi = smatToParaIdx[si];
-//      para[pi] += r[si];
-      if(pi%2==0){
-        para[pi/2]     += r[si];  // real
-      }else{
-        para[(pi-1)/2] += r[si]*I; // imag
-      }
-
-    }
-  }
-
-  StopTimer(52);
+  SRApplyStep(&set, r, info, rank);
   free(r);
+  StopTimer(52);
   return info;
 }
 
@@ -315,8 +259,6 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
   const double dSROptRedCut = DSROptRedCut;
 
   int si, ir;
-  double rmax;
-  int imax;
   SRPrepareDistribution(&dist, comm, nSmat, smatToParaIdx, 1);
   const int rank = dist.rank;
   double *s = dist.s, *z = dist.z, *g = dist.g, *x = dist.x, *w = dist.w;
@@ -390,28 +332,10 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
            g, &ig, &jg, descg, &incg);
   SRGatherSolution(&dist, comm, &comm_col, nSmat, r);
 
-  /*** print zqp_SRinfo.dat ***/
-  if(rank==0) {
-    rmax = r[0]; imax=0;;
-    for(si=0;si<nSmat;si++) {
-      if(fabs(rmax) < fabs(r[si])) {
-        rmax = r[si]; imax=si;
-      }
-    }
-    fprintf(FileSRinfo, "%5d %5d %5d %5d % .5e % .5e % .5e %5d\n",NPara,nSmat,optNum,cutIdx,
-            eigenMax,eigenMin,rmax,smatToParaIdx[imax]);
-  }
-
-  /*** check inf and nan ***/
-  if(rank==0) {
-    for(si=0;si<nSmat;si++) {
-      if( !isfinite(r[si]) ) {
-        fprintf(stderr, "StcOpt: r[%d]=%.10lf\n",si,r[si]);
-        return 1;
-      }
-    }
-  }
-
+  const SRActiveSet result = {.count = nSmat, .fixed = optNum, .cut = cutIdx,
+                              .maximum = eigenMax, .minimum = eigenMin,
+                              .slots = smatToParaIdx, .stride = 1};
+  info = SRRecordStep(&result, r, info, rank, comm);
   SRReleaseDistribution(&dist, &comm_col);
   return info;
 }
