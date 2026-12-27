@@ -1,4 +1,5 @@
 #include "classic_pfaffian_state.h"
+#include "matrix.h"
 
 #include <complex.h>
 #include <math.h>
@@ -187,7 +188,7 @@ cleanup:
   SlaterElm_real = NULL;
 }
 
-static void run_measurement_singular_blocker_negative_control(void) {
+static void run_partial_singularity(void) {
   const int ele_idx[2] = {0, 0};
   const double complex weights[2] = {1.0, 1.0};
   const int qp_total = 2;
@@ -261,6 +262,22 @@ static void run_measurement_singular_blocker_negative_control(void) {
         "legacy real measurement rebuild rejects the valid singular sample");
   CHECK(CalculateMAll_fcmp(ele_idx, 0, qp_total) != 0,
         "legacy complex measurement rebuild rejects the valid singular sample");
+
+  CHECK(!RebuildCanonicalRange(ele_idx, 0, 2, 1) &&
+        !RebuildCanonicalRange(ele_idx, 0, 2, 0),
+        "canonical rebuild retains both components");
+  for (int q = 0; q < 2; ++q) {
+    CHECK(close_complex(PfM_real[q], real_mirror[matrix_count + q]) &&
+          close_complex(PfM[q], complex_mirror[matrix_count + q]),
+          "recovered Pfaffians agree with the absolute reference");
+  }
+  CHECK(!RebuildCanonicalRange(ele_idx, 1, 2, 1) && PfM_real[0] == 0 &&
+        !RebuildCanonicalRange(ele_idx, 1, 2, 0) && PfM[0] == 0,
+        "an entire local slice may be singular");
+  CHECK(!RebuildCanonicalRange(ele_idx, 2, 2, 1), "empty slice succeeds");
+  set_real_pair(SlaterElm_real, 0, 2, NAN);
+  CHECK(RebuildCanonicalRange(ele_idx, 0, 2, 1) != 0,
+        "invalid components are not physical zeros");
 
 cleanup:
   mvmc_classic_pfaffian_real_workspace_destroy(real_workspace);
@@ -419,7 +436,7 @@ int main(void) {
   initializeWorkSpaceAll();
   run_ab(1, Nsize, ele_idx_n2);
   run_ab(4, Nsize, ele_idx_n2);
-  run_measurement_singular_blocker_negative_control();
+  run_partial_singularity();
   run_actual_fast_absolute_observation();
   FreeWorkSpaceAll();
 

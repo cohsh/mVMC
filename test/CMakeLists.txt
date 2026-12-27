@@ -715,6 +715,7 @@ endif()
 add_test(NAME Pfapack_Interface_Unit COMMAND pfapack_interface_unit)
 
 add_executable(full_skew_recovery_unit full_skew_recovery_unit.c
+    ${CMAKE_SOURCE_DIR}/src/mVMC/absolute_pfaffian.c
     ${CMAKE_SOURCE_DIR}/src/mVMC/classic_pfaffian_matrix.c)
 target_include_directories(full_skew_recovery_unit PRIVATE
     ${CMAKE_SOURCE_DIR}/src/mVMC/include)

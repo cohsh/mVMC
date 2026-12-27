@@ -31,6 +31,8 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #define _SRC_MATRIX
 #include <complex.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <limits.h>
 #include "./include/global.h"
 #include "workspace.c"
@@ -155,31 +157,67 @@ int getLWork_fcmp() {
   return getLWork_fcmp_dim(Nsize);
 }
 
-//==============s fsz =============//
-/* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
+/* Use the same matrix convention for an absolute transition as for a
+ * full rebuild. The Slater table has global projection indices. */
+static int buildComponent(const int *idx, const int *spin, int qp,
+                          double *a, double complex *z) {
+  const size_t offset = (size_t)qp * Nsite2 * Nsite2;
+  return mvmc_build_projection_matrix(Nsite, Nsize, idx, spin,
+      a ? SlaterElm_real + offset : NULL, a,
+      z ? SlaterElm + offset : NULL, z) == MVMC_PFAFFIAN_STATUS_OK;
+}
+
+/* A failed inverse alone cannot establish a zero. Confirm it with a
+ * value-only factorization, keeping underflow and invalid data distinct.
+ * Scratch must be private to this invocation (also inside Green loops). */
+static double complex componentValue(const int *idx, int qp,
+                                     double *a, double complex *z) {
+  MVMCAbsolutePfaffianValueResult result;
+  if (!buildComponent(idx, NULL, qp, a, z)) return NAN;
+  const MVMCPfaffianStatus status = a
+      ? mvmc_absolute_pfaffian_real_value(a, Nsize, Nsize, 0, &result)
+      : mvmc_absolute_pfaffian_complex_value(z, Nsize, Nsize, 0, &result);
+  if (status != MVMC_PFAFFIAN_STATUS_OK) return NAN;
+  if (result.state == MVMC_PFAFFIAN_VALUE_SINGULAR) return 0;
+  if (result.pfaffian == 0 ||
+      (result.state != MVMC_PFAFFIAN_VALUE_WELL_PIVOTED &&
+       result.state != MVMC_PFAFFIAN_VALUE_NEAR_PIVOT)) return NAN;
+  return result.pfaffian;
+}
+
+double complex ClassicProposalPfaffian(const int *idx, int qp, int real_mode) {
+  const size_t element = real_mode ? sizeof(double) : sizeof(double complex);
+  if (Nsize <= 0 || (size_t)Nsize > SIZE_MAX / element / Nsize ||
+      qp < 0 || qp >= NQPFull) return NAN;
+  void *buffer = malloc(element * Nsize * Nsize);
+  if (!buffer) return NAN;
+  const double complex value = componentValue(idx, qp,
+      real_mode ? buffer : NULL, real_mode ? NULL : buffer);
+  free(buffer);
+  return value;
+}
+
 static int rebuildProjection(const int *idx, const int *spin, int start, int q,
                              int *pivots, double *work, double *scratch,
                              double *pf, double *inverse,
                              double complex *zwork, double complex *zscratch) {
-  const size_t source = (size_t)(start + q) * Nsite2 * Nsite2;
   const size_t output = (size_t)q * Nsize * Nsize;
   double *matrix = inverse ? inverse + output : NULL;
   double complex *zmatrix = inverse ? NULL : InvM + output;
-  if (mvmc_build_projection_matrix(Nsite, Nsize, idx, spin,
-          inverse ? SlaterElm_real + source : NULL, matrix,
-          inverse ? NULL : SlaterElm + source, zmatrix) != MVMC_PFAFFIAN_STATUS_OK)
-    return -1;
+  if (!buildComponent(idx, spin, start + q, matrix, zmatrix)) return -1;
   return inverse
       ? fullSkewPfaffianInverseReal(Nsize, matrix, Nsize, pivots, work, scratch, pf + q, q+1)
       : fullSkewPfaffianInverseComplex(Nsize, zmatrix, Nsize, pivots, zwork, zscratch,
                                         PfM + q, q+1);
 }
 
+enum RebuildMode { REQUIRE_INVERSE, ALLOW_SINGULAR, BACKFLOW_FSZ };
+
 /* Rebuild independent projections in parallel. No worker inspects another
  * worker's failure flag. Report the same first failing index as an ordered
  * serial pass, including negative LAPACK argument errors. */
 static int rebuildProjectionRange(const int *idx, const int *spin,
-                                  int start, int end, int real, int backflow) {
+                                  int start, int end, int real, enum RebuildMode mode) {
   if (start == end) return 0;
   if (Nsize <= 0 || LapackLWork < 0 || Nsize > (INT_MAX - LapackLWork) / Nsize)
     return -1;
@@ -201,12 +239,29 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
 #pragma omp for schedule(static)
     for (int q = 0; q < count; ++q) {
       if (local_error) continue;
-      if (backflow)
+      if (mode == BACKFLOW_FSZ)
         local_error = calculateMAll_BF_fsz_child(idx, spin, start, end, q,
                          zmatrix, pivots, zwork, LapackLWork, work, PfM, InvM);
       else
         local_error = rebuildProjection(idx, spin, start, q, pivots, work, matrix,
                           real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
+      if (mode == ALLOW_SINGULAR && local_error >= 0 &&
+          (local_error || (real ? PfM_real[q] : PfM[q]) == 0)) {
+        if (componentValue(idx, start + q, matrix, zmatrix) == 0) {
+          /* An accepted zero has no inverse. Clear the stale factorization. */
+          const size_t base = (size_t)q * square;
+          if (real) {
+            PfM_real[q] = 0;
+            memset(InvM_real + base, 0, square * sizeof(*InvM_real));
+          } else {
+            PfM[q] = 0;
+            memset(InvM + base, 0, square * sizeof(*InvM));
+          }
+          local_error = 0;
+        } else if (!local_error) {
+          local_error = q + 1;
+        }
+      }
       if (local_error) {
 #pragma omp critical(mvmc_first_projection_failure)
         {
@@ -224,8 +279,12 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
   return status;
 }
 
+int RebuildCanonicalRange(const int *idx, int start, int end, int real_mode) {
+  return rebuildProjectionRange(idx, NULL, start, end, real_mode, ALLOW_SINGULAR);
+}
+
 int CalculateMAll_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd) {
-  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 0, 0);
+  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 0, REQUIRE_INVERSE);
 }
 
 int calculateMAll_child_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd, const int qpidx,
@@ -236,7 +295,7 @@ int calculateMAll_child_fsz(const int *eleIdx,const int *eleSpn, const int qpSta
 
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
 int CalculateMAll_fsz_real(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd) {
-  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 1, 0);
+  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 1, REQUIRE_INVERSE);
 }
 
 int calculateMAll_child_fsz_real(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd, const int qpidx,
@@ -248,7 +307,7 @@ int calculateMAll_child_fsz_real(const int *eleIdx,const int *eleSpn, const int 
 //==============s fcmp =============//
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
 int CalculateMAll_fcmp(const int *eleIdx, const int qpStart, const int qpEnd) {
-  return rebuildProjectionRange(eleIdx, NULL, qpStart, qpEnd, 0, 0);
+  return CalculateMAll_fsz(eleIdx, NULL, qpStart, qpEnd);
 }
 
 int calculateMAll_child_fcmp(const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
@@ -257,8 +316,8 @@ int calculateMAll_child_fcmp(const int *eleIdx, const int qpStart, const int qpE
                            NULL, NULL, NULL, NULL, work, bufM);
 }
 
-int CalculateMAll_BF_fsz(const int *eleIdx, const int *eleSpn, const int qpStart, const int qpEnd) {
-  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 0, 1);
+int CalculateMAll_BF_fsz(const int *eleIdx, const int *eleSpn, int qpStart, int qpEnd) {
+  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 0, BACKFLOW_FSZ);
 }
 
 int CalculatePfM_BF_fsz(const int *eleIdx, const int *eleSpn, const int qpStart, const int qpEnd,
@@ -606,7 +665,7 @@ int calculateMAll_BF_fsz_child(
 //==============s real =============//
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
 int CalculateMAll_real(const int *eleIdx, const int qpStart, const int qpEnd) {
-  return rebuildProjectionRange(eleIdx, NULL, qpStart, qpEnd, 1, 0);
+  return CalculateMAll_fsz_real(eleIdx, NULL, qpStart, qpEnd);
 }
 
 int calculateMAll_child_real(const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
