@@ -190,6 +190,12 @@ The calculation information at each bins are outputted in the order:
    \langle S^z \rangle, \langle (S^z)^2 \rangle
    \nonumber.
 
+The fourth column reports the relative variance. When the mean energy
+is zero, this ratio is undefined and the solver writes ``nan`` in that
+column. In ordinary sampling the third column averages the squared
+magnitude of the local energy. If the trial state has nodes, this
+average can miss contributions from those configurations.
+
 The type of :math:`\langle H \rangle` is a complex number, and that of
 the others is a real number. Here, xxx is the header indicated by
 ``CDataFileHead`` in ``ModPara`` file and yyy is a number given by

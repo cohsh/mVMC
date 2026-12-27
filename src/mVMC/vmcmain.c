@@ -27,6 +27,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  *-------------------------------------------------------------*/
 /* #include "fjcoll.h" */
 #include "vmcmain.h"
+#include "finite_complex.h"
 #include "krylov_final_state.h"
 #include "physcal_lanczos.h"
 #include "physcal_lanczos2.h"
@@ -1668,21 +1669,19 @@ static void outputData(size_t lanczosSampleCount) {
   int i, k, offset;
   int lanczosStatus;
 
-  /* zvo_out.dat */
-//[s] MERGE BY TM
- // fprintf(FileOut, "% .18e % .18e % .18e \n", Etot, Etot2, (Etot2 - Etot*Etot)/(Etot*Etot));
- //   fprintf(FileOut, "% .18e % .18e  % .18e % .18e \n", creal(Etot),cimag(Etot), creal(Etot2), creal((Etot2 - Etot*Etot)/(Etot*Etot)));
-   fprintf(FileOut, "% .18e % .18e  % .18e % .18e %.18e %.18e\n", creal(Etot),cimag(Etot), creal(Etot2), creal((Etot2 - Etot*Etot)/(Etot*Etot)),creal(Sztot),creal(Sztot2));
+  /* Relative variance has no value at zero mean energy. Keep the six
+   * output columns and avoid a floating-point exception for a valid bin. */
+  const double complex energySquared = Etot * Etot;
+  const double relativeVariance = exact_complex_zero(energySquared) ? NAN :
+      creal((Etot2 - energySquared) / energySquared);
+  fprintf(FileOut, "% .18e % .18e  % .18e % .18e %.18e %.18e\n",
+          creal(Etot), cimag(Etot), creal(Etot2), relativeVariance,
+          creal(Sztot), creal(Sztot2));
    if(FlagGrandCanonical != 0 && FileGC != NULL) {
      fprintf(FileGC, "% .18e % .18e % .18e\n",
              creal(Ntot), creal(Ntot2), creal(Ntot2 - Ntot*Ntot));
      fflush(FileGC);
    }
-  // fprintf(FileOut, "% .18e % .18e % .18e \n", Etot, Etot2, (Etot2 - Etot*Etot)/(Etot*Etot));
- // fprintf(FileOut, "% .18e % .18e  % .18e % .18e \n", creal(Etot), cimag(Etot), creal(Etot2),
- //         creal((Etot2 - Etot * Etot) / (Etot * Etot)));
-//[e] MERGE BY TM
-
   /* zvo_var.dat */
   if (FlagBinary == 0) { /* formatted output*/
     fprintf(FileVar, "% .18e % .18e 0.0 % .18e % .18e 0.0 ", creal(Etot), cimag(Etot), creal(Etot2), cimag(Etot2));
