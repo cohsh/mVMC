@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "gc_size.h"
+#include "../src/mVMC/stcopt_cg_layout.h"
 
 static int check_boundaries(void) {
   void *zeroAllocation;
@@ -43,6 +44,15 @@ static int check_boundaries(void) {
         GCProjectionWorkspaceFitsInt(1, -1) ||
         GCProjectionWorkspaceFitsInt(1, INT_MIN)) return 1;
   }
+
+  /* Exercise large column offsets without allocating a sample matrix. */
+  const SRCGLayout real = SRCGWorkspaceLayout(32768, 65536, 0);
+  if (real.count != 2147811328ULL || real.r + 32768 != real.count ||
+      real.yReal != real.imag || real.yImag != real.partialSum) return 1;
+  const SRCGLayout cmp = SRCGWorkspaceLayout(16384, 65536, 1);
+  if (cmp.count != 2147745792ULL || cmp.r + 16384 != cmp.count ||
+      cmp.yReal - cmp.imag != 1073741824ULL ||
+      cmp.partialSum - cmp.yImag != 65536) return 1;
 
   zeroAllocation = GCCheckedMalloc(0, "logical zero allocation");
   if (zeroAllocation == NULL) return 1;

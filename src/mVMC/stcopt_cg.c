@@ -20,6 +20,59 @@ You should have received a copy of the GNU General Public License
 along with this program. If not, see http://www.gnu.org/licenses/. 
 */
 
+#include "stcopt_cg_layout.h"
+
+typedef struct {
+  size_t count;
+  double *x, *g, *diagonal, *mean, *real, *imag, *yReal, *yImag, *partialSum, *q, *d, *r;
+} SRCGWorkspace;
+
+static SRCGWorkspace SRCGAllocate(int active, int complex_mode) {
+  const SRCGLayout l = SRCGWorkspaceLayout(active, NVMCSample, complex_mode);
+  /* The reusable scratch API accepts int lengths. Keep its usual lifetime
+   * for small solves and own any larger matrix for this solve alone. */
+  double *storage;
+  if (l.count <= INT_MAX) {
+    const int count = GCCheckedSizeToInt(l.count, "SR-CG workspace");
+    RequestWorkSpaceDouble(count);
+    storage = GetWorkSpaceDouble(count);
+  } else {
+    storage = GCCheckedMalloc(GCCheckedMulSize(l.count, sizeof(*storage)),
+                              "large SR-CG workspace");
+  }
+  return (SRCGWorkspace){
+      .count = l.count, .x = storage, .g = storage + l.g,
+      .diagonal = storage + l.diagonal, .mean = storage + l.mean,
+      .real = storage + l.real, .imag = complex_mode ? storage + l.imag : NULL,
+      .yReal = storage + l.yReal, .yImag = complex_mode ? storage + l.yImag : NULL,
+      .partialSum = storage + l.partialSum, .q = storage + l.q,
+      .d = storage + l.d, .r = storage + l.r};
+}
+
+static void SRCGRelease(const SRCGWorkspace *work) {
+  if (work->count <= INT_MAX) ReleaseWorkSpaceDouble();
+  else free(work->x);
+}
+
+static double SRCGQuotient(double numerator, double denominator) {
+  if (!isfinite(numerator) || !isfinite(denominator) || fabs(denominator) < 1.0e-20)
+    return NAN;
+  return numerator / denominator;
+}
+
+static void SRCGPrecondition(int n, const double *diagonal,
+                             const double *residual, double *out) {
+  const double scale = 1.0 + DSROptStaDel;
+  const double epsilon = 1.0e-12;
+#pragma omp parallel for
+  for (int i = 0; i < n; ++i) {
+    double d = scale * diagonal[i];
+    if (!isfinite(d) || fabs(d) < epsilon)
+      d = d < 0.0 ? -epsilon : epsilon;
+    out[i] = residual[i] / d;
+  }
+}
+
 // #define _DEBUG_STCOPT_CG
 // #define _DEBUG_STCOPT_CG_PRINT_SMAT
 

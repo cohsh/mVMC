@@ -26,7 +26,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
   #define fn_StochasticOptCG StochasticOptCG_real
   #define fn_StochasticOptCG_Init StochasticOptCG_Init_real
   #define fn_StochasticOptCG_Main StochasticOptCG_Main_real
-  #define fn_StochasticOptPreconCG_DiagScale_Main StochasticOptPreconCG_DiagScale_Main_real
   #define fn_operate_by_S operate_by_S_real
   #define fn_print_Smat_stderr print_Smat_stderr_real
 
@@ -35,14 +34,12 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
   #define OFFSET (1)
   #define USE_IMAG (0)
-  #define SIZE_VecCG (nSmat*8 + NVMCSample*(nSmat+1))
 #else // MVMC_SRCG_REAL
   #define fn_Rescale4SRCG Rescale4SRCG_fcmp
   
   #define fn_StochasticOptCG StochasticOptCG_fcmp
   #define fn_StochasticOptCG_Init StochasticOptCG_Init_fcmp
   #define fn_StochasticOptCG_Main StochasticOptCG_Main_fcmp
-  #define fn_StochasticOptPreconCG_DiagScale_Main StochasticOptPreconCG_DiagScale_Main_fcmp
   #define fn_operate_by_S operate_by_S_fcmp
   #define fn_print_Smat_stderr print_Smat_stderr_fcmp
 
@@ -51,31 +48,13 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
   #define OFFSET (2)
   #define USE_IMAG (1)
-  #define SIZE_VecCG (nSmat*8 + 2*NVMCSample*(nSmat+1))
 #endif
 
-/*
-  layout of VecCG 
-  x :: nSmat
-  g :: nSmat
-  sdiag :: nSmat
-  stcO :: nSmat
-  stcOs_real :: nSmat*NVMCSample
-  stcOs_imag :: nSmat*NVMCSample (Complex) or 0 (Real)
-  y_real :: NVMCSample
-  y_imag :: NVMCSample (Complex) or 0 (Real)
-  z_local :: nSmat
-  q :: nSmat
-  d :: nSmat
-  r :: nSmat
-*/
-
 int fn_StochasticOptCG(MPI_Comm comm);
-void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, double *VecCG); 
-int fn_StochasticOptCG_Main(const int nSmat, double *VecCG, MPI_Comm comm);
-int fn_StochasticOptPreconCG_DiagScale_Main(const int nSmat, double *VecCG, MPI_Comm comm);
-int fn_operate_by_S(const int nSmat, double *x, double *z, double *VecCG, MPI_Comm comm);
-void fn_print_Smat_stderr(const int nSmat, double *VecCG, MPI_Comm comm);
+void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SRCGWorkspace *work);
+int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm, int scaled);
+int fn_operate_by_S(const int nSmat, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm);
+void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm);
 void fn_Rescale4SRCG(MPI_Comm comm);
 
 int fn_StochasticOptCG(MPI_Comm comm) {
@@ -92,7 +71,6 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   double *sDiagElm = GCCheckedMalloc(GCCheckedMulSize(nPara, sizeof(*sDiagElm)),
                                       "CG diagonal");
   int pi, info = 0;
-  double *VecCG;
   int alt_info;
   int fallback_iter;
   int alt_iter;
@@ -136,23 +114,18 @@ int fn_StochasticOptCG(MPI_Comm comm) {
     return SRFinishStep(&set, NULL, 0, rank, comm);
   StartTimer(51);
 
-  RequestWorkSpaceDouble(SIZE_VecCG);
-  VecCG = GetWorkSpaceDouble(SIZE_VecCG);
-  fn_StochasticOptCG_Init(nSmat, smatToParaIdx, VecCG);
+  const SRCGWorkspace work = SRCGAllocate(nSmat, USE_IMAG);
+  fn_StochasticOptCG_Init(nSmat, smatToParaIdx, &work);
   max_iter = (NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat);
   solver_name = useDiagScale ? "CG-diag" : "CG";
   alt_solver_name = useDiagScale ? "CG" : "CG-diag";
 
 #ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
-  fn_print_Smat_stderr(nSmat, VecCG, comm);
+  fn_print_Smat_stderr(nSmat, &work, comm);
   abort();
 #endif
 
-  if (useDiagScale){
-    info = fn_StochasticOptPreconCG_DiagScale_Main(nSmat, VecCG, comm);
-  }else{
-    info = fn_StochasticOptCG_Main(nSmat, VecCG, comm);
-  }
+  info = fn_StochasticOptCG_Main(nSmat, &work, comm, useDiagScale);
   if (info < 0) {
     fallback_iter = -info - 1;
     if (fallback_iter < 0) fallback_iter = 0;
@@ -175,10 +148,8 @@ int fn_StochasticOptCG(MPI_Comm comm) {
                 "warning: fallback from SR-%s to SR-%s.\n",
                 solver_name, alt_solver_name);
       }
-      fn_StochasticOptCG_Init(nSmat, smatToParaIdx, VecCG);
-      alt_info = useDiagScale ?
-        fn_StochasticOptCG_Main(nSmat, VecCG, comm) :
-        fn_StochasticOptPreconCG_DiagScale_Main(nSmat, VecCG, comm);
+      fn_StochasticOptCG_Init(nSmat, smatToParaIdx, &work);
+      alt_info = fn_StochasticOptCG_Main(nSmat, &work, comm, !useDiagScale);
       if (rank == 0 && alt_info >= 0) {
         fprintf(stderr,
                 "remark: SR-%s after fallback converged at iter=%d.\n",
@@ -215,16 +186,16 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   }
 #ifdef _DEBUG_STCOPT_CG
   for(int si=0; si<nSmat; ++si){
-    fprintf(stderr, "%lg\n", VecCG[si]);
+    fprintf(stderr, "%lg\n", work.x[si]);
   }
 #endif
 
   StopTimer(51);
   StartTimer(52);
 
-  info = SRFinishStep(&set, VecCG, info, rank, comm);
+  info = SRFinishStep(&set, work.x, info, rank, comm);
   StopTimer(52);
-  ReleaseWorkSpaceDouble();
+  SRCGRelease(&work);
 
 #ifdef _DEBUG_STCOPT_CG
   fprintf(stderr, "DEBUG in %s (%d): End StochasticOptCG\n", __FILE__, __LINE__);
@@ -232,256 +203,60 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   return info;
 }
 
-/* calculate the parameter change r[nSmat] from SOpt.
-   Solve S*x = g */
-int fn_StochasticOptPreconCG_DiagScale_Main(const int nSmat, double *VecCG, MPI_Comm comm) {
-  int si;
-  int rank, size;
+/* Plain and diagonally preconditioned CG share one workspace, iteration
+ * and fallback contract. The initial update is zero on both attempts. */
+int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm, int scaled) {
+  double *x = work->x, *g = work->g, *q = work->q, *d = work->d, *r = work->r;
+  const int limit = NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat;
+  const double threshold = DSROptCGTol * DSROptCGTol * (double)nSmat * (double)nSmat;
+  if (scaled) fn_operate_by_S(nSmat, x, r, work, comm);
+#pragma omp parallel for
+  for (int i = 0; i < nSmat; ++i) {
+    r[i] = scaled ? g[i] - r[i] : g[i];
+    if (!scaled) d[i] = r[i];
+  }
+  if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, d);
+  double delta = xdot(nSmat, r, d);
   int iter;
-  int max_iter = (NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat);
-  double delta, beta;
-  double alpha;
-  double delta_new, dq;
-  double cg_thresh = DSROptCGTol*DSROptCGTol * (double)nSmat * (double)nSmat;
-  const double precon_factor = 1.0 + DSROptStaDel;
-  const double precon_diag_eps = 1.0e-12;
-  //double cg_thresh = DSROptRedCut;
+  for (iter = 0; iter < limit; ++iter) {
+    if (!isfinite(delta)) return -(iter + 1);
+    if (fabs(delta) < threshold) break;
+    fn_operate_by_S(nSmat, d, q, work, comm);
+    const double dq = xdot(nSmat, d, q);
+    const double alpha = SRCGQuotient(delta, dq);
+    if (!isfinite(alpha)) return -(iter + 1);
+#pragma omp parallel for
+    for (int i = 0; i < nSmat; ++i) x[i] += alpha * d[i];
 
-  double *x, *g, *sdiag, *stcO, *stcOs_real;
-  double *stcOs_imag, *y_real, *y_imag, *z_local;
-  double *q, *d, *r;
-
-#ifdef _DEBUG_STCOPT_CG
-  fprintf(stderr, "DEBUG in %s (%d): Start stcOptCG_Main\n", __FILE__, __LINE__);
-#endif
-  
-  x = VecCG;
-  g = x + nSmat;
-  sdiag = g + nSmat;
-  stcO = sdiag + nSmat;
-  stcOs_real = stcO + nSmat;
-  stcOs_imag = stcOs_real + NVMCSample*nSmat;
-  y_real = stcOs_imag + USE_IMAG*NVMCSample*nSmat;
-  y_imag = y_real + NVMCSample;
-  z_local = y_imag + USE_IMAG*NVMCSample;
-  q = z_local + nSmat;
-  d = q + nSmat;
-  r = d + nSmat;
-  
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  fn_operate_by_S(nSmat, x, r, VecCG, comm);
-  #pragma omp parallel for default(shared) private(si)
-  #pragma loop noalias
-  for(si=0;si<nSmat;++si) {
-    r[si] = g[si]-r[si];
+    /* Recompute the residual from the original right-hand side periodically. */
+    if ((iter + 1) % 20 == 0) {
+      fn_operate_by_S(nSmat, x, r, work, comm);
+#pragma omp parallel for
+      for (int i = 0; i < nSmat; ++i) r[i] = g[i] - r[i];
+    } else {
+#pragma omp parallel for
+      for (int i = 0; i < nSmat; ++i) r[i] -= alpha * q[i];
+    }
+    if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, q);
+    const double *direction = scaled ? q : r;
+    const double next = xdot(nSmat, r, direction);
+    const double beta = SRCGQuotient(next, delta);
+    if (!isfinite(beta)) return -(iter + 1);
+    /* Preserve the historical floating-point order in each mode. */
+    delta = scaled ? next : beta * delta;
+#pragma omp parallel for
+    for (int i = 0; i < nSmat; ++i) d[i] = direction[i] + beta * d[i];
   }
-
-  #pragma omp parallel for default(shared) private(si,dq)
-  #pragma loop noalias
-  for(si=0;si<nSmat;++si) {
-    dq = precon_factor * sdiag[si];
-    if (!isfinite(dq) || fabs(dq) < precon_diag_eps) {
-      dq = (dq < 0.0 ? -precon_diag_eps : precon_diag_eps);
-    }
-    d[si] = r[si]/dq;
-  }
-
-  delta = xdot(nSmat, r, d);
-  if (!isfinite(delta)) return -(0+1);
-
-  for(iter=0; iter < max_iter; iter++){
-    //check convergence 
-    //if(rank==0) printf("%d: %d %.3e\n",rank, iter,delta);
-#ifdef _DEBUG_STCOPT_CG
-    fprintf(stderr, "delta = %lg, cg_thresh = %lg\n", delta, cg_thresh);
-#endif
-    if (!isfinite(delta)) return -(iter+1);
-    if (fabs(delta) < cg_thresh) break;
-
-    // compute vector q=S*d
-    fn_operate_by_S(nSmat, d, q, VecCG, comm);
-    dq = xdot(nSmat,d,q);
-    if (!isfinite(dq) || fabs(dq) < 1.0e-20) return -(iter+1);
-    alpha = delta/dq;
-    if (!isfinite(alpha)) return -(iter+1);
-  
-    // update solution vector x=x+alpha*d
-    #pragma omp parallel for default(shared) private(si)
-    #pragma loop noalias
-    for(si=0;si<nSmat;++si) {
-      x[si] = x[si] + alpha*d[si];
-    }
-    // update residual vector r=r-alpha*q, q=S*d
-    if((iter+1) % 20 == 0){
-      fn_operate_by_S(nSmat, x, r, VecCG, comm);
-      #pragma omp parallel for default(shared) private(si)
-      #pragma loop noalias
-      for(si=0;si<nSmat;++si) {
-        r[si] = g[si] - r[si];
-      }
-    }else{
-      #pragma omp parallel for default(shared) private(si)
-      #pragma loop noalias
-      for(si=0;si<nSmat;++si) {
-        r[si] = r[si] - alpha*q[si];
-      }
-    }
-
-    #pragma omp parallel for default(shared) private(si,dq)
-    #pragma loop noalias
-    for(si=0;si<nSmat;++si) {
-      dq = precon_factor * sdiag[si];
-      if (!isfinite(dq) || fabs(dq) < precon_diag_eps) {
-        dq = (dq < 0.0 ? -precon_diag_eps : precon_diag_eps);
-      }
-      q[si] = r[si]/dq;
-    }
-    delta_new = xdot(nSmat,r,q);
-    if (!isfinite(delta_new)) return -(iter+1);
-    if (fabs(delta) < 1.0e-20) return -(iter+1);
-    beta = delta_new/delta;
-    if (!isfinite(beta)) return -(iter+1);
-
-    //update the norm of residual vector r
-    delta = delta_new;
-    // update direction vector d
-    #pragma omp parallel for default(shared) private(si)
-    #pragma loop noalias
-    for(si=0;si<nSmat;++si) {
-      //d[si] = r[si] + beta*d[si];
-      d[si] = q[si] + beta*d[si];
-    }
-  }
-  if (iter == max_iter && fabs(delta) >= cg_thresh) return -(max_iter+1);
-
-#ifdef _DEBUG_STCOPT_CG
-  fprintf(stderr, "DEBUG in %s (%d): iter = %d\n", __FILE__, __LINE__, iter);
-  fprintf(stderr, "DEBUG in %s (%d): End stcOptCG_Main\n", __FILE__, __LINE__);
-#endif
-
+  if (iter == limit && (!isfinite(delta) || fabs(delta) >= threshold))
+    return limit == INT_MAX ? -INT_MAX : -(limit + 1);
   return iter;
 }
-
-/* calculate the parameter change r[nSmat] from SOpt.
-   Solve S*x = g */
-int fn_StochasticOptCG_Main(const int nSmat, double *VecCG, MPI_Comm comm) {
-  int si;
-  int rank, size;
-  int iter;
-  int max_iter = (NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat);
-  double delta, beta;
-  double alpha;
-  double delta_new, dq;
-  double cg_thresh = DSROptCGTol*DSROptCGTol * (double)nSmat * (double)nSmat;
-  //double cg_thresh = DSROptRedCut;
-
-  double *x, *g, *sdiag, *stcO, *stcOs_real;
-  double *stcOs_imag, *y_real, *y_imag, *z_local;
-  double *q, *d, *r;
-
-#ifdef _DEBUG_STCOPT_CG
-  fprintf(stderr, "DEBUG in %s (%d): Start stcOptCG_Main\n", __FILE__, __LINE__);
-#endif
-  
-  x = VecCG;
-  g = x + nSmat;
-  sdiag = g + nSmat;
-  stcO = sdiag + nSmat;
-  stcOs_real = stcO + nSmat;
-  stcOs_imag = stcOs_real + NVMCSample*nSmat;
-  y_real = stcOs_imag + USE_IMAG*NVMCSample*nSmat;
-  y_imag = y_real + NVMCSample;
-  z_local = y_imag + USE_IMAG*NVMCSample;
-  q = z_local + nSmat;
-  d = q + nSmat;
-  r = d + nSmat;
-  
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  #pragma omp parallel for default(shared) private(si)
-  #pragma loop noalias
-  for(si=0;si<nSmat;++si) {
-    d[si] = r[si] = g[si];
-  }
-
-  delta = xdot(nSmat, r, r);
-  if (!isfinite(delta)) return -(0+1);
-
-  for(iter=0; iter < max_iter; iter++){
-    //check convergence 
-    //if(rank==0) printf("%d: %d %.3e\n",rank, iter,delta);
-#ifdef _DEBUG_STCOPT_CG
-    fprintf(stderr, "delta = %lg, cg_thresh = %lg\n", delta, cg_thresh);
-#endif
-    if (!isfinite(delta)) return -(iter+1);
-    if (fabs(delta) < cg_thresh) break;
-
-    // compute vector q=S*d
-    fn_operate_by_S(nSmat, d, q, VecCG, comm);
-    dq = xdot(nSmat,d,q);
-    if (!isfinite(dq) || fabs(dq) < 1.0e-20) return -(iter+1);
-    alpha = delta/dq;
-    if (!isfinite(alpha)) return -(iter+1);
-  
-    // update solution vector x=x+alpha*d
-    #pragma omp parallel for default(shared) private(si)
-    #pragma loop noalias
-    for(si=0;si<nSmat;++si) {
-      x[si] = x[si] + alpha*d[si];
-    }
-    // update residual vector r=r-alpha*q, q=S*d
-    if((iter+1) % 20 == 0){
-      fn_operate_by_S(nSmat, x, r, VecCG, comm);
-      #pragma omp parallel for default(shared) private(si)
-      #pragma loop noalias
-      for(si=0;si<nSmat;++si) {
-        r[si] = g[si] - r[si];
-      }
-    }else{
-      #pragma omp parallel for default(shared) private(si)
-      #pragma loop noalias
-      for(si=0;si<nSmat;++si) {
-        r[si] = r[si] - alpha*q[si];
-      }
-    }
-    delta_new = xdot(nSmat,r,r);
-    if (!isfinite(delta_new)) return -(iter+1);
-    if (fabs(delta) < 1.0e-20) return -(iter+1);
-    beta = delta_new/delta;
-    if (!isfinite(beta)) return -(iter+1);
-
-    //update the norm of residual vector r
-    /* Use delta=beta*delta (mathematically delta_new) to preserve the legacy
-       FP order for SR-CG reference data; the DiagScale branch uses
-       delta=delta_new directly. */
-    delta = beta*delta;
-    // update direction vector d
-    #pragma omp parallel for default(shared) private(si)
-    #pragma loop noalias
-    for(si=0;si<nSmat;++si) {
-      d[si] = r[si] + beta*d[si];
-    }
-  }
-  if (iter == max_iter && fabs(delta) >= cg_thresh) return -(max_iter+1);
-
-#ifdef _DEBUG_STCOPT_CG
-  fprintf(stderr, "DEBUG in %s (%d): iter = %d\n", __FILE__, __LINE__, iter);
-  fprintf(stderr, "DEBUG in %s (%d): End stcOptCG_Main\n", __FILE__, __LINE__);
-#endif
-
-  return iter;
-}
-
-
 
 /* calculate  z = S*x */
 /* S is the overlap matrix*/
 /* S[i][j] = OO[i+1][j+1] - OO[i+1][0] * OO[0][j+1]; */
-int fn_operate_by_S(int nSmat, double *x, double *z, double *VecCG, MPI_Comm comm) {
-  int rank,size,info=0;
+int fn_operate_by_S(int nSmat, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm) {
+  int info=0;
   int si;
   int incx = 1, incy = 1;
   double coef;
@@ -490,20 +265,11 @@ int fn_operate_by_S(int nSmat, double *x, double *z, double *VecCG, MPI_Comm com
   char transT='T';
   char transN='N';
 
-  double *sdiag, *stcO, *stcOs_real, *stcOs_imag;
-  double *y_real, *y_imag;
-  double *z_local;
-
-  sdiag = VecCG + 2*nSmat;
-  stcO = sdiag + nSmat;
-  stcOs_real = stcO + nSmat;
-  stcOs_imag = stcOs_real + NVMCSample*nSmat;
-  y_real = stcOs_imag + USE_IMAG*NVMCSample*nSmat;
-  y_imag = y_real + NVMCSample;
-  z_local = y_imag + USE_IMAG*NVMCSample;
-
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
+  double *sdiag = work->diagonal, *stcO = work->mean, *z_local = work->partialSum;
+  double *stcOs_real = work->real, *y_real = work->yReal;
+#ifndef MVMC_SRCG_REAL
+  double *stcOs_imag = work->imag, *y_imag = work->yImag;
+#endif
 
   MPI_Bcast(x, nSmat, MPI_DOUBLE, 0, comm);
   
@@ -552,13 +318,11 @@ int fn_operate_by_S(int nSmat, double *x, double *z, double *VecCG, MPI_Comm com
   return info;
 }
 
-void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, double *VecCG) {
+void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SRCGWorkspace *work) {
   const double dt = 2.0*DSROptStepDt;
-  int i;
-  int si,pi,idx,offset;
+  int si,pi;
 
-  double *x, *g;
-  double *sdiag, *stcO, *stcOs_real;
+  double *g = work->g, *sdiag = work->diagonal, *stcO = work->mean;
 
 #ifdef MVMC_SRCG_REAL
   const double *srOptO=SROptOO_real;
@@ -566,7 +330,6 @@ void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, double *
   const double *srOptO_Store = SROptO_Store_real;
   const double *srOptHO=SROptHO_real;
 #else
-  double *stcOs_imag;
   const double complex *srOptO=SROptOO;
   const double complex *srOptOOdiag=SROptOO + 2*SROptSize;
   const double complex *srOptO_Store = SROptO_Store;
@@ -578,32 +341,18 @@ void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, double *
   fprintf(stderr, "DEBUG in %s (%d): Start stcOptCG_Init\n", __FILE__, __LINE__);
 #endif
   
-  x = VecCG;
-  g = x + nSmat;
-  sdiag = g + nSmat;
-  stcO = sdiag + nSmat;
-  stcOs_real = stcO + nSmat;
+  /* Clear the complete workspace when retrying with the alternate solver. */
+#pragma omp parallel for
+  for (size_t k = 0; k < work->count; ++k) work->x[k] = 0.0;
+#pragma omp parallel for
+  for (int sample = 0; sample < NVMCSample; ++sample) {
+    const size_t column = (size_t)sample * nSmat;
+    const size_t offset = (size_t)sample * SRRows();
+    for (int k = 0; k < nSmat; ++k) {
+      const size_t index = offset + smatToParaIdx[k] + OFFSET;
+      work->real[column + k] = CREAL(srOptO_Store[index]);
 #ifndef MVMC_SRCG_REAL
-  stcOs_imag = stcOs_real + NVMCSample*nSmat;
-#endif
-
-  #pragma omp parallel for default(shared) private(si)
-  #pragma loop noalias
-  for(si=0;si<SIZE_VecCG;si++) {
-    VecCG[si] = 0.0;
-  }
-
-  for(i=0;i<NVMCSample;++i) {
-    offset = i*OFFSET*SROptSize;
-    #pragma omp parallel for default(shared) private(si,pi,idx)
-    #pragma loop noalias
-    for(si=0;si<nSmat;++si) {
-      pi = smatToParaIdx[si];
-      
-      idx = si + i*nSmat; /* column major */
-      stcOs_real[idx] = CREAL(srOptO_Store[offset+pi+OFFSET]);
-#ifndef MVMC_SRCG_REAL
-      stcOs_imag[idx] = CIMAG(srOptO_Store[offset+pi+OFFSET]);
+      work->imag[column + k] = CIMAG(srOptO_Store[index]);
 #endif
     }
   }
@@ -622,7 +371,7 @@ void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, double *
   }
 
 #ifdef _DEBUG_STCOPT_CG
-  for(i=0; i<nSmat; ++i){
+  for(int i=0; i<nSmat; ++i){
     fprintf(stderr, "%lg\n", g[i]);
   }
 
@@ -632,20 +381,22 @@ void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, double *
   return;
 }
 
-void fn_print_Smat_stderr(const int nSmat, double *VecCG, MPI_Comm comm){
+void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm){
   int si, sj;
-  double* S = (double*)calloc(nSmat*nSmat, sizeof(double));
-  double* xs = (double*)calloc(nSmat, sizeof(double));
+  const size_t entries = GCCheckedMulSize(nSmat, nSmat);
+  double *S = GCCheckedMalloc(GCCheckedMulSize(entries, sizeof(*S)), "CG debug matrix");
+  double *xs = GCCheckedMalloc(GCCheckedMulSize(nSmat, sizeof(*xs)), "CG debug vector");
+  for (si = 0; si < nSmat; ++si) xs[si] = 0.0;
 
   for(si=0; si<nSmat; ++si){
     xs[si] = 1.0;
-    fn_operate_by_S(nSmat, xs, S+si*nSmat, VecCG, comm);
+    fn_operate_by_S(nSmat, xs, S+(size_t)si*nSmat, work, comm);
     xs[si] = 0.0;
   }
 
   for(si=0; si<nSmat; ++si){
   for(sj=0; sj<nSmat; ++sj){
-    fprintf(stderr, "%lg ", S[si+nSmat*sj]);
+    fprintf(stderr, "%lg ", S[si+(size_t)nSmat*sj]);
   }
   fprintf(stderr, "\n");
   }
@@ -744,7 +495,7 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
   #pragma loop noalias
   for(ismp = 0; ismp < NVMCSample; ismp ++ ) {
     for(i = OFFSET*sltStart; i < OFFSET*sltEnd; i ++ ) {
-     srOptO_Store[i+OFFSET + ismp*OFFSET*srOptSize] *= rescaleO_SlaterRatio;
+     srOptO_Store[(size_t)ismp * SRRows() + i + OFFSET] *= rescaleO_SlaterRatio;
     }
   }
 
@@ -766,7 +517,6 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
 #undef fn_StochasticOptCG
 #undef fn_StochasticOptCG_Init
 #undef fn_StochasticOptCG_Main
-#undef fn_StochasticOptPreconCG_DiagScale_Main
 #undef fn_operate_by_S
 #undef fn_print_Smat_stderr
 
@@ -774,4 +524,3 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
 #undef CIMAG
 #undef OFFSET
 #undef USE_IMAG
-#undef SIZE_VecCG
