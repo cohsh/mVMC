@@ -143,6 +143,10 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
   if(n==6 && !fault && (kind==0 || kind==3 || kind==4 || kind==5))
     CHECK(last_info==(kind==5?5:4),"U-order hidden singular INFO vector");
   ++cases;
+  if (expect_ok && status != 0)
+    fprintf(stderr, "unexpected rebuild status=%d rank=%d n=%d kind=%d "
+            "complex=%d fsz=%d scale=%g phase=(%g,%g) info=%d\n",
+            status, rank_id, n, kind, cx, fsz, scale, creal(phase), cimag(phase), last_info);
   if(expect_ok) {
     CHECK(status==0,"nonsingular wrapper succeeds");
     CHECK(inversions==2,"both rank-local QPs inverted");

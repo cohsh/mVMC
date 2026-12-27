@@ -512,6 +512,9 @@ def run_vmc(rootdir, workdir, mpi_procs=None, init_path=None, extra_env=None,
     )
     with open(os.path.join(workdir, "vmc.log"), "w") as fp:
         fp.write(proc.stdout)
+    if proc.returncode < 0:
+        raise RuntimeError("vmc.out terminated by signal {} in {}\n{}".format(
+            -proc.returncode, workdir, proc.stdout))
     return proc
 
 
