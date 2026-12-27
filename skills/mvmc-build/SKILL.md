@@ -51,3 +51,7 @@ and an authorized allocation for builds and runs.
   Keep temporary files within the permitted job storage.
 - If an OpenMP speedup is missing, inspect effective team size and nested BLAS
   threads. Some real multi-projection BackFlow runs explicitly select one thread.
+
+If only complex blocked updates disagree, follow the
+[BLAS interface diagnosis](references/complex-blas.md). It uses a strided
+complex product and checks agreement across unequal projection partitions.
