@@ -579,48 +579,34 @@ def independent_bf_exact_context(
     }
 
 
-def write_antiparallel_orbital(workdir, f_matrix):
-    nsite = f_matrix.shape[0]
+def write_antiparallel_indices(workdir, nsite, complex_type, optimize=None):
+    """Assign one orbital to each ordered up/down site pair."""
+    count = nsite * nsite
+    if optimize is None:
+        optimize = [1] * count
+    if len(optimize) != count:
+        raise ValueError("Provide one optimization flag per orbital")
     lines = [
         "=============================================",
-        "NOrbitalIdx         {}".format(nsite * nsite),
-        "ComplexType          1",
+        "NOrbitalIdx         {}".format(count),
+        "ComplexType          {}".format(int(complex_type)),
         "=============================================",
         "=============================================",
     ]
-    values = []
-    idx = 0
-    for i in range(nsite):
-        for j in range(nsite):
-            lines.append("{:5d} {:6d} {:6d}      1".format(i, j, idx))
-            values.append(f_matrix[i, j])
-            idx += 1
-    for idx in range(nsite * nsite):
-        lines.append("{:5d}      1".format(idx))
+    for idx in range(count):
+        i, j = divmod(idx, nsite)
+        lines.append("{:5d} {:6d} {:6d}      1".format(i, j, idx))
+    for idx, flag in enumerate(optimize):
+        lines.append("{:5d}      {:d}".format(idx, flag))
     write(os.path.join(workdir, "orbitalidx.def"), "\n".join(lines) + "\n")
-    write_initial(workdir, values)
-    return values
 
 
-def write_real_antiparallel_orbital(workdir, f_matrix):
+def write_antiparallel_orbital(workdir, f_matrix, complex_type=True, optimize=None):
     nsite = f_matrix.shape[0]
-    lines = [
-        "=============================================",
-        "NOrbitalIdx         {}".format(nsite * nsite),
-        "ComplexType          0",
-        "=============================================",
-        "=============================================",
-    ]
-    values = []
-    idx = 0
-    for i in range(nsite):
-        for j in range(nsite):
-            lines.append("{:5d} {:6d} {:6d}      1".format(i, j, idx))
-            values.append(float(np.real(f_matrix[i, j])))
-            idx += 1
-    for idx in range(nsite * nsite):
-        lines.append("{:5d}      1".format(idx))
-    write(os.path.join(workdir, "orbitalidx.def"), "\n".join(lines) + "\n")
+    if f_matrix.shape != (nsite, nsite):
+        raise ValueError("Expected a square pair matrix")
+    write_antiparallel_indices(workdir, nsite, complex_type, optimize)
+    values = list(f_matrix.flat) if complex_type else list(map(float, np.real(f_matrix).flat))
     write_initial(workdir, values)
     return values
 
@@ -903,7 +889,7 @@ def invalid_backflow_real_case(workdir):
     f_matrix, unused_slater = invalid_backflow_state(nsite)
     write_common_defs(workdir, nsite, 20, 86420, "Orbital", "orbitalidx.def")
     write_nbodyg_def(workdir, terms)
-    slater_values = write_real_antiparallel_orbital(workdir, f_matrix)
+    slater_values = write_antiparallel_orbital(workdir, f_matrix, complex_type=False)
     enable_nonidentity_backflow(workdir, nsite, slater_values)
 
 

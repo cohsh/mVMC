@@ -12,24 +12,29 @@ sys.path.insert(0, str(ROOT / "skills/mvmc-sampling/scripts"))
 from diagnose import one_bin, replica_statistics
 from mvmc_data import read_green
 from nbodyg_exact_oracle import (
-    parse_nbodyg_output, write_common_defs, write_nbodyg_def, write_real_antiparallel_orbital,
+    parse_nbodyg_output, write_antiparallel_orbital, write_common_defs, write_nbodyg_def,
 )
-from regression import update_modpara
+from regression import mpi_command, update_modpara
 from runtest_varbin import write_def
 
 
 T, U, PAIR = 1.0, 4.0, 0.5
+PAIR_MATRIX = np.array([[PAIR, 1.0], [1.0, PAIR]])
+IDENTITY_TOLERANCE = 1e-11
 SITES = (0, 1)
 HOPS = [(i, spin, 1-i, spin) for i in SITES for spin in (0, 1)]
 DOUBLONS = [(2, (i, 0, i, 0, i, 1, i, 1)) for i in SITES]
 
 
-def prepare(work, samples, seed):
+def prepare(work, samples, seed, *, pair_matrix=PAIR_MATRIX, n_mp_trans=1,
+            optimize=None, settings=None):
     """Specify one bond with both directions, avoiding periodic image multiplicity."""
     work.mkdir(mode=0o700)
-    write_common_defs(work, 2, samples, seed, "Orbital", "orbitalidx.def")
-    update_modpara(work / "modpara.def", {"Ncond": 2})
-    write_real_antiparallel_orbital(work, np.array([[PAIR, 1.0], [1.0, PAIR]]))
+    write_common_defs(work, 2, samples, seed, "Orbital", "orbitalidx.def",
+                      n_mp_trans=n_mp_trans)
+    update_modpara(work / "modpara.def", dict(settings or {}, Ncond=2))
+    write_antiparallel_orbital(work, pair_matrix, complex_type=np.iscomplexobj(pair_matrix),
+                               optimize=optimize)
     write_nbodyg_def(work, DOUBLONS)
     terms = [" ".join(map(str, row)) for row in HOPS]
     write_def(work, "trans.def", "NTransfer", len(terms), [f"{row} {T} 0" for row in terms])
@@ -39,11 +44,16 @@ def prepare(work, samples, seed):
         stream.write("Trans trans.def\nCoulombIntra coulombintra.def\nOneBodyG greenone.def\n")
 
 
-def measure(solver, work, samples, seed, local):
-    prepare(work, samples, seed)
+def run(solver, work, mpi_procs=None):
+    command = [str(solver), "-e", "namelist.def", "initial.def"]
+    if mpi_procs:
+        command = mpi_command(mpi_procs, command)
     with (work / "run.log").open("w") as log:
-        subprocess.run([str(solver), "-e", "namelist.def", "initial.def"],
-                       cwd=str(work), check=True, stdout=log, stderr=subprocess.STDOUT)
+        subprocess.run(command, cwd=str(work), check=True, stdout=log,
+                       stderr=subprocess.STDOUT)
+
+
+def read_measurement(work, seed, local):
     out = work / "output"
     energy = one_bin(out / "zvo_out_001.dat")
     green = read_green(out / "zvo_cisajs_001.dat")
@@ -60,7 +70,17 @@ def measure(solver, work, samples, seed, local):
     discrepancy = max(abs(energy - (kinetic + U*d)),
                       abs(energy - ((1-d)*local[0] + d*local[1])),
                       float(np.abs(occupations.imag).max()), d - 1)
-    return dict(seed=seed, energy=energy, double_occupancy=d, identity_residual=discrepancy)
+    summary = dict(seed=seed, energy=energy, double_occupancy=d, identity_residual=discrepancy)
+    return summary, green[:, -2:], occupations
+
+
+def reference():
+    """Exact reference in the covalent singlet and even doublon basis."""
+    h = np.array([[0.0, -2*T], [-2*T, U]])
+    psi = np.array([1.0, PAIR])
+    action = h @ psi
+    trial = float((psi @ action) / (psi @ psi))
+    return action / psi, trial, float(np.linalg.eigvalsh(h)[0])
 
 
 def compare(args):
@@ -71,25 +91,22 @@ def compare(args):
         raise ValueError("Use distinct positive signed 32-bit seeds")
     if args.samples < 1:
         raise ValueError("Use a positive sample count")
-    # Exact reference in the covalent singlet and even doublon basis.
-    h = np.array([[0.0, -2*T], [-2*T, U]])
-    psi = np.array([1.0, PAIR])
-    action = h @ psi
-    local = action / psi
-    trial = float((psi @ action) / (psi @ psi))
-    ground = float(np.linalg.eigvalsh(h)[0])
+    local, trial, ground = reference()
     args.work.mkdir(mode=0o700, parents=True)
-    replicas = [measure(solver, args.work / f"seed-{s}", args.samples, s, local)
-                for s in args.seeds]
+    replicas = []
+    for seed in args.seeds:
+        work = args.work / f"seed-{seed}"
+        prepare(work, args.samples, seed)
+        run(solver, work)
+        replicas.append(read_measurement(work, seed, local)[0])
     summary = replica_statistics([row["energy"] for row in replicas], args.seeds)
     difference = summary["mean"] - trial
     status = summary["status"]
-    tolerance = 1e-11
-    if any(row["identity_residual"] > tolerance for row in replicas):
+    if any(row["identity_residual"] > IDENTITY_TOLERANCE for row in replicas):
         status = "identity_failure"
     return dict(status=status, t=T, U=U, pair_ratio=PAIR, samples_per_seed=args.samples,
                 fixed_energy=trial, ground_energy=ground, variational_gap=trial-ground,
-                measured_minus_fixed=difference, identity_tolerance=tolerance,
+                measured_minus_fixed=difference, identity_tolerance=IDENTITY_TOLERANCE,
                 deviation_in_se=difference / summary["se"] if summary["se"] else None,
                 sampling=summary, replicas=replicas)
 

@@ -14,27 +14,10 @@ from nbodyinterall_exact_oracle import (
 )
 from nbodyg_exact_oracle import (
     write,
+    write_antiparallel_indices,
     write_antiparallel_orbital,
     write_general_orbital,
 )
-
-
-def write_real_antiparallel_orbital(workdir, nsite):
-    lines = [
-        "=============================================",
-        "NOrbitalIdx         {}".format(nsite * nsite),
-        "ComplexType          0",
-        "=============================================",
-        "=============================================",
-    ]
-    idx = 0
-    for i in range(nsite):
-        for j in range(nsite):
-            lines.append("{:5d} {:6d} {:6d}      1".format(i, j, idx))
-            idx += 1
-    for idx in range(nsite * nsite):
-        lines.append("{:5d}      1".format(idx))
-    write(os.path.join(workdir, "orbitalidx.def"), "\n".join(lines) + "\n")
 
 
 def write_base_case(workdir, orbital_complex=True, orbital_general=False,
@@ -56,7 +39,7 @@ def write_base_case(workdir, orbital_complex=True, orbital_general=False,
         write_common_nbodyinterall_defs(
             workdir, nsite, 20, 77889, "Orbital", "orbitalidx.def"
         )
-        write_real_antiparallel_orbital(workdir, nsite)
+        write_antiparallel_indices(workdir, nsite, complex_type=False)
 
     modpara = os.path.join(workdir, "modpara.def")
     text = open(modpara).read()
