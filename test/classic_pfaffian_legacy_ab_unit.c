@@ -438,6 +438,59 @@ static void run_mixed_proposals(void) {
   SlaterElm = InvM = PfM = NULL;
 }
 
+extern void test_explicit_move(int, const int *, const int *,
+                               double *, double complex *);
+
+/* Four ordered rows visit spin orbitals (4,1,6,3), (2,1,6,3), (2,7,0,3).
+ * The signed reference values use Pf(A)=A01 A23-A02 A13+A03 A12. */
+static void check_explicit_updates(void) {
+  const int idx[][4] = {{0,1,2,3}, {2,1,2,3}, {2,3,0,3}};
+  const int spin[][4] = {{1,0,1,0}, {0,0,1,0}, {0,1,0,0}};
+  const double expected[][2] = {{-144,-170}, {102,125}, {-106,-130}};
+  const double complex phase = 1 + 0.125*I;
+  Nsite = 4;
+  Nsite2 = 8;
+  allocate_matrices(3, 32, 3*64, 0, NULL, NULL);
+  for (int q = 1; q <= 2; ++q) {
+    for (int i = 0; i < Nsite2; ++i) {
+      for (int j = i + 1; j < Nsite2; ++j) {
+        const double value = q + i + 2*j;
+        set_real_pair(SlaterElm_real + q*64, i, j, value);
+        set_complex_pair(SlaterElm + q*64, i, j, value * phase);
+      }
+    }
+  }
+  for (int state = 0; state < 3; ++state) {
+    double proposed[2], inverse[32];
+    double complex zproposed[2], zinverse[32];
+    if (state) {
+      test_explicit_move(state == 2, idx[state], spin[state], proposed, zproposed);
+      memcpy(inverse, InvM_real, sizeof(inverse));
+      memcpy(zinverse, InvM, sizeof(zinverse));
+      for (int q = 0; q < 2; ++q) {
+        CHECK(close_complex(proposed[q], PfM_real[q]) &&
+              close_complex(zproposed[q], PfM[q]), "accepted Pfaffian matches proposal");
+      }
+    }
+    CHECK(!CalculateMAll_fsz_real(idx[state], spin[state], 1, 3) &&
+          !CalculateMAll_fsz(idx[state], spin[state], 1, 3),
+          "explicit-spin full rebuild");
+    for (int q = 0; q < 2; ++q) {
+      CHECK(close_complex(PfM_real[q], expected[state][q]) &&
+            close_complex(PfM[q], expected[state][q]*phase*phase),
+            "signed full Pfaffian");
+      if (state)
+        CHECK(close_complex(proposed[q], PfM_real[q]) &&
+              close_complex(zproposed[q], PfM[q]), "proposal matches full rebuild");
+    }
+    if (state)
+      for (int k = 0; k < 32; ++k)
+        CHECK(close_complex(inverse[k], InvM_real[k]) &&
+              close_complex(zinverse[k], InvM[k]), "updated inverse matches full rebuild");
+  }
+  free_matrices();
+}
+
 int main(void) {
   const int ele_idx_n2[2] = {0, 0};
   const int ele_idx_n4[4] = {1, 0, 0, 1};
@@ -463,6 +516,7 @@ int main(void) {
   run_ab(1, Nsize, ele_idx_n4);
   run_ab(4, Nsize, ele_idx_n4);
   run_mixed_proposals();
+  check_explicit_updates();
   FreeWorkSpaceAll();
   if (failure_count == 0) {
     printf("classic Pfaffian legacy execution A/B unit: PASS\n");
