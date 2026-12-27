@@ -647,6 +647,16 @@ static MVMCPfaffianStatus factorize_complex_value(
   return MVMC_PFAFFIAN_STATUS_OK;
 }
 
+double complex mvmc_checked_pfaffian_value(const MVMCAbsolutePfaffianValueResult *result) {
+  if (!result || !finite_complex(result->pfaffian)) return NAN;
+  if (result->state == MVMC_PFAFFIAN_VALUE_SINGULAR)
+    return exact_complex_zero(result->pfaffian) ? 0.0 : NAN;
+  if (exact_complex_zero(result->pfaffian) ||
+      (result->state != MVMC_PFAFFIAN_VALUE_WELL_PIVOTED &&
+       result->state != MVMC_PFAFFIAN_VALUE_NEAR_PIVOT)) return NAN;
+  return result->pfaffian;
+}
+
 int mvmc_absolute_pfaffian_strict_fp_enabled(void) {
 #ifdef __FAST_MATH__
   return 0;

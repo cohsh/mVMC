@@ -428,6 +428,12 @@ static void run_mixed_proposals(void) {
           close_complex(zpf[i], accepted*phase*phase),
           "proposals leave accepted components intact");
   }
+  /* The first nonzero product is smaller than the least subnormal.
+   * Treating it as a singular term would silently change its derivative. */
+  set_real_pair(slater + 64, 0, Nsite, 1e-220);
+  set_real_pair(slater + 64, 1, 1 + Nsite, 1e-220);
+  CHECK(RebuildCanonicalRange(current, 1, 3, 1) != 0,
+        "a nonzero product that underflows is not a confirmed zero");
   SlaterElm_real = InvM_real = PfM_real = NULL;
   SlaterElm = InvM = PfM = NULL;
 }

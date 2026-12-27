@@ -15,6 +15,7 @@
 
 #include "include/absolute_pfaffian.h"
 #include "include/gc_component.h"
+#include "include/finite_complex.h"
 #include "include/gc_size.h"
 #include "include/global.h"
 #include "include/matrix_gc.h"
@@ -644,18 +645,8 @@ int SlaterComponentCofactors(const int qpGlobal, const int ncur,
                   slot->value, myCache->minor, minorSize, minorSize, 0.0,
                   &result));
           if (status == GC_MALL_OK) {
-            if (result.state == MVMC_PFAFFIAN_VALUE_NONFINITE) {
-              status = GC_MALL_NONFINITE;
-            } else if (result.state == MVMC_PFAFFIAN_VALUE_SINGULAR) {
-              value = 0.0;
-            } else if ((result.state == MVMC_PFAFFIAN_VALUE_WELL_PIVOTED ||
-                        result.state == MVMC_PFAFFIAN_VALUE_NEAR_PIVOT) &&
-                       isfinite(creal(result.pfaffian)) &&
-                       isfinite(cimag(result.pfaffian))) {
-              value = result.pfaffian;
-            } else {
-              status = GC_MALL_INVALID_ARGUMENT;
-            }
+            value = mvmc_checked_pfaffian_value(&result);
+            if (!finite_complex(value)) status = GC_MALL_NONFINITE;
           }
         }
       }

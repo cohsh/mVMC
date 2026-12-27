@@ -179,11 +179,7 @@ static double complex componentValue(const int *idx, int qp,
       ? mvmc_absolute_pfaffian_real_value(a, Nsize, Nsize, 0, &result)
       : mvmc_absolute_pfaffian_complex_value(z, Nsize, Nsize, 0, &result);
   if (status != MVMC_PFAFFIAN_STATUS_OK) return NAN;
-  if (result.state == MVMC_PFAFFIAN_VALUE_SINGULAR) return 0;
-  if (result.pfaffian == 0 ||
-      (result.state != MVMC_PFAFFIAN_VALUE_WELL_PIVOTED &&
-       result.state != MVMC_PFAFFIAN_VALUE_NEAR_PIVOT)) return NAN;
-  return result.pfaffian;
+  return mvmc_checked_pfaffian_value(&result);
 }
 
 double complex ClassicProposalPfaffian(const int *idx, int qp, int real_mode) {

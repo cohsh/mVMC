@@ -60,6 +60,10 @@ typedef struct {
   double complex pfaffian;
 } MVMCAbsolutePfaffianValueResult;
 
+/* Convert a successful value-only factorization to an unscaled amplitude.
+ * A zero product with no singular pivot is a numerical error. */
+double complex mvmc_checked_pfaffian_value(const MVMCAbsolutePfaffianValueResult *result);
+
 typedef struct {
   int valid;
   double complex total;
