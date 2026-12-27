@@ -994,6 +994,10 @@ Keywords and parameters
    a block count between 4 and 16 with at least two samples per block; a
    multiple of 16 is recommended.
 
+   The stabilized estimators evaluate absolute Pfaffians regardless of
+   the ``PFAFFIAN_BLOCKED`` build option. This also applies to an independent
+   Lanczos operator and to grand-canonical calculations.
+
    In canonical runs using the Hamiltonian as the Lanczos operator
    (no ``LsTrans`` or ``LsInterAll``), the following restrictions apply
    at both steps. The electronic model allows only spin-conserving ``Trans``
@@ -1024,8 +1028,7 @@ Keywords and parameters
    measurements are rejected. ``NQPFull`` remains a run-time value and is not
    fixed by this feature.
 
-   With ``NGrandCanonical=1``, the estimator evaluates absolute Pfaffians
-   regardless of the ``PFAFFIAN_BLOCKED`` build option. It requires ``NLanczosMode=1``,
+   With ``NGrandCanonical=1``, the estimator requires ``NLanczosMode=1``,
    ``NLanczosStep=1``, ``NLanczosEstimatorMode=1``,
    ``NVMCCalMode=1``, ``NExUpdatePath=0``, and ``reweight=0``. Any other
    Lanczos setting, including the legacy estimator, is rejected when the input

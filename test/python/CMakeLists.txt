@@ -218,26 +218,19 @@ function(add_python_vmc_test model mode ranks)
     endif()
 endfunction()
 
-set(POWER_LANCZOS_INDEPENDENT_EXPECTATION)
-if(PFAFFIAN_BLOCKED)
-    set(POWER_LANCZOS_INDEPENDENT_EXPECTATION blocked)
-endif()
-
+# Stabilized inputs always exercise the absolute-amplitude driver.
 add_test(NAME PowerLanczosIndependent_Expert
-    COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py
-    ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+    COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py)
 set_tests_properties(PowerLanczosIndependent_Expert PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1"
     RESOURCE_LOCK "power_lanczos_independent_fixture")
 add_test(NAME PowerLanczosIndependent_ConstantEnergy
-    COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py constant
-    ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+    COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py constant)
 set_tests_properties(PowerLanczosIndependent_ConstantEnergy PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1")
 if(MPI_FOUND)
     add_test(NAME PowerLanczosIndependent_ConstantEnergy_mpi
-        COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py constant
-        ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+        COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py constant)
     set_tests_properties(PowerLanczosIndependent_ConstantEnergy_mpi PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_MPI_PROCS=2"
         PROCESSORS 2)
@@ -247,28 +240,26 @@ add_test(NAME PowerLanczosIndependent_InvalidInput
 set_tests_properties(PowerLanczosIndependent_InvalidInput PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1")
 add_test(NAME PowerLanczosIndependent_InterAll
-    COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py interall
-    ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+    COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py interall)
 set_tests_properties(PowerLanczosIndependent_InterAll PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1")
 if(MPI_FOUND)
     add_test(NAME PowerLanczosIndependent_Expert_mpi
-        COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py
-        ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+        COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py)
     set_tests_properties(PowerLanczosIndependent_Expert_mpi PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_MPI_PROCS=2"
         PROCESSORS 2
         RESOURCE_LOCK "power_lanczos_independent_fixture")
     add_test(NAME PowerLanczosIndependent_Projection_mpi
         COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py
-        projection ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+        projection)
     set_tests_properties(PowerLanczosIndependent_Projection_mpi PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_MPI_PROCS=2"
         PROCESSORS 2
         RESOURCE_LOCK "power_lanczos_independent_fixture")
     add_test(NAME PowerLanczosIndependent_Hybrid_mpi
         COMMAND ${PYTHON_EXECUTABLE} runtest_power_lanczos_independent.py
-        hybrid ${POWER_LANCZOS_INDEPENDENT_EXPECTATION})
+        hybrid)
     set_tests_properties(PowerLanczosIndependent_Hybrid_mpi PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_MPI_PROCS=4"
         PROCESSORS 4

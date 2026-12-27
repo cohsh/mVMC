@@ -184,22 +184,9 @@ static void WriteStabilizedPowerLanczosResult(
           result->condition_estimate, result->gevp_residual);
 }
 
-static int RunPowerLanczosStabilized(
-    int outputIndex, MPI_Comm world_communicator,
-    MPI_Comm chain_communicator) {
-  MVMCPowerLanczosClassicView view;
-  MVMCPowerLanczosStabilizedInput input;
-  MVMCPowerLanczosStabilizedResult result;
-  MVMCKrylovStatus status;
-  size_t sweep;
-  int rank = 0;
-  int chain_rank = 0;
-  int chain_size = 1;
-  MPI_Comm_rank(world_communicator, &rank);
-  MPI_Comm_rank(chain_communicator, &chain_rank);
-  MPI_Comm_size(chain_communicator, &chain_size);
+static int PowerLanczosSweep(int rank, size_t *sweep) {
   if (NVMCInterval <= 0 || Nsite <= 0 || NVMCWarmUp < 0 ||
-      NVMCSample < 0 ||
+      NVMCSample < (FlagLsExplicit ? 8 : 0) ||
       (size_t)NVMCInterval > SIZE_MAX / (size_t)Nsite) {
     if (rank == 0) {
       fprintf(stderr,
@@ -207,8 +194,7 @@ static int RunPowerLanczosStabilized(
     }
     return 1;
   }
-  if (mvmc_power_lanczos_stabilized_block_count(
-          (size_t)NVMCSample) == 0) {
+  if (!FlagLsExplicit && !mvmc_power_lanczos_stabilized_block_count((size_t)NVMCSample)) {
     if (rank == 0) {
       fprintf(stderr,
               "Error: stabilized power-Lanczos requires NVMCSample >= 8 "
@@ -219,47 +205,63 @@ static int RunPowerLanczosStabilized(
     }
     return 1;
   }
-  sweep = (size_t)NVMCInterval * (size_t)Nsite;
-  if ((size_t)NVMCWarmUp > SIZE_MAX / sweep) {
+  *sweep = (size_t)ProposalsPerInterval();
+  if ((size_t)NVMCWarmUp > SIZE_MAX / *sweep) {
     if (rank == 0) {
       fprintf(stderr,
               "Error: stabilized power-Lanczos warm-up overflows size_t.\n");
     }
     return 1;
   }
-  memset(&view, 0, sizeof(view));
+  return 0;
+}
+
+/* All three stabilized estimators evaluate absolute amplitudes. The
+ * optional delayed updates used by ordinary samplers are never active
+ * here. Keep reporting unsupported features of the actual wave function. */
+static MVMCPowerLanczosClassicView PowerLanczosView(int rank, MPI_Comm chain) {
+  int chain_rank, chain_size;
+  MPI_Comm_rank(chain, &chain_rank);
+  MPI_Comm_size(chain, &chain_size);
+  MVMCPowerLanczosClassicView view = {0};
   view.site_count = Nsite;
-  view.up_electron_count = Ne;
-  view.down_electron_count = Ne;
-  view.pure_spin = NExUpdatePath == 2;
+  if (!FlagGrandCanonical) {
+    view.up_electron_count = Ne;
+    view.down_electron_count = Ne;
+    view.pure_spin = NExUpdatePath == 2;
+  }
   view.arithmetic = AllComplexFlag == 0
                         ? MVMC_POWER_LANCZOS_CLASSIC_REAL
                         : MVMC_POWER_LANCZOS_CLASSIC_COMPLEX;
   view.transfer_count = NTransfer;
   view.transfer_indices = rank == 0 ? Transfer : NULL;
   view.transfer_parameters = rank == 0 ? ParaTransfer : NULL;
-  view.coulomb_intra_count = NCoulombIntra;
-  view.coulomb_intra_indices = rank == 0 ? CoulombIntra : NULL;
-  view.coulomb_intra_parameters =
-      rank == 0 ? ParaCoulombIntra : NULL;
-  view.coulomb_inter_count = NCoulombInter;
-  view.coulomb_inter_indices = rank == 0 ? CoulombInter : NULL;
-  view.coulomb_inter_parameters =
-      rank == 0 ? ParaCoulombInter : NULL;
-  view.hund_count = NHundCoupling;
-  view.hund_indices = rank == 0 ? HundCoupling : NULL;
-  view.hund_parameters = rank == 0 ? ParaHundCoupling : NULL;
-  view.exchange_count = NExchangeCoupling;
-  view.exchange_indices = rank == 0 ? ExchangeCoupling : NULL;
-  view.exchange_parameters =
-      rank == 0 ? ParaExchangeCoupling : NULL;
-  view.pair_hopping_count = NPairHopping;
-  view.inter_all_count = NInterAll;
-  view.nbody_inter_all_count = NNBodyInterAll;
-  view.nbody_g_count = NNBodyG;
+  /* The independent operator uses a transfer-only proposal model.
+   * Its physical InterAll terms are evaluated separately. */
+  if (!FlagLsExplicit) {
+    view.coulomb_intra_count = NCoulombIntra;
+    view.coulomb_intra_indices = rank == 0 ? CoulombIntra : NULL;
+    view.coulomb_intra_parameters =
+        rank == 0 ? ParaCoulombIntra : NULL;
+    view.coulomb_inter_count = NCoulombInter;
+    view.coulomb_inter_indices = rank == 0 ? CoulombInter : NULL;
+    view.coulomb_inter_parameters =
+        rank == 0 ? ParaCoulombInter : NULL;
+    view.hund_count = NHundCoupling;
+    view.hund_indices = rank == 0 ? HundCoupling : NULL;
+    view.hund_parameters = rank == 0 ? ParaHundCoupling : NULL;
+    view.exchange_count = NExchangeCoupling;
+    view.exchange_indices = rank == 0 ? ExchangeCoupling : NULL;
+    view.exchange_parameters =
+        rank == 0 ? ParaExchangeCoupling : NULL;
+    view.pair_hopping_count = NPairHopping;
+    view.inter_all_count = NInterAll;
+    view.nbody_inter_all_count = NNBodyInterAll;
+    view.nbody_g_count = NNBodyG;
+  }
   view.qp_total = NQPFull;
-  view.qp_start = NQPFull * chain_rank / chain_size;
-  view.qp_end = NQPFull * (chain_rank + 1) / chain_size;
+  view.qp_start = (int)((long long)NQPFull * chain_rank / chain_size);
+  view.qp_end = (int)((long long)NQPFull * (chain_rank + 1) / chain_size);
   view.scaled_pivot_tolerance = 0.0;
   view.nproj = NProj;
   view.ngutzwiller_idx = NGutzwillerIdx;
@@ -284,27 +286,36 @@ static int RunPowerLanczosStabilized(
     view.unsupported_amplitude_features |=
         MVMC_CLASSIC_KRYLOV_UNSUPPORTED_BACKFLOW;
   }
-  if (iFlgOrbitalGeneral != 0) {
+  if (!FlagGrandCanonical && iFlgOrbitalGeneral != 0) {
     view.unsupported_amplitude_features |=
         MVMC_CLASSIC_KRYLOV_UNSUPPORTED_GENERAL_ORBITAL;
   }
-#ifdef _pf_block_update
-  view.unsupported_amplitude_features |=
-      MVMC_CLASSIC_KRYLOV_UNSUPPORTED_BLOCK_UPDATE;
-#endif
-  memset(&input, 0, sizeof(input));
-  input.classic_view = &view;
-  input.world_communicator = world_communicator;
-  input.chain_communicator = chain_communicator;
-  input.power_step = NLanczosStep;
-  input.seed =
-      ((uint64_t)(uint32_t)RndSeed << 32) ^
-      (uint64_t)(unsigned)(outputIndex + 1) ^
-      UINT64_C(0x504c534c494d5631);
-  if (input.seed == 0) input.seed = UINT64_C(1);
-  input.warm_up = (size_t)NVMCWarmUp * sweep;
-  input.sample_count = (size_t)NVMCSample;
-  input.interval = sweep;
+  return view;
+}
+
+static int RunPowerLanczosIndependent(const MVMCPowerLanczosStabilizedInput *run,
+                                       int rank);
+static int RunPowerLanczosGC(const MVMCPowerLanczosStabilizedInput *run,
+                             int rank, int outputIndex);
+
+static int RunPowerLanczosStabilized(int outputIndex, int rank,
+                                     MPI_Comm world, MPI_Comm chain) {
+  size_t sweep;
+  if (PowerLanczosSweep(rank, &sweep)) return 1;
+  const MVMCPowerLanczosClassicView view = PowerLanczosView(rank, chain);
+  const uint64_t domain = FlagLsExplicit ? UINT64_C(0x494e444c414e4331)
+                                         : UINT64_C(0x504c534c494d5631);
+  const uint64_t seed = ((uint64_t)(uint32_t)RndSeed << 32) ^
+                        ((uint32_t)outputIndex + 1u) ^ domain;
+  const MVMCPowerLanczosStabilizedInput input = {
+      .classic_view = &view, .world_communicator = world,
+      .chain_communicator = chain, .power_step = NLanczosStep,
+      .seed = seed ? seed : UINT64_C(1), .warm_up = (size_t)NVMCWarmUp * sweep,
+      .sample_count = (size_t)NVMCSample, .interval = sweep};
+  if (FlagLsExplicit) return RunPowerLanczosIndependent(&input, rank);
+  if (FlagGrandCanonical) return RunPowerLanczosGC(&input, rank, outputIndex);
+  MVMCPowerLanczosStabilizedResult result;
+  MVMCKrylovStatus status;
   status = mvmc_power_lanczos_stabilized_run(&input, &result);
   if (rank == 0 && status == MVMC_KRYLOV_STATUS_OK) {
     WriteStabilizedPowerLanczosResult(&result);
@@ -532,110 +543,30 @@ static int WriteGCLanczosNumberResult(
 }
 
 /* Grand-canonical first-step stabilized Lanczos (same 11 columns). */
-static int RunPowerLanczosGC(int outputIndex, MPI_Comm world_communicator,
-                             MPI_Comm chain_communicator) {
-  MVMCPowerLanczosGCView view;
-  MVMCPowerLanczosGCInput input;
+/* Preserve the public input structures and pass the same validated chain
+ * settings to the GC and independent-operator drivers. */
+#define LANCZOS_CHAIN_FIELDS(run) \
+    .world_communicator = (run)->world_communicator, \
+    .chain_communicator = (run)->chain_communicator, \
+    .seed = (run)->seed, .warm_up = (run)->warm_up, \
+    .sample_count = (run)->sample_count, .interval = (run)->interval
+
+static int RunPowerLanczosGC(const MVMCPowerLanczosStabilizedInput *run,
+                             int rank, int outputIndex) {
+  MPI_Comm world_communicator = run->world_communicator;
+  MVMCPowerLanczosGCView view = {.data = *run->classic_view};
   MVMCPowerLanczosStabilizedResult result;
   MVMCPowerLanczosGCDiagnostics diagnostics;
   MVMCKrylovStatus status;
   uint64_t *sectors = NULL;
   size_t sector_capacity = 0;
-  size_t sweep;
-  long long qp_start, qp_end;
-  int rank = 0;
-  int chain_rank = 0;
-  int chain_size = 1;
   int summary = 0;
   int allocation_failed = 0;
   int any_allocation_failed = 0;
   int write_failed = 0;
-  MPI_Comm_rank(world_communicator, &rank);
-  MPI_Comm_rank(chain_communicator, &chain_rank);
-  MPI_Comm_size(chain_communicator, &chain_size);
-  if (NVMCInterval <= 0 || Nsite <= 0 || NVMCWarmUp < 0 ||
-      NVMCSample < 0 ||
-      (size_t)NVMCInterval > SIZE_MAX / (size_t)Nsite) {
-    if (rank == 0) {
-      fprintf(stderr,
-              "Error: invalid stabilized power-Lanczos chain controls.\n");
-    }
-    return 1;
-  }
-  if (mvmc_power_lanczos_stabilized_block_count((size_t)NVMCSample) == 0) {
-    if (rank == 0) {
-      fprintf(stderr,
-              "Error: stabilized power-Lanczos requires NVMCSample >= 8 "
-              "and a divisor between 4 and 16 with at least two samples "
-              "per block "
-              "(a multiple of 16 is recommended; got %d).\n",
-              NVMCSample);
-    }
-    return 1;
-  }
-  sweep = (size_t)NVMCInterval * (size_t)Nsite;
-  if ((size_t)NVMCWarmUp > SIZE_MAX / sweep) {
-    if (rank == 0) {
-      fprintf(stderr,
-              "Error: stabilized power-Lanczos warm-up overflows size_t.\n");
-    }
-    return 1;
-  }
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (GCLanczosTestingSetup(world_communicator, &summary) != 0) return 1;
 #endif
-  qp_start = (long long)NQPFull * (long long)chain_rank / chain_size;
-  qp_end = (long long)NQPFull * (long long)(chain_rank + 1) / chain_size;
-  memset(&view, 0, sizeof(view));
-  view.data.site_count = Nsite;
-  view.data.arithmetic = MVMC_POWER_LANCZOS_CLASSIC_COMPLEX;
-  view.data.transfer_count = NTransfer;
-  view.data.transfer_indices = rank == 0 ? Transfer : NULL;
-  view.data.transfer_parameters = rank == 0 ? ParaTransfer : NULL;
-  view.data.coulomb_intra_count = NCoulombIntra;
-  view.data.coulomb_intra_indices = rank == 0 ? CoulombIntra : NULL;
-  view.data.coulomb_intra_parameters = rank == 0 ? ParaCoulombIntra : NULL;
-  view.data.coulomb_inter_count = NCoulombInter;
-  view.data.coulomb_inter_indices = rank == 0 ? CoulombInter : NULL;
-  view.data.coulomb_inter_parameters = rank == 0 ? ParaCoulombInter : NULL;
-  view.data.hund_count = NHundCoupling;
-  view.data.hund_indices = rank == 0 ? HundCoupling : NULL;
-  view.data.hund_parameters = rank == 0 ? ParaHundCoupling : NULL;
-  view.data.exchange_count = NExchangeCoupling;
-  view.data.exchange_indices = rank == 0 ? ExchangeCoupling : NULL;
-  view.data.exchange_parameters = rank == 0 ? ParaExchangeCoupling : NULL;
-  view.data.pair_hopping_count = NPairHopping;
-  view.data.inter_all_count = NInterAll;
-  view.data.nbody_inter_all_count = NNBodyInterAll;
-  view.data.nbody_g_count = NNBodyG;
-  view.data.qp_total = NQPFull;
-  view.data.qp_start = (int)qp_start;
-  view.data.qp_end = (int)qp_end;
-  view.data.scaled_pivot_tolerance = 0.0;
-  view.data.nproj = NProj;
-  view.data.ngutzwiller_idx = NGutzwillerIdx;
-  view.data.njastrow_idx = NJastrowIdx;
-  view.data.nspin_jastrow_idx = NSpinJastrowIdx;
-  view.data.ndoublon_holon_2site_idx = NDoublonHolon2siteIdx;
-  view.data.ndoublon_holon_4site_idx = NDoublonHolon4siteIdx;
-  view.data.gutzwiller_idx = GutzwillerIdx;
-  view.data.jastrow_idx = JastrowIdx;
-  view.data.spin_jastrow_idx = SpinJastrowIdx;
-  view.data.doublon_holon_2site_idx = DoublonHolon2siteIdx;
-  view.data.doublon_holon_4site_idx = DoublonHolon4siteIdx;
-  view.data.projection_parameters = Proj;
-  view.data.qp_weights = QPFullWeight;
-  view.data.slater_complex = SlaterElm;
-  if (FlagRBM != 0) {
-    view.data.unsupported_amplitude_features |=
-        MVMC_CLASSIC_KRYLOV_UNSUPPORTED_RBM;
-  }
-  if (NProjBF != 0) {
-    view.data.unsupported_amplitude_features |=
-        MVMC_CLASSIC_KRYLOV_UNSUPPORTED_BACKFLOW;
-  }
-  /* The GC driver evaluates absolute amplitudes. It never constructs a
-   * delayed Pfaffian update, even when that backend is linked. */
   /* General pairing is a configuration domain, not an unsupported bit. */
   view.domain = iFlgOrbitalGeneral != 0 ? MVMC_KRYLOV_DOMAIN_GC_EVEN
                                         : MVMC_KRYLOV_DOMAIN_GC_BALANCED;
@@ -661,21 +592,10 @@ static int RunPowerLanczosGC(int outputIndex, MPI_Comm world_communicator,
       fprintf(stderr, "Error: invalid GC Lanczos spin support.\n");
     return 1;
   }
-  memset(&input, 0, sizeof(input));
-  input.gc_view = &view;
-  input.world_communicator = world_communicator;
-  input.chain_communicator = chain_communicator;
-  input.seed =
-      ((uint64_t)(uint32_t)RndSeed << 32) ^
-      (uint64_t)(unsigned)(outputIndex + 1) ^
-      UINT64_C(0x504c534c494d5631);
-  if (input.seed == 0) input.seed = UINT64_C(1);
-  input.warm_up = (size_t)NVMCWarmUp * sweep;
-  input.sample_count = (size_t)NVMCSample;
-  input.interval = sweep;
-  /* NGCInitNelec after the reader's range check and even rounding. */
-  input.initial_electron_count = Ncur;
-  input.initial_electron_count_explicit = NGCInitNelec >= 0;
+  const MVMCPowerLanczosGCInput input = {
+      LANCZOS_CHAIN_FIELDS(run), .gc_view = &view,
+      .initial_electron_count = Ncur,
+      .initial_electron_count_explicit = NGCInitNelec >= 0};
   memset(&diagnostics, 0, sizeof(diagnostics));
   sector_capacity = 2 * (size_t)Nsite + 1;
   if (sector_capacity <= SIZE_MAX / sizeof(*sectors))
@@ -783,71 +703,12 @@ static int RunPowerLanczosGC(int outputIndex, MPI_Comm world_communicator,
              : 1;
 }
 
-static int RunPowerLanczosIndependent(
-    int outputIndex, MPI_Comm world_communicator,
-    MPI_Comm chain_communicator) {
-  MVMCPowerLanczosClassicView view;
-  MVMCPowerLanczosIndependentInput input;
+static int RunPowerLanczosIndependent(const MVMCPowerLanczosStabilizedInput *run,
+                                       int rank) {
+  MVMCPowerLanczosIndependentInput input = {
+      LANCZOS_CHAIN_FIELDS(run), .classic_view = run->classic_view};
   MVMCPowerLanczosIndependentResult result;
   MVMCKrylovStatus status;
-  size_t sweep;
-  int rank = 0;
-  int chain_rank = 0;
-  int chain_size = 1;
-  MPI_Comm_rank(world_communicator, &rank);
-  MPI_Comm_rank(chain_communicator, &chain_rank);
-  MPI_Comm_size(chain_communicator, &chain_size);
-  if (NVMCInterval <= 0 || Nsite <= 0 || NVMCWarmUp < 0 ||
-      NVMCSample < 8 || (size_t)NVMCInterval > SIZE_MAX / (size_t)Nsite) {
-    if (rank == 0)
-      fprintf(stderr,
-              "Error: invalid independent power-Lanczos chain controls.\n");
-    return 1;
-  }
-  sweep = (size_t)NVMCInterval * (size_t)Nsite;
-  if ((size_t)NVMCWarmUp > SIZE_MAX / sweep) {
-    if (rank == 0)
-      fprintf(stderr,
-              "Error: independent power-Lanczos warm-up overflows size_t.\n");
-    return 1;
-  }
-  memset(&view, 0, sizeof(view));
-  view.site_count = Nsite;
-  view.up_electron_count = Ne;
-  view.down_electron_count = Ne;
-  view.pure_spin = 0;
-  view.arithmetic = MVMC_POWER_LANCZOS_CLASSIC_REAL;
-  /* The bridge model is proposal-only.  Full physical InterAll is lowered
-     separately and evaluated by the streaming-H path. */
-  view.transfer_count = NTransfer;
-  view.transfer_indices = rank == 0 ? Transfer : NULL;
-  view.transfer_parameters = rank == 0 ? ParaTransfer : NULL;
-  view.qp_total = NQPFull;
-  view.qp_start = NQPFull * chain_rank / chain_size;
-  view.qp_end = NQPFull * (chain_rank + 1) / chain_size;
-  view.scaled_pivot_tolerance = 0.0;
-  view.nproj = NProj;
-  view.ngutzwiller_idx = NGutzwillerIdx;
-  view.njastrow_idx = NJastrowIdx;
-  view.nspin_jastrow_idx = NSpinJastrowIdx;
-  view.ndoublon_holon_2site_idx = NDoublonHolon2siteIdx;
-  view.ndoublon_holon_4site_idx = NDoublonHolon4siteIdx;
-  view.gutzwiller_idx = GutzwillerIdx;
-  view.jastrow_idx = JastrowIdx;
-  view.spin_jastrow_idx = SpinJastrowIdx;
-  view.doublon_holon_2site_idx = DoublonHolon2siteIdx;
-  view.doublon_holon_4site_idx = DoublonHolon4siteIdx;
-  view.projection_parameters = Proj;
-  view.qp_weights = QPFullWeight;
-  view.slater_real = SlaterElm_real;
-#ifdef _pf_block_update
-  view.unsupported_amplitude_features |=
-      MVMC_CLASSIC_KRYLOV_UNSUPPORTED_BLOCK_UPDATE;
-#endif
-  memset(&input, 0, sizeof(input));
-  input.classic_view = &view;
-  input.world_communicator = world_communicator;
-  input.chain_communicator = chain_communicator;
   input.physical_transfer_count = (size_t)NTransfer;
   input.physical_transfer_indices = Transfer;
   input.physical_transfer_parameters = ParaTransfer;
@@ -860,13 +721,6 @@ static int RunPowerLanczosIndependent(
   input.hprime_inter_all_count = (size_t)NLsInterAll;
   input.hprime_inter_all_indices = LsInterAll;
   input.hprime_inter_all_parameters = ParaLsInterAll;
-  input.seed = ((uint64_t)(uint32_t)RndSeed << 32) ^
-               (uint64_t)(unsigned)(outputIndex + 1) ^
-               UINT64_C(0x494e444c414e4331);
-  if (input.seed == 0) input.seed = UINT64_C(1);
-  input.warm_up = (size_t)NVMCWarmUp * sweep;
-  input.sample_count = (size_t)NVMCSample;
-  input.interval = sweep;
   status = mvmc_power_lanczos_independent_run(&input, &result);
   if (rank == 0 && status == MVMC_KRYLOV_STATUS_OK) {
     fprintf(FileLS,
@@ -899,6 +753,7 @@ static int RunPowerLanczosIndependent(
   }
   return status == MVMC_KRYLOV_STATUS_OK ? 0 : 1;
 }
+#undef LANCZOS_CHAIN_FIELDS
 
 /*main program*/
 /* Leave from the command-line checks. Every rank parses the same argv, so
@@ -1555,14 +1410,8 @@ int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
     FlushFile(0,rank);
     InitFilePhysCal(ismp, rank);
     if (NLanczosMode == 1 && NLanczosEstimatorMode == 1) {
-      correctedInfo = FlagLsExplicit
-          ? RunPowerLanczosIndependent(
-                ismp + NDataIdxStart, comm_parent, comm_child1)
-          : FlagGrandCanonical != 0
-                ? RunPowerLanczosGC(ismp + NDataIdxStart, comm_parent,
-                                    comm_child1)
-                : RunPowerLanczosStabilized(
-                      ismp + NDataIdxStart, comm_parent, comm_child1);
+      correctedInfo = RunPowerLanczosStabilized(
+          ismp + NDataIdxStart, rank, comm_parent, comm_child1);
       CloseFilePhysCal(rank);
       if (correctedInfo != 0) return correctedInfo;
       continue;
