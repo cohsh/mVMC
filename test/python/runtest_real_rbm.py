@@ -8,6 +8,8 @@ import sys
 
 import numpy as np
 
+from regression import read_time
+
 
 RBM_NAMELIST_KEYS = (
     "ChargeRBM_HiddenLayer",
@@ -323,24 +325,6 @@ def load_numeric_rows(filename):
     return values
 
 
-def load_time_counters(filename):
-    if not os.path.exists(filename):
-        raise AssertionError("missing output: {}".format(filename))
-    rows = []
-    with open(filename) as source:
-        for line in source:
-            words = line.split()
-            if len(words) < 7:
-                continue
-            try:
-                rows.append([float(word) for word in words[:7]])
-            except ValueError:
-                continue
-    if not rows:
-        raise AssertionError("missing acceptance counters: {}".format(filename))
-    return np.asarray(rows, dtype=float)
-
-
 def check_real_parameter_output(workdir, family):
     output = os.path.join(workdir, "output")
     combined = load_finite(os.path.join(output, "zqp_opt.dat")).reshape(-1)
@@ -374,13 +358,13 @@ def run_family(rootdir, family, extra=None, mixed_complex=False):
         load_finite(os.path.join(workdir, "output", "zvo_out_001.dat"))
     else:
         check_real_parameter_output(workdir, family)
-        counters = load_time_counters(
+        counters = read_time(
             os.path.join(workdir, "output", "zvo_time_001.dat")
-        )
-        if counters[-1, 4] <= 0:
+        )[-1]
+        if counters["n_hop"] <= 0:
             raise AssertionError("the real-RBM fixture made no hopping proposal")
         if extra and int(extra.get("NExUpdatePath", 0)) == 1:
-            if counters[-1, 5] <= 0:
+            if counters["n_ex"] <= 0:
                 raise AssertionError(
                     "the NExUpdatePath=1 real-RBM fixture made no exchange proposal"
                 )
@@ -422,9 +406,9 @@ def run_zero_point(rootdir):
     compare_arrays("zero-point " + name, left, right, atol=1.0e-13,
                    rtol=1.0e-13)
     name = "zvo_time_001.dat"
-    left = load_time_counters(os.path.join(no_rbm, "output", name))
-    right = load_time_counters(os.path.join(zero_rbm, "output", name))
-    compare_arrays("zero-point counters", left, right, atol=0.0, rtol=0.0)
+    if read_time(os.path.join(no_rbm, "output", name)) != read_time(
+            os.path.join(zero_rbm, "output", name)):
+        raise AssertionError("zero-point counters differ")
 
 
 def configure_aft(workdir):

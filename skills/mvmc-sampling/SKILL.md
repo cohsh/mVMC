@@ -1,0 +1,55 @@
+---
+name: mvmc-sampling
+description: Diagnose mVMC equilibration, update acceptance, independent chain counts, autocorrelation and uncertainty. Use when interpreting Monte Carlo bins, comparing seeds or planning a sampling budget for a fixed state.
+---
+
+# Diagnose Monte Carlo sampling
+
+Identify the observable, fixed wave function, sampling mode, requested
+precision and available data. Separate optimization steps, consecutive
+measurement bins and independent runs. Only combine results with the
+same target distribution and estimator.
+
+## Reconstruct the experiment
+
+1. Check the [effective update path](../../doc/en/source/expert.rst) against
+   the spin, particle and site constraints. In the time log read the header
+   and pair each acceptance fraction with its trial count. In
+   [OutputTime](../../src/mVMC/vmcclock.c), zero trials also produce a zero
+   fraction. Diagnose that case separately from repeated rejection.
+2. Reconstruct the chain groups from [the MPI split](../../src/mVMC/vmcmain.c).
+   In ordinary sampling, ranks in a group use the same seed. For four ranks
+   and `NSplitSize=2`, two groups each save `NVMCSample` observations per
+   bin. Choose distinct, nonoverlapping group seeds across replicas.
+3. Inspect the first and subsequent bins. The
+   [ordinary real sampler](../../src/mVMC/vmcmake_real.c) attempts
+   `NVMCInterval × Nsite` proposals per outer step. It can carry the last
+   configuration into the next bin. Increasing `NDataQtySmp` does not
+   independently reinitialize those bins.
+4. Follow the [uncertainty workflow](references/uncertainty.md) appropriate
+   to the actual output resolution. State explicitly which diagnostics are
+   unavailable from the retained data.
+
+## Inspect a worked example
+
+From the repository root with a test build and `PFAFFIAN_BLOCKED=OFF`, run
+
+```sh
+ctest --test-dir "${BUILD_DIR:-build}" -V --no-tests=error \
+  -R '^(KrylovStreamingStatistics_Unit|GCLanczos_Sample)$'
+```
+
+Check that both tests ran. The [two-site sample](../../samples/GrandCanonical/FirstLanczos)
+uses separate chains for the Lanczos coefficients and the final observable.
+The [sample driver](../../test/python/runtest_gc_lanczos.py) compares the
+corrected energy to an independent reference. Inspect the particle-number
+histogram alongside the energy uncertainty. A histogram loses time ordering,
+so it cannot reveal how often the chain switched sectors.
+
+## Diagnose saved data
+
+Use the [diagnostic CLI](scripts/diagnose.py) from the repository root with
+Python and NumPy. Start with `python3 skills/mvmc-sampling/scripts/diagnose.py acceptance output/zvo_time_001.dat --json`.
+Follow [the examples](references/cli.md) to choose between a raw trace,
+consecutive bins and independent replicas. Only ordered data support
+autocorrelation estimates.

@@ -1,0 +1,96 @@
+"""Exercise the diagnostics CLI with ordered observations and malformed records."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def main(cli, estimator):
+    def check(*args, fail=False):
+        command = [sys.executable, cli, *map(str, args), "--json"]
+        run = subprocess.run(command, stdout=subprocess.PIPE, universal_newlines=True)
+        if run.returncode != (2 if fail else 0):
+            raise AssertionError((command, run.returncode, run.stdout))
+        result = json.loads(run.stdout)
+        if fail != (result["status"] == "error"):
+            raise AssertionError(result)
+        return result
+
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        root = Path(tmp)
+        log = root / "time.dat"
+        log.write_text("00000 acc_hop acc_ex acc_lsf n_hop n_ex n_lsf acc_psf n_psf : date\n"
+                       "00001 0.5 0 0 20 0 0 1 4: date\n"
+                       "00002 1 0 0 80 0 0 0 4: date\n")
+        moves = check("acceptance", log)["moves"]
+        assert moves["hop"]["rate"] == 0.9 and moves["psf"]["rate"] == 0.5
+        assert moves["ex"]["trials"] == 0 and moves["ex"]["rate"] is None
+        sr = root / "SRinfo.dat"
+        header = "#Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax"
+        row = "4 4 4 0 1 0 -0.5 4"
+        sr.write_text(header + "\n" + row + "\n")
+        assert check("sr", sr)["largest_update"] == 0.5
+        sr.write_text(header + " info\n" + row + " -3\n4 0 4 4 1 0 0 -1 0\n")
+        first, second = root / "bin1.dat", root / "bin2.dat"
+        first.write_text("-3 0 10 0.111 0 0\n")
+        second.write_text("-1 0 2 1 0 0\n")
+        history = root / "history.dat"
+        history.write_text(first.read_text() + second.read_text())
+        result = check("sr", sr, "--time-log", log, "--energy", history)
+        assert result["status"] == "attention" and result["energy_shift"] == 2
+        assert result["issues"]["No active parameters"]["first_step"] == 2
+        assert any(name.startswith("CG failure") for name in result["issues"])
+        assert "tau_int" not in result and "se" not in result
+        check("bins", history, fail=True)
+        assert check("bins", first, second)["se"] is None
+        result = check("replicas", first, second, "--seeds", 1, 2, "--target-se", 0.1)
+        assert result["mean"] == -2 and math.isclose(result["se"], 1)
+        assert result["precision"] == "more sampling needed"
+        check("replicas", first, second, "--seeds", 1, 1, fail=True)
+        check("replicas", first, first, "--seeds", 1, 2, fail=True)
+        bins = [root / f"zvo_out_{i:03d}.dat" for i in (1, 2, 3)]
+        for path in bins:
+            path.write_text(first.read_text())
+        check("bins", bins[0], bins[2], fail=True)
+        check("bins", bins[1], bins[0], fail=True)
+        log.write_text("00000 acc_hop acc_ex acc_lsf n_hop n_ex n_lsf : date\n"
+                       "00001 0 0 0 6 0 0: date\n")
+        assert check("acceptance", log)["status"] == "attention"
+        log.write_text(log.read_text().replace("00001 0", "00001 nan"))
+        check("acceptance", log, fail=True)
+        sr.write_text(header + "\n" + row.replace("-0.5", "inf") + "\n")
+        check("sr", sr, fail=True)
+
+        series = root / "series.dat"
+
+        def trace(values, *options, fail=False):
+            series.write_text("".join(str(x) + "\n" for x in values))
+            return check("trace", series, "--series-tool", estimator, *options, fail=fail)
+
+        # Four positive followed by four negative observations. The lag-one
+        # signed product sum is 33 and the next lag pair is nonpositive.
+        pattern = ([1] * 4 + [-1] * 4) * 8
+        result = trace([55] + pattern, "--discard", 1)
+        assert result["mean"] == 0 and result["n"] == 64
+        assert math.isclose(result["tau_int"], 65 / 64)
+        assert math.isclose(result["effective_samples"], 2048 / 65)
+        assert math.isclose(result["se"] ** 2, (65 / 32) / 63)
+        other = root / "second.dat"
+        other.write_text("".join(str(x + 8) + "\n" for x in pattern))
+        trace(pattern)
+        both = ("trace", series, other, "--series-tool", estimator, "--seeds")
+        assert check(*both, 4, 8)["status"] == "attention"
+        check(*both, 4, 4, fail=True)
+        assert trace([1] * 32)["se"] is None
+        assert trace([1, 2, 3])["effective_samples"] is None
+        drift = trace(pattern + [x + 20 for x in pattern])
+        assert drift["equilibration"] == "possible drift" and drift["se"] is None
+        trace([0, 1, 2], "--discard", 3, fail=True)
+        trace([1, "nan", 3], fail=True)
+        trace(["1 2", "3 4"], fail=True)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

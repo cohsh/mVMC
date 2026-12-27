@@ -1,0 +1,305 @@
+"""Inspect mVMC acceptance, SR histories, ordered series or independent runs."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+from statistics import mean, stdev
+import subprocess
+import sys
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "skills/mvmc-analysis/scripts"))
+sys.path.insert(0, str(ROOT / "test/python"))
+from mvmc_data import read_energy, read_table
+from regression import read_time
+
+
+def replica_statistics(means, seeds):
+    """Estimate sampling uncertainty across independent equal-budget replicas."""
+    values = list(map(float, means))
+    seeds = list(seeds)
+    if (not values or len(values) != len(seeds) or len(set(seeds)) != len(seeds)
+            or any(not isinstance(seed, (int, np.integer)) for seed in seeds)):
+        raise ValueError("Provide one distinct seed per replica")
+    if any(not math.isfinite(v) for v in values):
+        raise ValueError("Nonfinite replica estimate")
+    summary = dict(n=len(values), mean=mean(values), minimum=min(values),
+                   maximum=max(values), se=None, status="inconclusive", reasons=[])
+    if len(values) < 2:
+        summary["reasons"].append("Only one independent estimate")
+    elif min(values) == max(values):
+        summary["reasons"].append("Identical estimates cannot establish mixing")
+    else:
+        summary.update(se=stdev(values) / math.sqrt(len(values)), status="estimated")
+    return summary
+
+
+def acceptance(path):
+    rows = read_time(path)
+    moves = {}
+    for name in rows[0]:
+        if not name.startswith("n_"):
+            continue
+        move = name[2:]
+        trials = sum(row[name] for row in rows)
+        # OutputTime prints rounded fractions, so the combined rate is approximate.
+        weighted = math.fsum(row[name] * row["acc_" + move] for row in rows)
+        moves[move] = dict(trials=trials, rate=weighted / trials if trials else None,
+                           zero_rate_steps=sum(row[name] > 0 and row["acc_" + move] == 0
+                                               for row in rows))
+    attempted = [m for m in moves.values() if m["trials"]]
+    reasons = []
+    if not attempted:
+        reasons.append("No proposals recorded")
+    elif not any(m["rate"] for m in attempted):
+        reasons.append("All reported rates are zero. Check sector connectivity and rounding.")
+    return dict(steps=len(rows), moves=moves, reasons=reasons,
+                status="attention" if reasons else "descriptive")
+
+
+def sr_history(args):
+    table = read_table(args.history)
+    n, width = table.shape
+    with args.history.open() as stream:
+        header = stream.readline().lstrip("#").split()
+    if (width not in (8, 9) or len(header) != width or
+            header[:4] != ["Npara", "Msize", "optCut", "diagCut"] or
+            header[4:6] not in (["sDiagMax", "sDiagMin"], ["sEigenMax", "sEigenMin"]) or
+            header[6:] != ["absRmax", "imax"] + (["info"] if width == 9 else [])):
+        raise ValueError("Expected the direct or CG SRinfo format")
+    counts = table[:, :4]
+    indices = table[:, 7:]
+    if (np.any(counts < 0) or np.any(counts != np.floor(counts)) or
+            np.any(indices != np.floor(indices)) or np.any(table[:, 4] < table[:, 5])):
+        raise ValueError("Invalid SR counts, indices or extrema")
+    if args.expected_steps is not None and args.expected_steps <= 0:
+        raise ValueError("Expected step count must be positive")
+    active = table[:, 1]
+    update = np.abs(table[:, 6])
+    issues = {}
+
+    def flag(reason, mask):
+        found = np.flatnonzero(mask)
+        if found.size:
+            issues[reason] = dict(count=int(found.size), first_step=int(found[0]) + 1)
+
+    flag("No active parameters", active == 0)
+    flag("Active dimension changed", np.r_[False, np.diff(active) != 0])
+    flag("Zero update with active parameters", (update == 0) & (active > 0))
+    flag("Negative reported minimum", table[:, 5] < 0)
+    if width == 9:
+        flag("CG failure or fallback, inspect stderr", table[:, 8] < 0)
+    if args.max_update is not None:
+        flag("Update exceeds requested bound", update > args.max_update)
+    peak = int(np.argmax(update))
+    result = dict(steps=n, active_min=int(min(active)), active_max=int(max(active)),
+                  max_diag_cut=int(max(table[:, 3])), largest_update=float(update[peak]),
+                  peak_step=peak + 1, peak_coordinate=int(table[peak, 7]), issues=issues,
+                  convergence="undetermined", reasons=[])
+    if args.expected_steps is not None and n != args.expected_steps:
+        result["reasons"].append("SR record count differs from the requested step count")
+    if args.energy:
+        energy = read_energy(args.energy)[:, 0]
+        if len(energy) != n:
+            result["reasons"].append("Energy and SR record counts differ")
+        result.update(energy_records=len(energy), first_energy=float(energy[0]),
+                      last_energy=float(energy[-1]), minimum_energy=float(min(energy)))
+        if n == len(energy) and n >= 2:
+            window = n // 2
+            result.update(window_steps=window,
+                          energy_shift=float(mean(energy[-window:]) - mean(energy[:window])),
+                          early_update_median=float(np.median(update[:window])),
+                          late_update_median=float(np.median(update[-window:])))
+    if args.time_log:
+        result["acceptance"] = rates = acceptance(args.time_log)
+        result["reasons"].extend(rates["reasons"])
+        if n != rates["steps"]:
+            result["reasons"].append("Acceptance and SR record counts differ")
+    result["status"] = "attention" if issues or result["reasons"] else "descriptive"
+    return result
+
+
+def estimate(values, executable):
+    """Call the same Geyer initial-positive estimator used for Power-Lanczos."""
+    n = len(values)
+    result = dict(n=n, mean=float(mean(values)), se=None, tau_int=None,
+                  effective_samples=None, status="inconclusive", reasons=[])
+    if n < 8:
+        result["reasons"].append("Fewer than eight ordered observations")
+    elif np.all(values == values[0]):
+        result["reasons"].append("Constant series. Check for a frozen chain or an exact observable.")
+    else:
+        proc = subprocess.run([str(executable), str(n)], universal_newlines=True,
+                              input="\n".join(map(repr, map(float, values))),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.returncode:
+            raise ValueError(proc.stderr.strip() or "Geyer estimation failed")
+        stats = json.loads(proc.stdout)
+        g = stats["g"]
+        if stats["n"] != n or g < 1 or not math.isfinite(g):
+            raise ValueError("Invalid estimator response")
+        if stats["variance"] <= 0 or stats["positive_pairs"] * 2 >= n:
+            result["reasons"].append("Autocorrelation scale unresolved")
+        elif n / g < 8:
+            result["reasons"].append("Fewer than eight effective observations")
+        else:
+            result.update(tau_int=g / 2, effective_samples=n / g,
+                          se=math.sqrt(stats["variance"] / (n - 1) * g),
+                          status="estimated")
+    return result
+
+
+def ordered(values, args):
+    if not 0 <= args.discard < len(values):
+        raise ValueError("Discard must leave at least one observation")
+    values = values[args.discard:]
+    result = estimate(values, args.series_tool)
+    result.update(discard=args.discard, lag_unit="bin" if args.mode == "bins" else "sample",
+                  equilibration="undetermined")
+    if len(values) >= 2:
+        half = len(values) // 2
+        early, late = [estimate(part, args.series_tool)
+                       for part in (values[:half], values[-half:])]
+        difference = late["mean"] - early["mean"]
+        result.update(half_length=half, late_minus_early=difference)
+        if early["se"] and late["se"]:
+            scale = math.hypot(early["se"], late["se"])
+            result["half_shift_in_se"] = difference / scale
+            if abs(difference) > 3 * scale:
+                result["equilibration"] = "possible drift"
+                result["reasons"].append("Large half-to-half shift. Check longer warmup and independent starts.")
+                result.update(se=None, tau_int=None, effective_samples=None, status="inconclusive")
+        else:
+            result["reasons"].append("Insufficient variation or length for the split comparison")
+    return result
+
+
+def one_bin(path):
+    table = read_energy(path)
+    if len(table) != 1:
+        raise ValueError("Expected one fixed-state bin per file. Analyze optimization histories with sr.")
+    return float(table[0, 0])
+
+
+def diagnose(args):
+    if args.mode == "acceptance":
+        return acceptance(args.time_log)
+    if args.mode == "sr":
+        return sr_history(args)
+    if len(set(p.resolve() for p in args.files)) != len(args.files):
+        raise ValueError("Repeated input files")
+    if args.mode == "bins":
+        labels = [re.fullmatch(r"(.+)_out_(\d+)\.dat", path.name)
+                  for path in args.files]
+        if any(labels):
+            if not all(labels):
+                raise ValueError("Cannot order mixed named and unnamed bins")
+            indices = [int(label[2]) for label in labels]
+            if (len({(p.resolve().parent, label[1]) for p, label in zip(args.files, labels)}) != 1
+                    or any(right != left + 1 for left, right in zip(indices, indices[1:]))):
+                raise ValueError("Expected consecutive bins from one run in chronological order")
+        result = ordered(np.array([one_bin(path) for path in args.files]), args)
+    else:
+        if args.mode == "replicas":
+            values = [one_bin(path) for path in args.files]
+        else:
+            chains = [ordered(read_table(path, 1)[:, 0], args) for path in args.files]
+            values = [chain["mean"] for chain in chains]
+            if len(chains) == 1 and args.seeds is None:
+                return check_precision(chains[0], args.target_se)
+            if len({chain["n"] for chain in chains}) != 1:
+                raise ValueError("Use equal-length traces for the replica comparison")
+        if args.seeds is None:
+            raise ValueError("Multiple chains require distinct --seeds")
+        result = replica_statistics(values, args.seeds)
+        result.update(seeds=args.seeds, estimates=values)
+        if args.mode == "trace":
+            result["chains"] = chains
+            if any(chain["se"] is None for chain in chains):
+                result["reasons"].append("At least one chain has unresolved mixing")
+                result["status"] = "inconclusive"
+                result["se"] = None
+            elif result["se"] is not None:
+                expected = math.sqrt(math.fsum(c["se"] ** 2 for c in chains)) / len(chains)
+                result["within_chain_se"] = expected
+                if result["se"] > 3 * expected:
+                    result["reasons"].append("Replica scatter exceeds the within-chain prediction")
+                    result["status"] = "attention"
+    return check_precision(result, args.target_se)
+
+
+def check_precision(result, target):
+    if target is not None:
+        result.update(target_se=target, precision="undetermined")
+        if result["status"] == "estimated":
+            if result["se"] > target:
+                result.update(precision="more sampling needed", status="attention")
+            else:
+                result["precision"] = "within requested SE"
+    return result
+
+
+def positive(text):
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("Choose a positive finite value")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode")
+    for mode, help_text in (
+            ("sr", "SR diagnostics with optional energy and time histories"),
+            ("acceptance", "Trial-weighted rates from one time log"),
+            ("trace", "One scalar column per file, one fixed-state chain per file"),
+            ("bins", "Consecutive ordinary energy files from one fixed-state run"),
+            ("replicas", "One ordinary energy file per independent matched run")):
+        command = commands.add_parser(mode, help=help_text)
+        command.add_argument("--json", action="store_true", help="Emit compact JSON")
+        if mode == "acceptance":
+            command.add_argument("time_log", type=Path)
+        elif mode == "sr":
+            command.add_argument("history", type=Path)
+            command.add_argument("--energy", type=Path)
+            command.add_argument("--time-log", type=Path)
+            command.add_argument("--expected-steps", type=int)
+            command.add_argument("--max-update", type=positive)
+        else:
+            command.add_argument("files", type=Path, nargs="+")
+            command.add_argument("--target-se", type=positive)
+            if mode != "bins":
+                command.add_argument("--seeds", type=int, nargs="+", required=mode == "replicas")
+            if mode != "replicas":
+                default = Path(os.getenv("BUILD_DIR", "build")) / "tool/mvmc_series"
+                command.add_argument("--series-tool", type=Path,
+                                     default=default if default.exists() else
+                                     Path(shutil.which("mvmc_series") or default))
+                command.add_argument("--discard", type=int, default=0,
+                                     help="Remove leading records per chain or ordered bin sequence")
+    args = parser.parse_args()
+    if not args.mode:
+        parser.error("Select a diagnostic")
+    try:
+        report = dict(mode=args.mode, **diagnose(args))
+        if args.json:
+            print(json.dumps(report, allow_nan=False))
+        else:
+            for key, value in report.items():
+                print("{} = {}".format(key, json.dumps(value, allow_nan=False)))
+    except (OSError, ValueError, ArithmeticError, KeyError) as exc:
+        if args.json:
+            print(json.dumps(dict(status="error", error=str(exc)), allow_nan=False))
+        else:
+            print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

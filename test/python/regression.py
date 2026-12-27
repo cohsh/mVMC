@@ -1,5 +1,6 @@
 """Shared process and fixture handling for mVMC regression tests."""
 import os
+import math
 from pathlib import Path
 import shlex
 import shutil
@@ -8,6 +9,39 @@ import shutil
 def copy_defs(src, dst):
     for definition in Path(src).glob("*.def"):
         shutil.copy(definition, dst)
+
+
+def read_time(path):
+    """Read OutputTime counters, including the optional pair-spin-flip fields."""
+    rows = []
+    fields = ("acc_hop", "acc_ex", "acc_lsf", "n_hop", "n_ex", "n_lsf")
+    with open(path) as stream:
+        header = stream.readline().partition(":")[0].split()
+        names = tuple(header[1:])
+        if not header or header[0] != "00000" or names not in (
+                fields, fields + ("acc_psf", "n_psf")):
+            raise ValueError("Unsupported sampling counters in {}".format(path))
+        for line in stream:
+            # A timestamp can start immediately after the last count.
+            parts = line.partition(":")[0].split()
+            if not parts:
+                continue
+            if len(parts) != len(names) + 1 or int(parts[0]) != len(rows) + 1:
+                raise ValueError("Missing or malformed sampling step in {}".format(path))
+            row = {"step": int(parts[0])}
+            for name, text in zip(names, parts[1:]):
+                value = int(text) if name.startswith("n_") else float(text)
+                if (not math.isfinite(value) or value < 0 or
+                        (name.startswith("acc_") and value > 1)):
+                    raise ValueError("Invalid {} at step {}".format(name, row["step"]))
+                row[name] = value
+            for name in names:
+                if name.startswith("n_") and not row[name] and row["acc_" + name[2:]]:
+                    raise ValueError("Nonzero acceptance without trials in {}".format(path))
+            rows.append(row)
+    if not rows:
+        raise ValueError("No sampling steps in {}".format(path))
+    return rows
 
 
 def mpi_command(procs, command):

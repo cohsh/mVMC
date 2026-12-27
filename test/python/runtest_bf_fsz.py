@@ -8,6 +8,7 @@ import sys
 import glob
 
 from backflow_def_helper import build_chain_nn_backflow, write_chain_nn_backflow
+from regression import read_time
 
 
 def copy_base_defs(refdir, workdir):
@@ -539,24 +540,6 @@ def read_flat_floats(path):
         for line in fp:
             values.extend(float(x) for x in line.split())
     return values
-
-
-def read_sampling_counters(path):
-    last = None
-    with open(path) as fp:
-        for line in fp:
-            cols = line.replace(":", " ").split()
-            if len(cols) < 7 or not cols[0].isdigit() or cols[0] == "00000":
-                continue
-            last = {
-                "acc_hop": float(cols[1]),
-                "acc_lsf": float(cols[3]),
-                "n_hop": int(cols[4]),
-                "n_lsf": int(cols[6]),
-            }
-    if last is None:
-        raise RuntimeError("sampling counters were not found in {}".format(path))
-    return last
 
 
 def read_child_opt_rows(path):
@@ -2946,9 +2929,7 @@ def get_named_invalid_case(case_name):
 
 
 def assert_spin_changing_c1_counters(workdir, expect_accept):
-    counters = read_sampling_counters(
-        os.path.join(workdir, "output", "zvo_time_001.dat"),
-    )
+    counters = read_time(os.path.join(workdir, "output", "zvo_time_001.dat"))[-1]
     if counters["n_hop"] <= 0 or counters["n_lsf"] <= 0:
         print("ERROR: spin-changing sampler did not propose both hop and local spin flip: {}".format(
             counters))

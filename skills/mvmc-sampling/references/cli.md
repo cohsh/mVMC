@@ -1,0 +1,63 @@
+# Inspect one sampling experiment
+
+Run these examples from the repository root. Replace the paths with the
+actual data. The command reads existing files and writes to standard output.
+Add `--json` after a subcommand to emit one strict JSON object. Exit code 2
+indicates a usage or input error. For a valid report, inspect `status` and
+`reasons` even when the process exits successfully.
+
+```sh
+diagnose=skills/mvmc-sampling/scripts/diagnose.py
+python3 "$diagnose" acceptance output/zvo_time_001.dat
+python3 "$diagnose" replicas seed17/zvo_out_001.dat seed43/zvo_out_001.dat \
+    --seeds 17 43 --target-se 0.001 --json
+```
+
+The acceptance summary weights each printed rate by its proposal count.
+Rates are rounded in the log. A null rate means no recorded trials.
+For `replicas`, supply a single ordinary fixed-state energy bin from each
+independent equal-budget run. The result uses the real total energy,
+in its input units. The uncertainty is the standard error across runs.
+Distinct seed labels alone do not guarantee independent streams. Check the
+MPI grouping, run provenance, equilibration and target state separately.
+
+## Ordered chains
+
+Build the small `mvmc_series` executable in a configured CMake tree.
+It calls the same C estimator as the solver. Use the updated checkout
+with its test helpers available.
+
+```sh
+export BUILD_DIR="${BUILD_DIR:-build}"
+cmake --build "$BUILD_DIR" --target mvmc_series
+python3 "$diagnose" bins output/zvo_out_*.dat --discard 2 --json
+python3 "$diagnose" trace chain17.txt chain43.txt --seeds 17 43 \
+    --discard 100 --target-se 0.001 --json
+```
+
+Use `--series-tool PATH` to select another build. Supply consecutive,
+equal-sized files in chronological order to `bins`, one six-field
+energy row per file. It estimates the correlation of bin means in units
+of bins. For `trace` each file must contain one finite scalar per line
+from a single chain, recorded at a fixed interval. The caller supplies
+these traces. Ordinary energy summaries cannot recover individual draws.
+Multiple trace files require equal retained lengths and distinct seeds.
+Discard counts apply to each input chain, in the selected lag units.
+Only use unweighted series for these examples.
+
+## Interpret the screening diagnostics
+
+- The C estimator provides the statistical inefficiency and the population
+  variance. The reported SE uses the sample variance divided by the
+  effective count. Fewer than eight retained or effective observations,
+  constant series and unresolved lag truncation return inconclusive
+  estimates. Eight is a screening floor. Much longer chains may be necessary.
+- The split comparison uses equally long early and late portions. A shift
+  exceeding three times the quadrature sum of their estimated errors flags
+  possible drift. Adjacent portions can remain dependent. This screen
+  cannot establish equilibration or a formal significance level.
+- For independent traces compare the SE across replica means to the
+  prediction from within-chain errors. A discrepancy above a factor of
+  three merits inspection of sectors, starting states and thermalization.
+  The requested SE applies to the combined mean for multiple replicas.
+  Recheck conclusions with independent production seeds.

@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+from regression import read_time
+
 
 BASE_MODEL = "NBodyG_fsz_Compare"
 
@@ -103,9 +105,7 @@ def read_bytes(path):
 
 
 def time_lines(workdir):
-    path = os.path.join(workdir, "output", "zvo_time_001.dat")
-    with open(path) as source:
-        return [line.rstrip("\n") for line in source]
+    return read_time(os.path.join(workdir, "output", "zvo_time_001.dat"))
 
 
 def main():
@@ -137,9 +137,7 @@ def main():
         raise AssertionError("legacy zvo_time format changed")
     if "acc_psf" not in explicit_time[0]:
         raise AssertionError("explicit zvo_time lacks pair counters")
-    proposals = sum(
-        int(line.split(":", 1)[0].split()[8]) for line in pair_time[1:]
-    )
+    proposals = sum(row["n_psf"] for row in pair_time)
     if proposals <= 0:
         raise AssertionError("PairSpinFlip produced no proposals")
 
