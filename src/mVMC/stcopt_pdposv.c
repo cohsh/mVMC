@@ -30,221 +30,194 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifndef _SRC_STCOPT_PDPOSV
 #define _SRC_STCOPT_PDPOSV
 
-/* calculate the parameter change r[nSmat] from SOpt.
-   The result is gathered in rank 0. */
-int stcOptMain(double *r, const int nSmat, const int *smatToParaIdx, MPI_Comm comm) {
-  /* global vector */
-  double *w; /* workspace */
-  /* distributed matrix (row x col) */
-  double *s; /* overlap matrix (nSmat x nSmat) */
-  double *g; /* energy gradient and parameter change (nSmat x 1) */
+/* An empty ScaLAPACK block still needs an addressable element. */
+static int SRLocalSize(int rows, int columns) {
+  const size_t count = GCCheckedMulSize((size_t)rows, (size_t)columns);
+  return GCCheckedSizeToInt(count ? count : 1, "local SR block");
+}
 
-  int sSize,gSize;
-  int wSize=nSmat;
+static int SRLocalWorkspace(int matrix, int vector, int global, int copies) {
+  const size_t block = GCCheckedAddSize((size_t)matrix, (size_t)vector);
+  return GCCheckedSizeToInt(GCCheckedAddSize(GCCheckedMulSize(block, copies),
+                                             (size_t)global),
+                            "distributed SR workspace");
+}
 
-  /* for MPI */
-  int rank,size;
-  int dims[2]={0,0};
-  MPI_Comm comm_col;
-
-  /* index table */
-  int *irToSmatIdx; /* table for local indx to Smat index */
-  int *irToParaIdx, *icToParaIdx; /* tables for local index to Para index */
-
-  /* for BLACS */
-  int ictxt,nprow,npcol,myprow,mypcol;
-  char procOrder='R';
-
-  /* for array descriptor of SCALAPACK */
-  int m,n;
-  int mlld,mlocr,mlocc; /* for matrix */
-  int vlld,vlocr,vlocc; /* for vector */
-  int mb=64, nb=64; /* blocking factor */
-  int irsrc=0, icsrc=0;
-  int descs[9],descg[9];
-
-  /* for PDSYEVD */
-  char uplo;
-  int nrhs, is, js, ig, jg;
-
-  int info;
-  const double ratioDiag = 1.0+DSROptStaDel;
-  int si,pi,pj,idx;
-  int ir,ic;
-
-  const int srOptSize = SROptSize;//TBC
-  const double dSROptStepDt = DSROptStepDt;
-  const double srOptHO_0 = creal(SROptHO[0]);
- // const double complex srOptHO_0 = SROptHO[0];
-  double complex *srOptOO=SROptOO;
-  double complex *srOptHO=SROptHO;
-
-  StartTimer(55);
-
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-  MPI_Dims_create(size,2,dims);
-
-  /* initialize the BLACS context */
-  nprow=dims[0]; npcol=dims[1];
-  ictxt = Csys2blacs_handle(comm);
-  Cblacs_gridinit(&ictxt, &procOrder, nprow, npcol);
-  Cblacs_gridinfo(ictxt, &nprow, &npcol, &myprow, &mypcol);
-
-  /* initialize array descriptors for distributed matrix s */
-  m=n=nSmat; /* matrix size */
-  mlocr = M_NUMROC(&m, &mb, &myprow, &irsrc, &nprow);
-  mlocc = M_NUMROC(&n, &nb, &mypcol, &icsrc, &npcol);
-  mlld = (mlocr>0) ? mlocr : 1;
-  M_DESCINIT(descs, &m, &n, &mb, &nb, &irsrc, &icsrc, &ictxt, &mlld, &info);
-  sSize = (mlocr*mlocc>0) ? mlocr*mlocc : 1;
-
-  /* initialize array descriptors for distributed vector g */
-  m=nSmat; n=1; /* vector */
-  vlocr = mlocr; /* M_NUMROC(&m, &mb, &myprow, &irsrc, &nprow); */
-  vlocc = M_NUMROC(&n, &nb, &mypcol, &icsrc, &npcol);
-  vlld = (vlocr>0) ? vlocr : 1;
-  M_DESCINIT(descg, &m, &n, &mb, &nb, &irsrc, &icsrc, &ictxt, &vlld, &info);
-  gSize = (vlocr*vlocc>0) ? vlocr*vlocc : 1;
-
-  //printf("DEBUG: n=%d nSmat=%d gSize=%d  sSize=%d wSize=%d: srOptSize=%d \n",n,nSmat,gSize,sSize,wSize,srOptSize);
-  //printf("DEBUG: vlocc=%d mlocc=%d \n",vlocc,mlocc);
-  /* allocate memory */
-  RequestWorkSpaceDouble(sSize+gSize+wSize);
-  s = GetWorkSpaceDouble(sSize);
-  g = GetWorkSpaceDouble(gSize);
-  w = GetWorkSpaceDouble(wSize);
-
-  /* Para indices of the distributed vector and calculate them */
-  RequestWorkSpaceInt(2*mlocr+mlocc);
-  irToSmatIdx = GetWorkSpaceInt(mlocr);
-  irToParaIdx = GetWorkSpaceInt(mlocr);
-  icToParaIdx = GetWorkSpaceInt(mlocc);
-
-  #pragma omp parallel for default(shared) private(ir,si)
-  for(ir=0;ir<mlocr;ir++) {
-    si = (ir/mb)*nprow*mb + myprow*mb + (ir%mb);
-    irToSmatIdx[ir] = si;
-    irToParaIdx[ir] = smatToParaIdx[si];
+/* Build the local block in the same parameter ordering as the serial
+ * solver. The eigensolver uses an additive shift and applies the step size
+ * later, during the back transformation. */
+static void SRBuildLocalBlock(double *s, double *g, double *x, int rows,
+    int columns, int has_rhs, const int *row_slot, const int *column_slot) {
+#pragma omp parallel for
+  for (int ic = 0; ic < columns; ++ic) {
+    const int pj = column_slot[ic];
+    for (int ir = 0; ir < rows; ++ir) {
+      const int pi = row_slot[ir];
+      const size_t index = ir + (size_t)ic * rows;
+      if (x == NULL) {
+        s[index] = SRDirectMatrix(pi, pj);
+      } else {
+        s[index] = SRDirectCovariance(pi, pj);
+        if (pi == pj) s[index] += 0.1;
+      }
+    }
   }
-  #pragma omp parallel for default(shared) private(ic)
-  for(ic=0;ic<mlocc;ic++) {
-    icToParaIdx[ic] = smatToParaIdx[(ic/nb)*npcol*nb + mypcol*nb + (ic%nb)];
+  if (has_rhs) {
+#pragma omp parallel for
+    for (int ir = 0; ir < rows; ++ir) {
+      g[ir] = SRDirectRHS(row_slot[ir], x ? 1.0 : -DSROptStepDt);
+      if (x) x[ir] = 0.0;
+    }
   }
+}
 
+/* The matrix and right-hand side share the block-cyclic row layout. */
+typedef struct {
+  int rank, context, myRow, myColumn;
+  int rows, columns, rhsRows;
+  int descS[9], descG[9], descZ[9], descX[9];
+  int *irToSmatIdx;
+  double *s, *g, *w, *z, *x;
+} SRDistribution;
+
+enum { SRBlockSize = 64 };
+
+static int SRDescribeBlock(SRDistribution *dist, int n, int width,
+                           int processColumns, int *columns,
+                           int *descriptor, int *second) {
+  int block = SRBlockSize, source = 0, info;
+  *columns = M_NUMROC(&width, &block, &dist->myColumn, &source, &processColumns);
+  int leading = dist->rows > 0 ? dist->rows : 1;
+  int *descriptors[] = {descriptor, second};
+  for (int i = 0; i < (second ? 2 : 1); ++i) {
+    M_DESCINIT(descriptors[i], &n, &width, &block, &block, &source, &source,
+               &dist->context, &leading, &info);
+    if (info != 0) {
+      fprintf(stderr, "Error: invalid SR descriptor on rank %d (info=%d).\n",
+              dist->rank, info);
+      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
+  }
+  return SRLocalSize(dist->rows, *columns);
+}
+
+static void SRMapSlots(int count, int processes, int coordinate,
+                       const int *smatToParaIdx, int *slots, int *global) {
+#pragma omp parallel for
+  for (int i = 0; i < count; ++i) {
+    const int block = (i / SRBlockSize) * processes + coordinate;
+    const int index = block * SRBlockSize + i % SRBlockSize;
+    if (global) global[i] = index;
+    slots[i] = smatToParaIdx[index];
+  }
+}
+
+static void SRPrepareDistribution(SRDistribution *dist, MPI_Comm comm, int n,
+                                  const int *smatToParaIdx, int diagonalize) {
+  int size, dims[2] = {0, 0};
+  char order = 'R';
+  /* Keep the original timer boundaries of the two solvers. */
+  if (!diagonalize) StartTimer(55);
+  MPI_Comm_rank(comm, &dist->rank);
+  MPI_Comm_size(comm, &size);
+  MPI_Dims_create(size, 2, dims);
+  if (diagonalize) StartTimer(55);
+  dist->context = Csys2blacs_handle(comm);
+  Cblacs_gridinit(&dist->context, &order, dims[0], dims[1]);
+  Cblacs_gridinfo(dist->context, &dims[0], &dims[1], &dist->myRow, &dist->myColumn);
+
+  int block = SRBlockSize, source = 0, rhsColumns;
+  dist->rows = M_NUMROC(&n, &block, &dist->myRow, &source, &dims[0]);
+  const int sSize = SRDescribeBlock(dist, n, n, dims[1], &dist->columns,
+                                    dist->descS, diagonalize ? dist->descZ : NULL);
+  const int gSize = SRDescribeBlock(dist, n, 1, dims[1], &rhsColumns,
+                                    dist->descG, diagonalize ? dist->descX : NULL);
+  dist->rhsRows = rhsColumns > 0 ? dist->rows : 0;
+  RequestWorkSpaceDouble(SRLocalWorkspace(sSize, gSize, n, diagonalize ? 2 : 1));
+  dist->s = GetWorkSpaceDouble(sSize);
+  dist->z = diagonalize ? GetWorkSpaceDouble(sSize) : NULL;
+  dist->g = GetWorkSpaceDouble(gSize);
+  dist->x = diagonalize ? GetWorkSpaceDouble(gSize) : NULL;
+  dist->w = GetWorkSpaceDouble(n);
+
+  const size_t count = GCCheckedAddSize(GCCheckedMulSize(2, dist->rows), dist->columns);
+  RequestWorkSpaceInt(GCCheckedSizeToInt(count, "distributed SR index tables"));
+  dist->irToSmatIdx = GetWorkSpaceInt(dist->rows);
+  int *rowSlots = GetWorkSpaceInt(dist->rows);
+  int *columnSlots = GetWorkSpaceInt(dist->columns);
+  SRMapSlots(dist->rows, dims[0], dist->myRow, smatToParaIdx, rowSlots, dist->irToSmatIdx);
+  SRMapSlots(dist->columns, dims[1], dist->myColumn, smatToParaIdx, columnSlots, NULL);
   StopTimer(55);
   StartTimer(56);
-  /* calculate the overlap matrix S */
-  //printf("YDEBUG: %d %d %lf \n",mlocc,mlocr,ratioDiag);
-  #pragma omp parallel for default(shared) private(ic,ir,pi,pj,idx)
-  #pragma loop noalias
-  for(ic=0;ic<mlocc;ic++) {
-    pj = icToParaIdx[ic]; /* Para index (global) */
-    for(ir=0;ir<mlocr;ir++) {
-      pi = irToParaIdx[ir]; /* Para index (global) */
-      idx = ir + ic*mlocr; /* local index (row major) */
-
-      /* S[i][j] = xOO[i+1][j+1] - xOO[0][i+1] * xOO[0][j+1]; */
-      s[idx] = creal(srOptOO[(pi+2)*(2*srOptSize)+(pj+2)]) - creal(srOptOO[pi+2]) * creal(srOptOO[pj+2]);
-      /* modify diagonal elements */
-      //printf("DEBUG: idx=%d %d %d s[]=%lf \n",idx,pi,pj,s[idx]);
-      //printf("XDEBUG %d %d %lf \n",ic,ir,s[idx]);
-      if(pi==pj) s[idx] *= ratioDiag; // TBC
-    }
-  }
-
-  /* calculate the energy gradient g and multiply (-dt) */
-  if(vlocc>0) {
-    #pragma omp parallel for default(shared) private(ir,pi)
-    #pragma loop noalias
-    #pragma loop norecurrence irToParaIdx
-    for(ir=0;ir<vlocr;ir++) {
-      pi = irToParaIdx[ir]; /* Para index (global) */
-      
-      /* energy gradient = 2.0*( xHO[i+1] - xHO[0] * xOO[0][i+1]) */
-      /* g[i] = -dt * (energy gradient) */
-      g[ir] = -dSROptStepDt*2.0*(creal(srOptHO[pi+2]) - srOptHO_0 * creal(srOptOO[pi+2]));
-      //printf("ZDEBUG: %d %lf \n",ir,g[ir]);
-    }
-  }
-
+  SRBuildLocalBlock(dist->s, dist->g, dist->x, dist->rows, dist->columns,
+                    rhsColumns > 0, rowSlots, columnSlots);
   StopTimer(56);
+}
 
+/* Only the first process column owns the distributed vector. */
+static void SRGatherSolution(const SRDistribution *dist, MPI_Comm comm,
+                             MPI_Comm *column, int n, double *r) {
+  MPI_Comm_split(comm, dist->myColumn, dist->myRow, column);
+  for (int i = 0; i < n; ++i) dist->w[i] = 0.0;
+  if (dist->myColumn == 0) {
+#pragma omp parallel for
+    for (int i = 0; i < dist->rhsRows; ++i)
+      dist->w[dist->irToSmatIdx[i]] = dist->g[i];
+    SafeMpiReduce(dist->w, r, n, *column);
+  }
+}
+
+static void SRReleaseDistribution(const SRDistribution *dist, MPI_Comm *column) {
+  ReleaseWorkSpaceInt();
+  ReleaseWorkSpaceDouble();
+  if (column) MPI_Comm_free(column);
+  Cblacs_gridexit(dist->context);
+}
+
+/* Calculate the parameter change and gather it on rank zero. */
+int stcOptMain(double *r, const int nSmat, const int *smatToParaIdx, MPI_Comm comm) {
+  MPI_Comm comm_col;
+  SRDistribution dist;
+  SRPrepareDistribution(&dist, comm, nSmat, smatToParaIdx, 0);
+  int info;
 #ifdef _DEBUG_STCOPT
   fprintf(stderr, "g:\n");
-  for(ir=0; ir<vlocr; ++ir){
-    fprintf(stderr, "%lg\n", g[ir]);
-  }
+  for (int ir = 0; ir < dist.rhsRows; ++ir)
+    fprintf(stderr, "%lg\n", dist.g[ir]);
   fprintf(stderr, "S:\n");
-  for(ic=0;ic<mlocc;ic++) {
-    for(ir=0;ir<mlocr;ir++) {
-      idx = ir + ic*mlocr; /* local index (row major) */
-      fprintf(stderr, "%lg ", s[idx]);
-    }
+  for (int ic = 0; ic < dist.columns; ++ic) {
+    for (int ir = 0; ir < dist.rows; ++ir)
+      fprintf(stderr, "%lg ", dist.s[ir + (size_t)ic * dist.rows]);
     fprintf(stderr, "\n");
   }
 #endif
-
   StartTimer(57);
-
-  /***** solve the linear equation S*r=g by PDPOSV *****/
-  uplo='U'; n=nSmat; nrhs=1; is=1; js=1; ig=1; jg=1;
-  M_PDPOSV(&uplo, &n, &nrhs, s, &is, &js, descs, 
-           g, &ig, &jg, descg, &info); /* g is overwritten with the solution. */
-  /* error handle */
-  if(info!=0) {
-    if(rank==0) fprintf(stderr,"error: PDPOSV info=%d\n",info);
+  const int one = 1;
+  M_PDPOSV("U", &nSmat, &one, dist.s, &one, &one, dist.descS,
+           dist.g, &one, &one, dist.descG, &info);
+  if (info != 0) {
+    if (dist.rank == 0) fprintf(stderr, "error: PDPOSV info=%d\n", info);
+    SRReleaseDistribution(&dist, NULL);
     return info;
   }
-  /* end of diagonalization */
-
   StopTimer(57);
   StartTimer(58);
-
-  /* create a communicator whose process has the same value of mypcol */
-  MPI_Comm_split(comm,mypcol,myprow,&comm_col); 
-
-  /* clear workspace */
-  for(si=0;si<nSmat;si++) w[si] = 0.0;
-
-  if(mypcol==0) {
-    /* copy the solution to workspace */
-    #pragma omp parallel for default(shared) private(ir,si)
-    #pragma loop noalias
-    #pragma loop norecurrence irToSmatIdx
-    for(ir=0;ir<vlocr;ir++) {
-      si = irToSmatIdx[ir]; /* Smat index (global) */
-      w[si] = g[ir];
-    }
-
-    /* gather the solution to r on rank=0 process */
-    SafeMpiReduce(w,r,nSmat,comm_col);
-  }
-
+  SRGatherSolution(&dist, comm, &comm_col, nSmat, r);
   StopTimer(58);
-
 #ifdef _DEBUG_STCOPT
   fprintf(stderr, "r:\n");
-  for(si=0; si<nSmat; ++si){
-    fprintf(stderr, "%lg\n", r[si]);
-  }
+  for (int si = 0; si < nSmat; ++si) fprintf(stderr, "%lg\n", r[si]);
 #endif
-
-  ReleaseWorkSpaceInt();
-  ReleaseWorkSpaceDouble();
-  MPI_Comm_free(&comm_col);
-  Cblacs_gridexit(ictxt);
+  SRReleaseDistribution(&dist, &comm_col);
   return info;
 }
 
 int StochasticOptDiag(MPI_Comm comm) {
   const int nPara=NPara;
-  //const int srOptSize=SROptSize;
-  //const double complex *srOptOO=SROptOO;
 
   double *r; /* the parameter change */
   int nSmat;
-  int smatToParaIdx[NPara];
+  int smatToParaIdx[2*NPara];
 
   int optNum=0;//cutNum=0
   //double sDiag,sDiagMax,sDiagMin;
@@ -318,40 +291,9 @@ int StochasticOptDiag(MPI_Comm comm) {
 /* calculate the parameter change r from SOpt */
 int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
                MPI_Comm comm, int const optNum) {
-  /* global vector */
-  double *w; /* eiven values of s */
-  /* distributed matrix (row x col) */
-  double *s; /* overlap matrix (Nsmat x Nsmat) */
-  double *z; /* eigen vectors of s (Nsmat x Nsmat) */
-  double *g; /* energy gradient and parameter change (Nsmat x 1) */
-  double *x; /* workspace (Nsmat x 1) */
-
-  int sSize,zSize,gSize,xSize;
-  int wSize=nSmat;
-
-  /* index table */
-  int *irToSmatIdx; /* table for local indx to Smat index */
-  int *irToParaIdx, *icToParaIdx; /* tables for local index to Para index */
-
-  /* for MPI */
-  int rank,size;//,i;
-  int dims[2]={0,0};
-  //int *rcounts, *displs; /* for gatherv */
-  int *grIdx;//, *grIdxAll;
   MPI_Comm comm_col;
-
-  /* for BLACS */
-  int ictxt,nprow,npcol,myprow,mypcol;
-  char procOrder='R';
-
-  /* for array descriptor of SCALAPACK */
-  int m,n;
-  int mlld,mlocr,mlocc; /* for matrix */
-  int vlld,vlocr,vlocc; /* for vector */
-  int mb=64, nb=64; /* blocking factor */
-  int irsrc=0, icsrc=0;
-  int descs[9],descz[9],descg[9],descx[9];
-
+  SRDistribution dist;
+  int m, n;
   /* for PDSYEVD */
   char jobz,uplo;
   int lwork, liwork, is, js, iz, jz;
@@ -369,118 +311,16 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
   int ig, jg, ix, jx, incg, incx;
 
   int info;
-  const int srOptSize=SROptSize;
-  const double ratioDiag = 1.0+DSROptStaDel;
   const double dSROptStepDt = DSROptStepDt;
   const double dSROptRedCut = DSROptRedCut;
-  const double srOptHO_0=creal(SROptHO[0]);
-  double complex *srOptOO=SROptOO;
-  double complex *srOptHO=SROptHO;
-  
-  int si,pi,pj,idx;//sj
-  int ir,ic;
 
+  int si, ir;
   double rmax;
   int imax;
-  //FILE *fp;
-
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-  MPI_Dims_create(size,2,dims);
-
-  StartTimer(55);
-  /* initialize the BLACS context */
-  nprow=dims[0]; npcol=dims[1];
-  ictxt = Csys2blacs_handle(comm);
-  Cblacs_gridinit(&ictxt, &procOrder, nprow, npcol);
-  Cblacs_gridinfo(ictxt, &nprow, &npcol, &myprow, &mypcol);
-
-  /* initialize array descriptors for distributed matrix s and z */
-  m=n=nSmat; /* matrix size */
-  mlocr = M_NUMROC(&m, &mb, &myprow, &irsrc, &nprow);
-  mlocc = M_NUMROC(&n, &nb, &mypcol, &icsrc, &npcol);
-  mlld = (mlocr>0) ? mlocr : 1;
-  M_DESCINIT(descs, &m, &n, &mb, &nb, &irsrc, &icsrc, &ictxt, &mlld, &info);
-  M_DESCINIT(descz, &m, &n, &mb, &nb, &irsrc, &icsrc, &ictxt, &mlld, &info);
-  sSize = (mlocr*mlocc>0) ? mlocr*mlocc : 1;
-  zSize = (mlocr*mlocc>0) ? mlocr*mlocc : 1;
-
-  /* initialize array descriptors for distributed vector g and x */
-  m=nSmat; n=1; /* vector */
-  vlocr = mlocr; /* M_NUMROC(&m, &mb, &myprow, &irsrc, &nprow); */
-  vlocc = M_NUMROC(&n, &nb, &mypcol, &icsrc, &npcol);
-  vlld = (vlocr>0) ? vlocr : 1;
-  M_DESCINIT(descg, &m, &n, &mb, &nb, &irsrc, &icsrc, &ictxt, &vlld, &info);
-  M_DESCINIT(descx, &m, &n, &mb, &nb, &irsrc, &icsrc, &ictxt, &vlld, &info);
-  gSize = (vlocr*vlocc>0) ? vlocr*vlocc : 1;
-  xSize = (vlocr*vlocc>0) ? vlocr*vlocc : 1;
-
-  /* allocate memory */
-  RequestWorkSpaceDouble(sSize+zSize+gSize+xSize+wSize);
-  s = GetWorkSpaceDouble(sSize);
-  z = GetWorkSpaceDouble(zSize);
-  g = GetWorkSpaceDouble(gSize);
-  x = GetWorkSpaceDouble(xSize);
-  w = GetWorkSpaceDouble(wSize);
-
-  /* Para indices of the distributed vector and calculate them */
-  //RequestWorkSpaceInt(vlocr+2*mlocr+mlocc+2*nprow+nSmat);
-  RequestWorkSpaceInt(vlocr+2*mlocr+mlocc);
-  grIdx       = GetWorkSpaceInt(vlocr);
-  irToSmatIdx = GetWorkSpaceInt(mlocr);
-  irToParaIdx = GetWorkSpaceInt(mlocr);
-  icToParaIdx = GetWorkSpaceInt(mlocc);
-  
-  #pragma omp parallel for default(shared) private(ir,si)
-  for(ir=0;ir<mlocr;ir++) {
-    si = (ir/mb)*nprow*mb + myprow*mb + (ir%mb);
-    irToSmatIdx[ir] = si;
-    irToParaIdx[ir] = smatToParaIdx[si];
-  }
-  #pragma omp parallel for default(shared) private(ir)
-  for(ir=0;ir<vlocr;ir++) {
-    grIdx[ir] = (ir/mb)*nprow*mb + myprow*mb + (ir%mb); /* global row index */
-  }
-  #pragma omp parallel for default(shared) private(ic)
-  for(ic=0;ic<mlocc;ic++) {
-    icToParaIdx[ic] = smatToParaIdx[(ic/nb)*npcol*nb + mypcol*nb + (ic%nb)];
-  }
-
-  StopTimer(55);
-  StartTimer(56);
-  /* calculate the overlap matrix S */
-  #pragma omp parallel for default(shared) private(ic,ir,pi,pj,idx)
-  #pragma loop noalias
-  for(ic=0;ic<mlocc;ic++) {
-    pj = icToParaIdx[ic]; /* Para index (global) */
-    for(ir=0;ir<mlocr;ir++) {
-      pi = irToParaIdx[ir]; /* Para index (global) */
-      idx = ir + ic*mlocr; /* local index (row major) */
-
-      /* S[i][j] = xOO[i+1][j+1] - xOO[0][i+1] * xOO[0][j+1]; */
-      s[idx] = creal(srOptOO[(pi+2)*2*srOptSize+(pj+2)]) - creal(srOptOO[pi+2]) * creal(srOptOO[pj+2]);
-      /* modify diagonal elements */
-      //if(pi==pj) s[idx] *= ratioDiag;
-      if(pi==pj) s[idx] += 0.1;
-    }
-  }
-
-  /* calculate the energy gradient g and initialize x */
-  if(vlocc>0) {
-    #pragma omp parallel for default(shared) private(ir,pi)
-    #pragma loop noalias
-    #pragma loop norecurrence irToParaIdx
-    for(ir=0;ir<vlocr;ir++) {
-      pi = irToParaIdx[ir]; /* Para index (global) */
-      
-      /* energy gradient = 2.0*( xHO[i+1] - xHO[0] * xOO[0][i+1]) */
-      /* g[i] = (energy gradient) */
-      g[ir] = 2.0*(creal(srOptHO[pi+2]) - srOptHO_0 * creal(srOptOO[pi+2]));
-      x[ir] = 0.0;
-    }
-  }
-
-  StopTimer(56);
+  SRPrepareDistribution(&dist, comm, nSmat, smatToParaIdx, 1);
+  const int rank = dist.rank;
+  double *s = dist.s, *z = dist.z, *g = dist.g, *x = dist.x, *w = dist.w;
+  int *descs = dist.descS, *descz = dist.descZ, *descg = dist.descG, *descx = dist.descX;
   StartTimer(57);
 
   /***** diagonalize the matrix s by PDSYEVD *****/
@@ -503,8 +343,7 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
   /* error handle */
   if(info!=0) {
     if(rank==0) fprintf(stderr,"error: PDSYEVD info=%d\n",info);
-    ReleaseWorkSpaceInt();
-    ReleaseWorkSpaceDouble();
+    SRReleaseDistribution(&dist, NULL);
     return info;
   }
   /* end of diagonalization */
@@ -533,9 +372,8 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
   /***** multiply the inverse of eigenvalues by the vector x *****/
   /* x = (Lambda^(-1))*(U^T)*g */
   #pragma omp parallel for default(shared) private(ir,si)
-  for(ir=0;ir<vlocr;ir++) {
-    //printf("ir=%d\n",ir);
-    si = grIdx[ir]; /* global row index */
+  for(ir=0;ir<dist.rhsRows;ir++) {
+    si = dist.irToSmatIdx[ir]; /* global row index */
     if(si<cutIdx) {
       x[ir] = 0.0; /* truncated part */
     } else {
@@ -550,28 +388,8 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
   M_PDGEMV(&trans, &m, &n, &alpha, z, &iz, &jz, descz,
            x, &ix, &jx, descx, &incx, &beta,
            g, &ig, &jg, descg, &incg);
-  /***** copy distributed vector g to global vector r *****/
+  SRGatherSolution(&dist, comm, &comm_col, nSmat, r);
 
-  /* create a communicator whose process has the same value of mypcol */
-  MPI_Comm_split(comm,mypcol,myprow,&comm_col); 
-
-  /* clear workspace */
-  for(si=0;si<nSmat;si++) w[si] = 0.0;
-
-  if(mypcol==0) {
-    /* copy the solution to workspace */
-    #pragma omp parallel for default(shared) private(ir,si)
-    #pragma loop noalias
-    #pragma loop norecurrence irToSmatIdx
-    for(ir=0;ir<vlocr;ir++) {
-      si = irToSmatIdx[ir]; /* Smat index (global) */
-      w[si] = g[ir];
-    }
-
-    /* gather the solution to r on rank=0 process */
-    SafeMpiReduce(w,r,nSmat,comm_col);
-  }
-  
   /*** print zqp_SRinfo.dat ***/
   if(rank==0) {
     rmax = r[0]; imax=0;;
@@ -594,11 +412,7 @@ int stcOptMainDiag(double *const r, int const nSmat, int *const smatToParaIdx,
     }
   }
 
-  ReleaseWorkSpaceInt();
-  ReleaseWorkSpaceDouble();
-  MPI_Comm_free(&comm_col);
-  Cblacs_gridexit(ictxt);
-  
+  SRReleaseDistribution(&dist, &comm_col);
   return info;
 }
 #endif

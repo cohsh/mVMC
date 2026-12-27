@@ -356,7 +356,7 @@ static void accumulateMeasurement(MeasurementBatch *batch, int sample,
     return;
   }
   const int real = AllComplexFlag == 0;
-  const int rows = real ? SROptSize : 2 * SROptSize;
+  const int rows = SRRows();
   measureDerivatives(s, ip, FlagGrandCanonical ? EleNumSample[sample] : Nsize);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (measurementFault(batch, sample, "skip")) return;
@@ -1144,26 +1144,14 @@ void clearPhysQuantity(){
   Dbtot = Dbtot2 = 0.0;
 //[e] MERGE BY TM
   if(NVMCCalMode==0) {
-    /* SROptOO, SROptHO, SROptO */
-    if(NSRCG!=0){
-      n = (2*SROptSize)*4; // TBC
-    }else{
-      n = (2*SROptSize)*(2*SROptSize+2); // TBC
-    }
-    vec = SROptOO;
-    #pragma omp parallel for default(shared) private(i)
-    for(i=0;i<n;i++) vec[i] = 0.0+0.0*I;
-
-    if (AllComplexFlag == 0){
-    // only for real variables
-      if(NSRCG!=0){
-        n = (SROptSize)*4; // TBC
-      }else{
-        n = (SROptSize)*(SROptSize+2); // TBC
-      }
-      vec_real = SROptOO_real;
-      #pragma omp parallel for default(shared) private(i)
-      for(i=0;i<n;i++) vec_real[i] = 0.0;
+    const SRLayout layout = SRBufferLayout();
+    if (AllComplexFlag == 0) {
+#pragma omp parallel for
+      for (size_t k = 0; k < layout.elements; ++k) SROptOO_real[k] = 0.0;
+      for (int k = 0; k < 2*layout.rows; ++k) SROptO[k] = 0.0;
+    } else {
+#pragma omp parallel for
+      for (size_t k = 0; k < layout.elements; ++k) SROptOO[k] = 0.0;
     }
   } else if(NVMCCalMode==1) {
     /* CisAjs, CisAjsCktAlt, CisAjsCktAltDC */
@@ -1269,7 +1257,7 @@ void calculateOptTransDiff(double complex *srOptO, const double complex ipAll) {
  * the square of the stored column. Keep sample order in both reductions. */
 static void calculateStoredOO(int start, int count) {
   const int real = AllComplexFlag == 0;
-  const int rows = real ? SROptSize : 2 * SROptSize;
+  const int rows = SRRows();
   const size_t offset = (size_t)start * rows;
   if (NSRCG == 0) {
     char normal = 'N';

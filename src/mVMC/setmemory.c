@@ -577,44 +577,43 @@ void SetMemory(MPI_Comm comm) {
   SPGLCosCos = SPGLCosSin + ngauss;
   SPGLSinSin = SPGLCosCos + ngauss;
 
-  /***** Stocastic Reconfiguration *****/
-  if(NVMCCalMode==0){
-    //SR components are described by real and complex components of O
-    if(NSRCG==0){
-      SROptOO = (double complex*)malloc( sizeof(double complex)*((2*SROptSize)*(2*SROptSize+2))) ; //TBC
-      SROptHO = SROptOO + (2*SROptSize)*(2*SROptSize); //TBC
-      SROptO  = SROptHO + (2*SROptSize);  //TBC
-    }else{
-      // OO contains only <O_i> and <O_i O_i> in SR-CG
-      SROptOO = (double complex*)malloc( sizeof(double complex)*(2*SROptSize)*4) ; //TBC
-      SROptHO = SROptOO + 2*SROptSize*2; //TBC
-      SROptO  = SROptHO + 2*SROptSize;  //TBC
-    }
-//for real
-    if (AllComplexFlag == 0){
-      if(NSRCG==0){
-        SROptOO_real = (double*)malloc( sizeof(double )*SROptSize*(SROptSize+2)) ; //TBC
-        SROptHO_real = SROptOO_real + (SROptSize)*(SROptSize); //TBC
-        SROptO_real  = SROptHO_real + (SROptSize);  //TBC
-      }else{
-        // OO contains only <O_i> and <O_i O_i> in SR-CG
-        SROptOO_real = (double*)malloc( sizeof(double )*SROptSize*4) ; //TBC
-        SROptHO_real = SROptOO_real + SROptSize*2; //TBC
-        SROptO_real  = SROptHO_real + SROptSize;  //TBC
-      }
+  /***** Stochastic Reconfiguration *****/
+  if (NVMCCalMode == 0) {
+    const SRLayout layout = SRBufferLayout();
+    const size_t rows = (size_t)layout.rows;
+    const size_t overlap = (size_t)layout.moments - rows;
+    const int real = AllComplexFlag == 0;
+    if (real) {
+      SROptOO_real = GCCheckedMalloc(
+          GCCheckedMulSize(layout.elements, sizeof(*SROptOO_real)), "real SR");
+      SROptHO_real = SROptOO_real + overlap;
+      SROptO_real = SROptOO_real + layout.moments;
+      SROptOO = SROptHO = NULL;
+      SROptO = GCCheckedMalloc(
+          GCCheckedMulSize(rows, 2*sizeof(*SROptO)), "SR derivatives");
+    } else {
+      SROptOO = GCCheckedMalloc(
+          GCCheckedMulSize(layout.elements, sizeof(*SROptOO)), "complex SR");
+      SROptHO = SROptOO + overlap;
+      SROptO = SROptOO + layout.moments;
+      SROptOO_real = SROptHO_real = SROptO_real = NULL;
     }
 
-    /* The stored-O path is taken whenever NSRCG!=0 or NStoreO!=0
-     * (vmccal.c / vmccal_fsz.c), so allocate under the same condition. */
-    if(NSRCG!=0 || NStoreO!=0){
-      //if(AllComplexFlag==0 && iFlgOrbitalGeneral==0){ //real & sz=0
-      if(AllComplexFlag==0){ //real & sz=0
-        SROptO_Store_real = (double *)malloc(sizeof(double)*(SROptSize*NVMCSample) );
-      }else{
-        SROptO_Store      = (double complex*)malloc( sizeof(double complex)*(2*SROptSize*NVMCSample) );
-      }
+    if (NSRCG != 0 || NStoreO != 0) {
+      const size_t count = GCCheckedMulSize(rows, nsample);
+      if (real)
+        SROptO_Store_real = GCCheckedMalloc(
+            GCCheckedMulSize(count, sizeof(*SROptO_Store_real)), "real stored O");
+      else
+        SROptO_Store = GCCheckedMalloc(
+            GCCheckedMulSize(count, sizeof(*SROptO_Store)), "complex stored O");
     }
-    SROptData = (double complex*)malloc( sizeof(double complex)*(NSROptItrSmp*(2+NPara)) );
+    /* StoreOptData and CalcAveVar use int offsets. */
+    const size_t records = GCCheckedMulSize(
+        GCNonnegativeSize(NSROptItrSmp, "NSROptItrSmp"), GCCheckedAddSize(npara, 2));
+    GCCheckedSizeToInt(records, "SR parameter history");
+    SROptData = GCCheckedMalloc(
+        GCCheckedMulSize(records, sizeof(*SROptData)), "SR parameter history");
   }
 
   /***** Physical Quantity *****/
@@ -754,11 +753,9 @@ void FreeMemory() {
 
   if(NVMCCalMode==0){
     free(SROptData);
+    if (AllComplexFlag == 0) free(SROptO);
+    free(SROptOO_real);
     free(SROptOO);
-    //for real
-    if (AllComplexFlag == 0){
-        free(SROptOO_real);
-    }
     if(NSRCG!=0 || NStoreO!=0){
       if(AllComplexFlag==0){ //real & sz=0
         free(SROptO_Store_real);

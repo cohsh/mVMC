@@ -29,13 +29,70 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 // #define _DEBUG_STCOPT
 
 #include "stcopt.h"
+#include "gc_size.h"
+
+/* OO and HO form one contiguous reduction, followed by a native O vector.
+ * The derivative kernels also need 2*SROptSize complex entries for a real
+ * wave function. Only that linear scratch vector is separate in this case. */
+typedef struct {
+  int rows;
+  int moments;
+  size_t elements;
+} SRLayout;
+
+static inline int SRRows(void) {
+  /* ReadDef bounds 2*(NPara+1) before setting SROptSize. */
+  return AllComplexFlag == 0 ? SROptSize : 2*SROptSize;
+}
+
+static SRLayout SRBufferLayout(void) {
+  SRLayout layout;
+  layout.rows = SRRows();
+  const size_t rows = (size_t)layout.rows;
+  const size_t overlap = GCCheckedMulSize(rows, NSRCG == 0 ? rows : 2);
+  /* Both the workspace and the MPI reduction accept an int count. */
+  layout.moments = GCCheckedSizeToInt(GCCheckedAddSize(overlap, rows),
+                                      "SR moments");
+  layout.elements = GCCheckedAddSize((size_t)layout.moments, rows);
+  return layout;
+}
+
+/* Direct SR retains the interleaved parameter slots used by OptFlag and
+ * SRinfo. An imaginary slot of a real wave function is a virtual zero. */
+static inline int SRDirectRow(int slot) {
+  if (AllComplexFlag != 0) return slot + 2;
+  return slot % 2 == 0 ? slot / 2 + 1 : -1;
+}
+
+static inline double SRDirectMoment(size_t index) {
+  return AllComplexFlag == 0 ? SROptOO_real[index] : creal(SROptOO[index]);
+}
+
+static inline double SRDirectCovariance(int pi, int pj) {
+  const int i = SRDirectRow(pi), j = SRDirectRow(pj);
+  if (i < 0 || j < 0) return 0.0;
+  return SRDirectMoment((size_t)i * SRRows() + j)
+       - SRDirectMoment(i) * SRDirectMoment(j);
+}
+
+static inline double SRDirectMatrix(int pi, int pj) {
+  const double value = SRDirectCovariance(pi, pj);
+  return pi == pj ? value * (1.0 + DSROptStaDel) : value;
+}
+
+static inline double SRDirectEnergyMoment(int row) {
+  return AllComplexFlag == 0 ? SROptHO_real[row] : creal(SROptHO[row]);
+}
+
+static inline double SRDirectRHS(int pi, double scale) {
+  const int i = SRDirectRow(pi);
+  if (i < 0) return 0.0;
+  return scale * 2.0 * (SRDirectEnergyMoment(i)
+                       - SRDirectEnergyMoment(0) * SRDirectMoment(i));
+}
 
 int StochasticOpt(MPI_Comm comm) {
   const int nPara=NPara;
-  const int srOptSize=SROptSize;
-  const double complex *srOptOO=SROptOO;
-  //const double         *srOptOO= SROptOO_real;
-
   double *r; /* the parameter change */
   int nSmat;
   int smatToParaIdx[2*NPara];//TBC
@@ -51,43 +108,21 @@ int StochasticOpt(MPI_Comm comm) {
   int simax;
   int info=0;
 
-// for real
-  int int_x,int_y,j,i;
-
   double complex *para=Para;
 
   int rank,size;
   MPI_Comm_rank(comm,&rank);
   MPI_Comm_size(comm,&size);
 
-  r = (double*)calloc(2*SROptSize, sizeof(double));
+  r = GCCheckedMalloc(GCCheckedMulSize(2*(size_t)SROptSize, sizeof(*r)),
+                      "direct SR update");
+  r[0] = 0.0;
 
   StartTimer(50);
-//[s] for only real variables TBC
-  if(AllComplexFlag==0){ //real &  sz=0
-  //if(AllComplexFlag==0 && iFlgOrbitalGeneral==0){ //real &  sz=0
-    #pragma omp parallel for default(shared) private(i,int_x,int_y,j)
-    #pragma loop noalias
-    for(i=0;i<2*SROptSize*(2*SROptSize+2);i++){
-      int_x  = i%(2*SROptSize);
-      int_y  = (i-int_x)/(2*SROptSize);
-      if(int_x%2==0 && int_y%2==0){
-        j          = int_x/2+(int_y/2)*SROptSize;
-        SROptOO[i] = SROptOO_real[j];// only real part TBC
-      }else{
-        SROptOO[i] = 0.0+0.0*I;
-      }
-    }
-  }
-//[e]
   #pragma omp parallel for default(shared) private(pi)
   #pragma loop noalias
   for(pi=0;pi<2*nPara;pi++) {
-    //for(pi=0;pi<nPara;pi++) {
-    /* r[i] is temporarily used for diagonal elements of S */
-    /* S[i][i] = OO[pi+1][pi+1] - OO[0][pi+1] * OO[0][pi+1]; */
-    r[pi]   = creal(srOptOO[(pi+2)*(2*srOptSize)+(pi+2)]) - creal(srOptOO[pi+2]) * creal(srOptOO[pi+2]);
-    //printf("DEBUG: pi=%d: %lf %lf \n",pi,creal(srOptOO[pi]),cimag(srOptOO[pi]));
+    r[pi] = SRDirectCovariance(pi, pi);
 #ifdef _DEBUG_STCOPT
   fprintf(stderr, "DEBUG in %s (%d): r[%d] = %lf\n", __FILE__, __LINE__, pi, r[pi]);
 #endif

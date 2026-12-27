@@ -175,8 +175,7 @@ void WeightAverageWE(MPI_Comm comm) {
  * a product, in the global sum or during normalization. */
 void WeightAverageSROpt(MPI_Comm comm) {
   const int real = AllComplexFlag == 0;
-  const int rows = real ? SROptSize : 2 * SROptSize;
-  const int n = rows * (NSRCG == 0 ? rows + 1 : 3);
+  const int n = SRBufferLayout().moments;
   const double invW = 1.0 / Wc;
   double *realSum = SROptOO_real;
   double complex *complexSum = SROptOO;

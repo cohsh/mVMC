@@ -318,17 +318,19 @@ double complex *QPFixWeight; /* QPFixWeight[NQPFix] */
 double complex *SPGLCos, *SPGLSin; /* [NSPGaussLeg]  cos(beta/2) and sin(beta/2) */
 double complex *SPGLCosSin, *SPGLCosCos, *SPGLSinSin; /* [NSPGaussLeg] */
 
-/***** Stocastic Reconfiguration *****/
-int    SROptSize; /* 1+NPara */
-double complex *SROptOO; /* [SROptSize*SROptSize] <O^\dagger O> */
-double complex *SROptHO; /* [SROptSize]            < HO > */
-double complex *SROptO;  /* [SROptSize] calculation buffar */
-double complex *SROptO_Store;  /* [SROptSize*NVMCSample] calculation buffer */
-//for real
-double *SROptOO_real; /* [SROptSize*SROptSize] <O^\dagger O> */ //TBC
-double *SROptHO_real; /* [SROptSize]            < HO > */       //TBC
-double *SROptO_real;  /* [SROptSize] calculation buffar */      //TBC
-double *SROptO_Store_real;  /* [SROptSize*NVMCSample] calculation buffer */
+/***** Stochastic Reconfiguration *****/
+int SROptSize; /* 1 + NPara */
+/* The active scalar type stores OO, HO and O contiguously. OO contains
+ * the full matrix for direct SR, or the mean and diagonal for CG.
+ * Complex derivatives use two entries per parameter in both modes. */
+double complex *SROptOO; /* NULL for real states */
+double complex *SROptHO; /* NULL for real states */
+double complex *SROptO;  /* [2*SROptSize], separately owned for real states */
+double complex *SROptO_Store; /* [2*SROptSize*NVMCSample] when needed */
+double *SROptOO_real;
+double *SROptHO_real;
+double *SROptO_real;
+double *SROptO_Store_real; /* [SROptSize*NVMCSample] when needed */
 
 double complex *SROptData; /* [2+NPara] storage for energy and variational parameters */
 
