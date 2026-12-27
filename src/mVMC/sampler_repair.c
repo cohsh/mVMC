@@ -82,14 +82,10 @@ static void SamplerRepairKappa(const double *pf, double *k) {
 }
 
 static int SamplerRepairSupported(void) {
-#ifdef _pf_block_update
-  return 0;
-#else
   return NVMCCalMode == 1 && NLanczosMode == 1 && NLanczosStep == 1 &&
       NLanczosEstimatorMode == 0 && AllComplexFlag == 0 &&
       iFlgOrbitalGeneral == 0 && NBackFlowIdx == 0 && !FlagGrandCanonical &&
       !FlagRBM && !FlagLanczosGuide && NSplitSize == 1 && NExUpdatePath == 1;
-#endif
 }
 
 /* Drift logging only. The measurement already recomputes the amplitude, so the
@@ -130,7 +126,7 @@ static void SamplerRepairInit(MPI_Comm comm_parent) {
   }
   MPI_Bcast(settings, 2, MPI_INT, 0, comm_parent);
   if (settings[0] == 1 && !supported)
-    SamplerRepairFail("enabled outside real non-FSZ/no-BF/no-RBM canonical, non-block, split1, hop/exchange, unguided legacy first-Lanczos measurement");
+    SamplerRepairFail("enabled outside real non-FSZ/no-BF/no-RBM canonical, split1, hop/exchange, unguided legacy first-Lanczos measurement");
   Sr.enabled = supported && settings[0] != 0;
   if (settings[1] >= 0)
     Sr.logging = settings[1];

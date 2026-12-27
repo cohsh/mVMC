@@ -914,10 +914,13 @@ Selective repair in the first-Lanczos sampler
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For real, spin-conserving canonical wave functions without BackFlow, RBM,
-or a sampling guide, the non-block sampler enables selective component
+or a sampling guide, the sampler enables selective component
 repair in legacy first-Lanczos energy measurements (``NVMCCalMode=1``,
 ``NLanczosMode=1``, ``NLanczosStep=1``, ``NLanczosEstimatorMode=0``,
 ``NSplitSize=1``, ``NExUpdatePath=1``).
+When repair is enabled, the sampler updates the inverse immediately even
+in builds with ``PFAFFIAN_BLOCKED=ON``. This keeps any rebuilt component
+consistent with the next proposal.
 A positive ``DLanczosGuideEps`` disables automatic repair and its drift log.
 Explicitly requesting either with a guide is an input error, because the
 guide samples a different weight.

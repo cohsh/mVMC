@@ -57,12 +57,13 @@ with tempfile.TemporaryDirectory(prefix='sampler-repair-', dir=str(scratch)) as 
         if not count:
             text += '\n'+key+' '+str(value)+'\n'
     p.write_text(text)
-    for name, settings in [('logged', {}), ('quiet', {'MVMC_SAMPLER_DRIFT_LOG': '0'})]:
+    for name, settings in [('logged', {}), ('quiet', {'MVMC_SAMPLER_DRIFT_LOG': '0'}),
+                           ('forced', {'MVMC_SAMPLER_REPAIR': '1'})]:
         d = work/name
         shutil.copytree(str(generated), str(d))
         out = run(launcher+[str(binary), '-e', 'namelist.def', 'zqp_opt.dat'], d, settings)
         assert 'Sampler component repair: on;' in out
-    assert physical(work/'logged') == physical(work/'quiet')
+    assert physical(work/'logged') == physical(work/'quiet') == physical(work/'forced')
     assert len(physical(work/'logged')) >= 10
     assert not list((work/'quiet').glob('sampler_drift_r*.dat'))
     logs = list((work/'logged').glob('sampler_drift_r*.dat'))

@@ -102,7 +102,9 @@ static int RebuildCanonicalMatrices(CanonicalProposal *p) {
   for (int q = 0; q < p->end - p->start; ++q)
     p->singular |= (p->real_mode ? PfM_real[q] : PfM[q]) == 0;
 #ifdef _pf_block_update
-  if (!p->singular && p->end > p->start) {
+  /* Selective repair replaces individual inverses after acceptance.
+   * A delayed update would still refer to the previous factorization. */
+  if (!Sr.enabled && !p->singular && p->end > p->start) {
     p->updator = AllocateSamplerBlocks(p->end - p->start, p->real_mode, 0);
     InitSamplerBlocks(p->start, p->end, p->real_mode, TmpEleSpn, p->updator, 1);
   }
