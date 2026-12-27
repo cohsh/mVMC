@@ -9,7 +9,8 @@ collects changes to the C solver, regression tests and research tools. Cite
 the exact revision and build settings when reporting numerical results.
 The [upstream project](https://github.com/issp-center-dev/mVMC) maintains
 the original releases. Changes in its development branch are evaluated
-individually in this fork.
+individually in this fork. See the [changelog](CHANGELOG.md) for changes
+that can affect existing calculations.
 
 See the [research tools and agent skills](skills/README.md) for examples and
 the [validation guide](skills/mvmc-validation/SKILL.md) for checks on
