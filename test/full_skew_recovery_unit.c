@@ -1,7 +1,6 @@
 /* Exercise the production matrix wrappers. The spies delegate to the actual
  * PFAPACK/ltl2inv routines except in explicitly labelled error-contract tests.
- * Run one OpenMP thread per rank: the spy counters and mixed-QP checks require
- * serial execution. main enforces this even when launched outside CTest. */
+ * Serial and OpenMP runs share the same two-component fixtures. */
 #include <complex.h>
 #include <float.h>
 #include <math.h>
@@ -22,6 +21,7 @@ static int snapshot;
 static void spy_dsktrf(const char *u,const char *m,const int *n,double *a,
     const int *lda,int *p,double *w,const int *lw,int *info) {
   M_DSKTRF(u,m,n,a,lda,p,w,lw,info);
+#pragma omp atomic write
   last_info=*info;
   if(fault==1) *info=-4;
   if(fault>=2 && fault<=4) { *info=2; a[*lda]=fault==2?0:fault==3?NAN:INFINITY; }
@@ -29,6 +29,7 @@ static void spy_dsktrf(const char *u,const char *m,const int *n,double *a,
 static void spy_zsktrf(const char *u,const char *m,const int *n,double complex *a,
     const int *lda,int *p,double complex *w,const int *lw,int *info) {
   M_ZSKTRF(u,m,n,a,lda,p,w,lw,info);
+#pragma omp atomic write
   last_info=*info;
   if(fault==1) *info=-4;
   if(fault>=2 && fault<=4) { *info=2; a[*lda]=fault==2?0:fault==3?NAN:INFINITY; }
@@ -37,11 +38,15 @@ static void spy_zsktrf(const char *u,const char *m,const int *n,double complex *
   }
 }
 static void spy_inv_d(int n,double *a,int ld,int *p,double *v,double *w,int lw) {
-  ++inversions; utu2inv_d(n,a,ld,p,v,w,lw);
+#pragma omp atomic update
+  ++inversions;
+  utu2inv_d(n,a,ld,p,v,w,lw);
   if(fault==5) a[0]=INFINITY;
 }
 static void spy_inv_z(int n,double complex *a,int ld,int *p,double complex *v,double complex *w,int lw) {
-  ++inversions; utu2inv_z(n,a,ld,p,v,w,lw);
+#pragma omp atomic update
+  ++inversions;
+  utu2inv_z(n,a,ld,p,v,w,lw);
   if(fault==5) a[0]=INFINITY;
 }
 static void spy_pf_d(int n,double *a,int ld,int *p,double *pf) {
@@ -183,7 +188,11 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
       CHECK(PfM[1]==1234567 && PfM_real[1]==1234567,"failed QP does not publish Pfaffian");
       CHECK(inversions==1,"only the regular QP is inverted");
     } else CHECK(PfM[0]==1234567 && PfM_real[0]==1234567,"failure does not publish Pfaffian");
-    if(kind!=8 && fault!=5 && scale!=1e-310) CHECK(inversions==0,"invalid factors/Pf do not reach inverse");
+    if(kind==7 && NThread>1) {
+      /* Static scheduling gives the regular second QP its own worker. */
+      CHECK(inversions==1, "only the regular second component is inverted");
+    } else if(kind!=8 && fault!=5 && scale!=1e-310)
+      CHECK(inversions==0,"invalid factors/Pf do not reach inverse");
   }
   CHECK(PfM[2]==1234567 && PfM_real[2]==1234567,"QP output boundary");
   for(int i=2*nsq;i<3*nsq;i++) CHECK(InvM[i]==7654321 && InvM_real[i]==7654321,"inverse output boundary");
@@ -198,8 +207,15 @@ int main(int argc,char **argv) {
   MPI_Init(&argc,&argv);MPI_Comm_rank(MPI_COMM_WORLD,&rank_id);MPI_Comm_size(MPI_COMM_WORLD,&rank_count);
 #endif
   snapshot=argc>1 && strcmp(argv[1],"--normal-snapshot")==0;
-  omp_set_dynamic(0);omp_set_num_threads(1);
-  NThread=1;initializeWorkSpaceAll();
+  NThread=argc>1 && !strcmp(argv[1],"--parallel") ? 2 : 1;
+  omp_set_dynamic(0);
+  omp_set_num_threads(NThread);
+#pragma omp parallel
+  {
+#pragma omp single
+    CHECK(omp_get_num_threads()==NThread, "requested OpenMP team size");
+  }
+  initializeWorkSpaceAll();
   const int sizes[]={2,4,6,8,130};
   for(int cx=0;cx<2;cx++) for(int fsz=0;fsz<2;fsz++) {
     for(size_t s=0;s<sizeof(sizes)/sizeof(sizes[0]);s++) {

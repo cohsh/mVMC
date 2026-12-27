@@ -13,65 +13,50 @@ the Free Software Foundation, either version 3 of the License, or
 #include <limits.h>
 #include <stddef.h>
 
-static int valid_layout(int nsite, int nsize, const int *ele_idx) {
-  int index;
+/* A null spin array denotes the spin-major layout used by the classic
+ * state and Krylov evaluators. The FSZ sampler supplies explicit spins. */
+static int orbital(int i, int sites, int half, const int *idx, const int *spin) {
+  return idx[i] + sites * (spin ? spin[i] : i >= half);
+}
 
+MVMCPfaffianStatus mvmc_build_projection_matrix(
+    int nsite, int nsize, const int *idx, const int *spin,
+    const double *slater, double *matrix,
+    const double complex *zslater, double complex *zmatrix) {
   if (nsite <= 0 || nsite > INT_MAX / 2 || nsize <= 0 ||
-      (nsize % 2) != 0 || nsize / 2 > nsite || ele_idx == NULL) {
-    return 0;
+      nsize % 2 || nsize / 2 > nsite || !idx ||
+      !((slater && matrix && !zslater && !zmatrix) ||
+        (zslater && zmatrix && !slater && !matrix)))
+    return MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT;
+
+  for (int i = 0; i < nsize; ++i) {
+    if (idx[i] < 0 || idx[i] >= nsite ||
+        (spin && spin[i] != 0 && spin[i] != 1))
+      return MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT;
   }
-  for (index = 0; index < nsize; ++index) {
-    if (ele_idx[index] < 0 || ele_idx[index] >= nsite) return 0;
+  const int half = nsize / 2;
+  for (int col = 0; col < nsize; ++col) {
+    const size_t base = (size_t)orbital(col, nsite, half, idx, spin) * (2 * nsite);
+    for (int row = 0; row < nsize; ++row) {
+      const size_t input = base + orbital(row, nsite, half, idx, spin);
+      const size_t output = (size_t)col * nsize + row;
+      if (matrix) matrix[output] = -slater[input];
+      else zmatrix[output] = -zslater[input];
+    }
   }
-  return 1;
+  return MVMC_PFAFFIAN_STATUS_OK;
 }
 
 MVMCPfaffianStatus mvmc_classic_pfaffian_build_real_matrix(
     const double *slater, int nsite, int nsize, const int *ele_idx,
     double *matrix) {
-  int ne;
-  int nsite2;
-  int column, row;
-
-  if (slater == NULL || matrix == NULL ||
-      !valid_layout(nsite, nsize, ele_idx)) {
-    return MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT;
-  }
-  ne = nsize / 2;
-  nsite2 = 2 * nsite;
-  for (column = 0; column < nsize; ++column) {
-    const int slater_column = ele_idx[column] + (column / ne) * nsite;
-    for (row = 0; row < nsize; ++row) {
-      const int slater_row = ele_idx[row] + (row / ne) * nsite;
-      matrix[row + (size_t)column * (size_t)nsize] =
-          -slater[(size_t)slater_column * (size_t)nsite2 +
-                  (size_t)slater_row];
-    }
-  }
-  return MVMC_PFAFFIAN_STATUS_OK;
+  return mvmc_build_projection_matrix(nsite, nsize, ele_idx, NULL,
+                                      slater, matrix, NULL, NULL);
 }
 
 MVMCPfaffianStatus mvmc_classic_pfaffian_build_complex_matrix(
     const double complex *slater, int nsite, int nsize,
     const int *ele_idx, double complex *matrix) {
-  int ne;
-  int nsite2;
-  int column, row;
-
-  if (slater == NULL || matrix == NULL ||
-      !valid_layout(nsite, nsize, ele_idx)) {
-    return MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT;
-  }
-  ne = nsize / 2;
-  nsite2 = 2 * nsite;
-  for (column = 0; column < nsize; ++column) {
-    const int slater_column = ele_idx[column] + (column / ne) * nsite;
-    for (row = 0; row < nsize; ++row) {
-      const int slater_row = ele_idx[row] + (row / ne) * nsite;
-      matrix[row + (size_t)column * (size_t)nsize] =
-          -slater[(size_t)slater_column * (size_t)nsite2 +
-                  (size_t)slater_row];
-    }
-  }
-  return MVMC_PFAFFIAN_STATUS_OK;
+  return mvmc_build_projection_matrix(nsite, nsize, ele_idx, NULL,
+                                      NULL, NULL, slater, matrix);
 }

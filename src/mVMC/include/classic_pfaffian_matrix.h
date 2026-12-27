@@ -15,6 +15,12 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include <complex.h>
 
+/* Supply exactly one typed input/output pair. Explicit spins are optional. */
+MVMCPfaffianStatus mvmc_build_projection_matrix(
+    int nsite, int nsize, const int *idx, const int *spin,
+    const double *slater, double *matrix,
+    const double complex *zslater, double complex *zmatrix);
+
 /*
  * Build the classic non-FSZ nsize-by-nsize skew matrix for one QP component.
  * Slater storage is a column-major (2*nsite)-square matrix.  The first and

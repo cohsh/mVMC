@@ -714,7 +714,8 @@ if(Require_BLIS)
 endif()
 add_test(NAME Pfapack_Interface_Unit COMMAND pfapack_interface_unit)
 
-add_executable(full_skew_recovery_unit full_skew_recovery_unit.c)
+add_executable(full_skew_recovery_unit full_skew_recovery_unit.c
+    ${CMAKE_SOURCE_DIR}/src/mVMC/classic_pfaffian_matrix.c)
 target_include_directories(full_skew_recovery_unit PRIVATE
     ${CMAKE_SOURCE_DIR}/src/mVMC/include)
 target_link_libraries(full_skew_recovery_unit pfapack ltl2inv
@@ -726,6 +727,11 @@ if(MPI_FOUND)
     target_link_libraries(full_skew_recovery_unit ${MPI_C_LIBRARIES})
 endif()
 add_test(NAME FullSkewRecovery_Unit COMMAND full_skew_recovery_unit)
+if(OPENMP_FOUND)
+    add_test(NAME FullSkewRecovery_Unit_omp COMMAND full_skew_recovery_unit --parallel)
+    set_tests_properties(FullSkewRecovery_Unit_omp PROPERTIES PROCESSORS 2
+        ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1;VECLIB_MAXIMUM_THREADS=1")
+endif()
 set_tests_properties(FullSkewRecovery_Unit PROPERTIES
     ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1;VECLIB_MAXIMUM_THREADS=1"
     TIMEOUT 120)

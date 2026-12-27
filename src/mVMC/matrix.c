@@ -26,10 +26,12 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #include "./include/matrix.h"
+#include "./include/classic_pfaffian_matrix.h"
 #ifndef _SRC_MATRIX
 #define _SRC_MATRIX
 #include <complex.h>
 #include <stdint.h>
+#include <limits.h>
 #include "./include/global.h"
 #include "workspace.c"
 
@@ -155,309 +157,108 @@ int getLWork_fcmp() {
 
 //==============s fsz =============//
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
-int CalculateMAll_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  int qpidx;
+static int rebuildProjection(const int *idx, const int *spin, int start, int q,
+                             int *pivots, double *work, double *scratch,
+                             double *pf, double *inverse,
+                             double complex *zwork, double complex *zscratch) {
+  const size_t source = (size_t)(start + q) * Nsite2 * Nsite2;
+  const size_t output = (size_t)q * Nsize * Nsize;
+  double *matrix = inverse ? inverse + output : NULL;
+  double complex *zmatrix = inverse ? NULL : InvM + output;
+  if (mvmc_build_projection_matrix(Nsite, Nsize, idx, spin,
+          inverse ? SlaterElm_real + source : NULL, matrix,
+          inverse ? NULL : SlaterElm + source, zmatrix) != MVMC_PFAFFIAN_STATUS_OK)
+    return -1;
+  return inverse
+      ? fullSkewPfaffianInverseReal(Nsize, matrix, Nsize, pivots, work, scratch, pf + q, q+1)
+      : fullSkewPfaffianInverseComplex(Nsize, zmatrix, Nsize, pivots, zwork, zscratch,
+                                        PfM + q, q+1);
+}
 
-  int info = 0;
+/* Rebuild independent projections in parallel. No worker inspects another
+ * worker's failure flag. Report the same first failing index as an ordered
+ * serial pass, including negative LAPACK argument errors. */
+static int rebuildProjectionRange(const int *idx, const int *spin,
+                                  int start, int end, int real, int backflow) {
+  if (start == end) return 0;
+  if (Nsize <= 0 || LapackLWork < 0 || Nsize > (INT_MAX - LapackLWork) / Nsize)
+    return -1;
+  const int square = Nsize * Nsize;
+  const int count = end - start;
+  int first = count, status = 0;
+  RequestWorkSpaceThreadInt(Nsize);
+  RequestWorkSpaceThreadDouble(LapackLWork + (real ? square : 0));
+  if (!real) RequestWorkSpaceThreadComplex(square + LapackLWork);
 
-  double complex *myBufM;
-  double complex *myWork;
-  int            *myIWork;
-  int             myInfo;
-  double         *myRWork;
-
-  RequestWorkSpaceThreadInt(Nsize);         //int
-
-  RequestWorkSpaceThreadComplex(Nsize*Nsize+LapackLWork);
-
-  RequestWorkSpaceThreadDouble(LapackLWork); // TBC for rwork
-
-#pragma omp parallel default(shared)              \
-  private(myIWork,myWork,myInfo,myBufM)
+#pragma omp parallel
   {
-    myIWork = GetWorkSpaceThreadInt(Nsize); // int
-
-    myBufM  = GetWorkSpaceThreadComplex(Nsize*Nsize); //comp
-    myWork  = GetWorkSpaceThreadComplex(LapackLWork); // comp
-
-    myRWork = GetWorkSpaceThreadDouble(LapackLWork); //TBC for rwork
-
-#pragma omp for private(qpidx)
-    for(qpidx=0;qpidx<qpNum;qpidx++) {
-      if(info!=0) continue;
-
-      myInfo = calculateMAll_child_fsz(eleIdx,eleSpn, qpStart, qpEnd, qpidx,
-          myBufM, myIWork, myWork, LapackLWork,myRWork);
-      if(myInfo!=0) {
-#pragma omp critical
-        info=myInfo;
+    int *pivots = GetWorkSpaceThreadInt(Nsize);
+    double *matrix = real ? GetWorkSpaceThreadDouble(square) : NULL;
+    double *work = GetWorkSpaceThreadDouble(LapackLWork);
+    double complex *zmatrix = real ? NULL : GetWorkSpaceThreadComplex(square);
+    double complex *zwork = real ? NULL : GetWorkSpaceThreadComplex(LapackLWork);
+    int local_error = 0;
+#pragma omp for schedule(static)
+    for (int q = 0; q < count; ++q) {
+      if (local_error) continue;
+      if (backflow)
+        local_error = calculateMAll_BF_fsz_child(idx, spin, start, end, q,
+                         zmatrix, pivots, zwork, LapackLWork, work, PfM, InvM);
+      else
+        local_error = rebuildProjection(idx, spin, start, q, pivots, work, matrix,
+                          real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
+      if (local_error) {
+#pragma omp critical(mvmc_first_projection_failure)
+        {
+          if (q < first) {
+            first = q;
+            status = local_error;
+          }
+        }
       }
     }
   }
-
   ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
   ReleaseWorkSpaceThreadDouble();
-  return info;
+  if (!real) ReleaseWorkSpaceThreadComplex();
+  return status;
+}
+
+int CalculateMAll_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd) {
+  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 0, 0);
 }
 
 int calculateMAll_child_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd, const int qpidx,
     double complex *bufM, int *iwork, double complex *work, int lwork,double *rwork) {
-#pragma procedure serial
-  /* const int qpNum = qpEnd-qpStart; */
-  int msi,msj;
-  int rsi,rsj;
-
-  int n,lda;
-  //int nspn = 2*Ne+2*Nsite+2*Nsite+NProj; this is useful?
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-
-  const double complex *sltE = SlaterElm + (qpidx+qpStart)*Nsite2*Nsite2;
-  const double complex *sltE_i;
-
-  double complex *invM = InvM + qpidx*Nsize*Nsize;
-  double complex *invM_i, *invM_i2;
-
-  n=lda=Nsize;
-
-  /* store invM */
-  /* Note that invM is column-major and skew-symmetric. */
-  /* invM[msj][msi] = -sltE[rsi][rsj] */
-#pragma loop noalias
-  for(msi=0;msi<nsize;msi++) {
-    rsi = eleIdx[msi] + eleSpn[msi]*Nsite;//fsz
-    invM_i = invM + msi*Nsize;
-    sltE_i = sltE + rsi*Nsite2;
-#pragma loop norecurrence
-    for(msj=0;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + eleSpn[msj]*Nsite;//fsz
-      invM_i[msj] = -sltE_i[rsj];
-    }
-  }
-
-  return fullSkewPfaffianInverseComplex(n, invM, lda, iwork, work,
-      bufM, &PfM[qpidx], qpidx+1);
+  return rebuildProjection(eleIdx, eleSpn, qpStart, qpidx, iwork,
+                           NULL, NULL, NULL, NULL, work, bufM);
 }
 
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
 int CalculateMAll_fsz_real(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  int qpidx;
-
-  int info = 0;
-
-  double *myBufM;
-  double *myWork;
-  int            *myIWork;
-  int             myInfo;
-  double         *myRWork;
-
-  RequestWorkSpaceThreadInt(Nsize);         //int
-  RequestWorkSpaceThreadDouble(Nsize*Nsize+LapackLWork);
-
-#pragma omp parallel default(shared)              \
-  private(myIWork,myWork,myInfo,myBufM)
-  {
-    myIWork = GetWorkSpaceThreadInt(Nsize); // int
-
-    myBufM  = GetWorkSpaceThreadDouble(Nsize*Nsize); //comp
-    myWork  = GetWorkSpaceThreadDouble(LapackLWork); // comp
-
-#pragma omp for private(qpidx)
-    for(qpidx=0;qpidx<qpNum;qpidx++) {
-      if(info!=0) continue;
-
-      myInfo = calculateMAll_child_fsz_real(eleIdx,eleSpn, qpStart, qpEnd, qpidx,
-               myBufM, myIWork, myWork, LapackLWork);
-      if(myInfo!=0) {
-#pragma omp critical
-        info=myInfo;
-      }
-    }
-  }
-
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadDouble();
-  return info;
+  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 1, 0);
 }
 
 int calculateMAll_child_fsz_real(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd, const int qpidx,
     double *bufM, int *iwork, double *work, int lwork) {
-#pragma procedure serial
-  /* const int qpNum = qpEnd-qpStart; */
-  int msi,msj;
-  int rsi,rsj;
-
-  int n,lda;
-  //int nspn = 2*Ne+2*Nsite+2*Nsite+NProj; this is useful?
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-
-  const double *sltE = SlaterElm_real + (qpidx+qpStart)*Nsite2*Nsite2;
-  const double *sltE_i;
-
-  double *invM = InvM_real + qpidx*Nsize*Nsize;
-  double *invM_i, *invM_i2;
-
-  n=lda=Nsize;
-
-  /* store invM */
-  /* Note that invM is column-major and skew-symmetric. */
-  /* invM[msj][msi] = -sltE[rsi][rsj] */
-#pragma loop noalias
-  for(msi=0;msi<nsize;msi++) {
-    rsi = eleIdx[msi] + eleSpn[msi]*Nsite;//fsz
-    invM_i = invM + msi*Nsize;
-    sltE_i = sltE + rsi*Nsite2;
-#pragma loop norecurrence
-    for(msj=0;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + eleSpn[msj]*Nsite;//fsz
-      invM_i[msj] = -sltE_i[rsj];
-    }
-  }
-
-  /* Calculate Pf M */
-  return fullSkewPfaffianInverseReal(n, invM, lda, iwork, work,
-      bufM, &PfM_real[qpidx], qpidx+1);
+  return rebuildProjection(eleIdx, eleSpn, qpStart, qpidx, iwork,
+                           work, bufM, PfM_real, InvM_real, NULL, NULL);
 }
-
-
-
 
 //==============s fcmp =============//
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
 int CalculateMAll_fcmp(const int *eleIdx, const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  int qpidx;
-
-  int info = 0;
-
-  double complex *myBufM;
-  double complex *myWork;
-  int            *myIWork;
-  int             myInfo;
-  double         *myRWork;
-
-  RequestWorkSpaceThreadInt(Nsize);         //int
-
-  RequestWorkSpaceThreadComplex(Nsize*Nsize+LapackLWork);
-
-  RequestWorkSpaceThreadDouble(LapackLWork); // TBC for rwork
-
-#pragma omp parallel default(shared)              \
-  private(myIWork,myWork,myInfo,myBufM, myRWork) //TODO: Check to add myRWork is correct or not.
-  {
-    myIWork = GetWorkSpaceThreadInt(Nsize); // int
-
-    myBufM  = GetWorkSpaceThreadComplex(Nsize*Nsize); //comp
-    myWork  = GetWorkSpaceThreadComplex(LapackLWork); // comp
-
-    myRWork = GetWorkSpaceThreadDouble(LapackLWork); //TBC for rwork
-
-#pragma omp for private(qpidx)
-    for(qpidx=0;qpidx<qpNum;qpidx++) {
-      if(info!=0) continue;
-
-      myInfo = calculateMAll_child_fcmp(eleIdx, qpStart, qpEnd, qpidx,
-          myBufM, myIWork, myWork, LapackLWork,myRWork);
-      if(myInfo!=0) {
-#pragma omp critical
-        info=myInfo;
-      }
-    }
-  }
-
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  ReleaseWorkSpaceThreadDouble();
-  return info;
+  return rebuildProjectionRange(eleIdx, NULL, qpStart, qpEnd, 0, 0);
 }
 
 int calculateMAll_child_fcmp(const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
     double complex *bufM, int *iwork, double complex *work, int lwork,double *rwork) {
-#pragma procedure serial
-  /* const int qpNum = qpEnd-qpStart; */
-  int msi,msj;
-  int rsi,rsj;
-
-  int n,lda;
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-
-  const double complex *sltE = SlaterElm + (qpidx+qpStart)*Nsite2*Nsite2;
-  const double complex *sltE_i;
-
-  double complex *invM = InvM + qpidx*Nsize*Nsize;
-  double complex *invM_i, *invM_i2;
-
-  n=lda=Nsize;
-
-  /* store invM */
-  /* Note that invM is column-major and skew-symmetric. */
-  /* invM[msj][msi] = -sltE[rsi][rsj] */
-#pragma loop noalias
-  for(msi=0;msi<nsize;msi++) {
-    rsi = eleIdx[msi] + (msi/Ne)*Nsite;
-    invM_i = invM + msi*Nsize;
-    sltE_i = sltE + rsi*Nsite2;
-#pragma loop norecurrence
-    for(msj=0;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + (msj/Ne)*Nsite;
-      invM_i[msj] = -sltE_i[rsj];
-    }
-  }
-
-  /* Calculate Pf M */
-  return fullSkewPfaffianInverseComplex(n, invM, lda, iwork, work,
-      bufM, &PfM[qpidx], qpidx+1);
+  return rebuildProjection(eleIdx, NULL, qpStart, qpidx, iwork,
+                           NULL, NULL, NULL, NULL, work, bufM);
 }
 
 int CalculateMAll_BF_fsz(const int *eleIdx, const int *eleSpn, const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  int qpidx;
-
-  int info = 0;
-
-  double complex *myBufM;
-  double complex *myWork;
-  int *myIWork;
-  int myInfo;
-  double *myRWork;
-
-  RequestWorkSpaceThreadInt(Nsize);
-  RequestWorkSpaceThreadComplex(Nsize*Nsize+LapackLWork);
-  RequestWorkSpaceThreadDouble(LapackLWork);
-
-#pragma omp parallel default(shared)              \
-  private(myIWork,myWork,myRWork,myInfo,myBufM)
-  {
-    myIWork = GetWorkSpaceThreadInt(Nsize);
-    myBufM  = GetWorkSpaceThreadComplex(Nsize*Nsize);
-    myWork  = GetWorkSpaceThreadComplex(LapackLWork);
-    myRWork = GetWorkSpaceThreadDouble(LapackLWork);
-
-#pragma omp for private(qpidx)
-    for(qpidx=0;qpidx<qpNum;qpidx++) {
-      if(info!=0) continue;
-
-      myInfo = calculateMAll_BF_fsz_child(eleIdx, eleSpn, qpStart, qpEnd, qpidx,
-          myBufM, myIWork, myWork, LapackLWork, myRWork, PfM, InvM);
-      if(myInfo!=0) {
-#pragma omp critical
-        info=myInfo;
-      }
-    }
-  }
-
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  ReleaseWorkSpaceThreadDouble();
-  return info;
+  return rebuildProjectionRange(eleIdx, eleSpn, qpStart, qpEnd, 0, 1);
 }
 
 int CalculatePfM_BF_fsz(const int *eleIdx, const int *eleSpn, const int qpStart, const int qpEnd,
@@ -805,85 +606,13 @@ int calculateMAll_BF_fsz_child(
 //==============s real =============//
 /* Calculate PfM and InvM from qpidx=qpStart to qpEnd */
 int CalculateMAll_real(const int *eleIdx, const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  int qpidx;
-
-  int info = 0;
-
-  double *myBufM;
-  double *myWork;
-  int *myIWork;
-  int myInfo;
-
-  RequestWorkSpaceThreadInt(Nsize);
-  RequestWorkSpaceThreadDouble(Nsize*Nsize+LapackLWork);
-
-#pragma omp parallel default(shared)              \
-  private(myIWork,myWork,myInfo,myBufM)
-  {
-    myIWork = GetWorkSpaceThreadInt(Nsize);
-    myBufM = GetWorkSpaceThreadDouble(Nsize*Nsize);
-    myWork = GetWorkSpaceThreadDouble(LapackLWork);
-#pragma omp for private(qpidx)
-    for(qpidx=0;qpidx<qpNum;qpidx++) {
-      if(info!=0) continue;
-
-      //      myInfo = calculateMAll_child_real(eleIdx, qpStart, qpEnd, qpidx,
-      //                                  myBufM, myIWork, myWork, LapackLWork);
-      myInfo = calculateMAll_child_real(eleIdx, qpStart, qpEnd, qpidx,
-                                        myBufM, myIWork, myWork, LapackLWork, PfM_real, InvM_real);
-
-      if(myInfo!=0) {
-#pragma omp critical
-        info=myInfo;
-      }
-    }
-  }
-
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadDouble();
-  return info;
+  return rebuildProjectionRange(eleIdx, NULL, qpStart, qpEnd, 1, 0);
 }
 
 int calculateMAll_child_real(const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
     double *bufM, int *iwork, double *work, int lwork, double* PfM_real, double *InvM_real) {
-#pragma procedure serial
-  /* const int qpNum = qpEnd-qpStart; */
-  int msi,msj;
-  int rsi,rsj;
-
-  int n,lda;
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-
-  const double *sltE = SlaterElm_real + (qpidx+qpStart)*Nsite2*Nsite2;
-  const double *sltE_i;
-
-  double *invM = InvM_real + qpidx*Nsize*Nsize;
-  double *invM_i, *invM_i2;
-
-  n=lda=Nsize;
-
-  /* store invM */
-  /* Note that invM is column-major and skew-symmetric. */
-  /* invM[msj][msi] = -sltE[rsi][rsj] */
-#pragma loop noalias
-  for(msi=0;msi<nsize;msi++) {
-    rsi = eleIdx[msi] + (msi/Ne)*Nsite;
-    invM_i = invM + msi*Nsize;
-    sltE_i = sltE + rsi*Nsite2;
-#pragma loop norecurrence
-    for(msj=0;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + (msj/Ne)*Nsite;
-      invM_i[msj] = -sltE_i[rsj];
-
-    }
-  }
-
-  /* calculate Pf M */
-  return fullSkewPfaffianInverseReal(n, invM, lda, iwork, work,
-      bufM, &PfM_real[qpidx], qpidx+1);
+  return rebuildProjection(eleIdx, NULL, qpStart, qpidx, iwork,
+                           work, bufM, PfM_real, InvM_real, NULL, NULL);
 }
 
 
