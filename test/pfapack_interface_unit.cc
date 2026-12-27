@@ -27,6 +27,13 @@ bool check(uplo_t uplo, T entry)
 
 int main()
 {
+    // A conjugating dot product or a wrong return convention changes this value.
+    ccdcmplx x[] = {{1, 2}, {99, 99}, {2, -1}};
+    ccdcmplx y[] = {{3, 4}, {1, 1}};
+    if (dot(2, x, 2, y, 1) != ccdcmplx(-2, 11)) {
+        std::fprintf(stderr, "Incorrect unconjugated complex BLAS dot product\n");
+        return 1;
+    }
     for (uplo_t uplo : {BLIS_LOWER, BLIS_UPPER}) {
         if (!check(uplo, 3.0) || !check(uplo, ccdcmplx(2, -3))) {
             std::fprintf(stderr, "PFAPACK query or factorization failed for UPLO=%c\n", uplo2char(uplo));

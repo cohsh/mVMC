@@ -98,7 +98,12 @@ if(BLA_VENDOR MATCHES "Intel10*"
   # Don't require BLIS when MKL is used.
   add_definitions(-DMKL)
   add_definitions(-DBLAS_EXTERNAL)
-  add_definitions(-DF77_COMPLEX_RET_INTEL)
+  # MKL's GNU Fortran interface returns complex DOTU by value, including
+  # when FindBLAS selected it via an Intel10 vendor name. The Intel
+  # Fortran interface passes the result address before the arguments.
+  if(NOT "${BLAS_LIBRARIES};${LAPACK_LIBRARIES}" MATCHES "mkl_gf_(i?lp64|32)")
+    add_definitions(-DF77_COMPLEX_RET_INTEL)
+  endif()
   set(Require_BLIS OFF)
 elseif(BLA_VENDOR MATCHES "FLA*"
     OR BLAS_LIBRARIES MATCHES "/*blis*")
