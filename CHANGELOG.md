@@ -14,6 +14,11 @@ revision and build settings when comparing results.
   derivatives. This applies to ordinary sampling and SR with antiparallel
   pairing at fixed spin projection, without BackFlow or Lanczos corrections.
   General orbitals and grand-canonical calculations use separate paths.
+- Fixed-spin and general-orbital calculations without BackFlow now share
+  the row updates for real and complex Pfaffians. This fixes a crash in
+  the real general-orbital update with Intel oneAPI. In these paths,
+  full inverse rebuilds rescale uniformly tiny complex matrices by powers
+  of two and reject nonfinite inverses even when the factorization succeeds.
 - Metropolis decisions use logarithms to avoid overflow. Ordinary
   measurements and SR stop on incomplete sample batches, including
   missing derivative contributions in SR-CG.
@@ -25,10 +30,18 @@ revision and build settings when comparing results.
 
 ### Running existing calculations
 
+- Start with a clean CMake build when switching revisions. The oneAPI
+  Release configuration no longer targets the build host's instruction
+  set. It uses precise floating-point arithmetic and preserves subnormals
+  in C, C++ and Fortran.
 - Check Expert input with `vmc.out --check -e namelist.def` before sampling.
   Append the initial parameter file to check a restart. The reader rejects
   complex coefficients in paths that require real values. The
   [input guide](skills/mvmc-input/SKILL.md) also covers Standard input.
+- Stabilized Lanczos estimators use absolute Pfaffians with either setting
+  of `PFAFFIAN_BLOCKED`, including runs with an independent operator or
+  grand-canonical sampling. When [selective repair](doc/en/source/algorithm.rst)
+  is active, the first-step sampler updates the inverse immediately.
 - Real SR now assembles its system from real moments. In canonical runs
   without BackFlow or Lanczos corrections, MPI ranks store only their
   assigned samples. SR-CG still requires `NSplitSize=1`.
@@ -52,3 +65,8 @@ The [projected Hubbard dimer](skills/mvmc-validation/references/dimer.md)
 compares equivalent wave functions with and without singular components.
 It separates the exact trial-state expectation from the ground-state
 energy and the uncertainty of the Monte Carlo estimate.
+
+The [build guide](skills/mvmc-build/SKILL.md) shows how to compare serial
+and MPI test inventories with `--mpi-against`. Set `MVMC_MPI_SINGLETON=1`
+for regression drivers that need an explicit launcher for one-rank
+reference calculations.
