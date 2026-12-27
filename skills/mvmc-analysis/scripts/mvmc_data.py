@@ -13,7 +13,7 @@ ENERGY_COLUMNS = ("energy_real", "energy_imag", "second_moment", "relative_varia
 PATH_COLUMNS = ("k_length", "real", "imag", "file_se_real", "file_se_imag")
 
 
-def read_table(path, width=None):
+def _read_table(path, width, *, energy=False):
     """Keep rows in file order and identify invalid entries before any selection."""
     data = np.loadtxt(path, ndmin=2)
     if data.size == 0:
@@ -21,6 +21,14 @@ def read_table(path, width=None):
     if width is not None and data.shape[1] != width:
         raise ValueError("{} has {} columns, expected {}".format(path, data.shape[1], width))
     bad = ~np.isfinite(data)
+    if energy:
+        # The relative variance has no denominator at exactly zero energy.
+        # Keep the bin and mark just that field missing for JSON and NumPy.
+        missing = (data[:, 0] == 0) & (data[:, 1] == 0) & np.isnan(data[:, 3])
+        if missing.any():
+            data = np.ma.array(data, copy=False)
+            data[missing, 3] = np.ma.masked
+            bad[missing, 3] = False
     if bad.any():
         row, col = np.unravel_index(bad.argmax(), bad.shape)
         raise ValueError("{} has a nonfinite value at record {}, column {}".format(
@@ -28,9 +36,14 @@ def read_table(path, width=None):
     return data
 
 
+def read_table(path, width=None):
+    """Read a finite numeric table."""
+    return _read_table(path, width)
+
+
 def read_energy(path):
-    """Return all six fields of every ordinary *_out_*.dat record."""
-    return read_table(path, len(ENERGY_COLUMNS))
+    """Mask only undefined relative variance at exactly zero mean energy."""
+    return _read_table(path, len(ENERGY_COLUMNS), energy=True)
 
 
 def read_green(path, indices=None):

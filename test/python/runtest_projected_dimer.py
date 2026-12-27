@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-validation/scripts"))
 import hubbard_dimer as dimer
-from mvmc_data import read_table
+from mvmc_data import read_energy, read_table
 from regression import check_mpi_size
 
 
@@ -112,8 +112,9 @@ def exercise(build, directory):
         run_case(solver, work, phase * np.array([[1, 1], [1, -1]]), procs, path=1)
         # The local energy and its sampled second moment are both zero.
         # Require the undefined relative variance in exactly column four.
-        row = np.loadtxt(work / "output/zvo_out_001.dat", ndmin=2)
-        np.testing.assert_equal(row, [[0, 0, 0, np.nan, 0, 0]], err_msg=work.name)
+        row = read_energy(work / "output/zvo_out_001.dat")
+        if row.tolist() != [[0, 0, 0, None, 0, 0]]:
+            raise AssertionError((work.name, row))
         hops, occupations = dimer.read_correlators(work, SEED)
         if np.any(hops) or np.any(occupations):
             raise AssertionError((work.name, hops, occupations))

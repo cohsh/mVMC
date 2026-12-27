@@ -36,10 +36,11 @@ The plot shows both components. The Green plot uses row order, so its
 horizontal axis has no spatial interpretation. For an energy trajectory,
 pass the optimization history instead of the single-bin measurement.
 
-An empty, malformed or nonfinite record stops extraction before selection.
-Check the named row and field in the original output. For example, a
-nonfinite fourth energy field can result from a vanishing denominator.
-Preserve the failed run and diagnose it before drawing conclusions.
+When both parts of the mean energy are exactly zero, the relative variance
+is undefined. A `nan` in column four alone is retained as `null` in JSON
+and `nan` in TSV. The energy remains available for analysis. Other
+nonfinite values and empty or malformed records stop extraction before
+selection. Check the named row and field in the original output.
 
 ## Pick the observable
 

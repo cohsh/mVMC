@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 import extract
-from mvmc_data import read_energy
+from mvmc_data import read_energy, write_table, ENERGY_COLUMNS
 
 
 def rows(*args):
@@ -42,7 +42,14 @@ def main():
     if channel.shape != (5, 5):
         raise AssertionError("expected five points along the four-site path")
     np.testing.assert_array_equal(channel, np.loadtxt(table, usecols=(0, 11, 12, 23, 24)))
-    for malformed in ("1 2 3", "1 0 1 nan 0 0", "inf 0 1 1 0 0"):
+    node = read_energy(StringIO("0 0 0 nan 0 0\n1 0 1 0 0 0"))
+    stream = StringIO()
+    with redirect_stdout(stream):
+        write_table(node, ENERGY_COLUMNS, label="Total energy", fmt="json")
+    if json.loads(stream.getvalue())["rows"] != [[0, 0, 0, None, 0, 0], [1, 0, 1, 0, 0, 0]]:
+        raise AssertionError("only the undefined relative variance should be missing")
+    for malformed in ("1 2 3", "1 0 1 nan 0 0", "inf 0 1 1 0 0", "0 1 1 nan 0 0",
+                      "0 0 0 inf 0 0", "0 0 nan nan 0 0", "0 0 1 nan nan 0"):
         np.testing.assert_raises(ValueError, read_energy, StringIO(malformed))
     if args.svg:
         with TemporaryDirectory(dir=".") as directory:
