@@ -29,6 +29,27 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifndef _CALGRN_SRC
 #define _CALGRN_SRC
 
+/* An operator acting between fixed-Sz configurations must preserve Sz
+ * and the occupation of every localized spin. Check the entire product:
+ * a single factor of an exchange need not satisfy either constraint. */
+static int DirectGreenAllowed(const int *row, int pairs) {
+  int spinChange = 0;
+  for (int k = 0; k < pairs; ++k)
+    spinChange += row[4*k+1] - row[4*k+3];
+  if (spinChange != 0) return 0;
+  if (NLocSpn == 0 || NLanczosMode != 0) return 1;
+  for (int j = 0; j < 2*pairs; ++j) {
+    const int site = row[2*j];
+    if (LocSpn[site]) {
+      int change = 0;
+      for (int k = 0; k < pairs; ++k)
+        change += (row[4*k] == site) - (row[4*k+2] == site);
+      if (change != 0) return 0;
+    }
+  }
+  return 1;
+}
+
 void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int *eleCfg,
                         int *eleNum, int *eleProjCnt, const double complex *rbmCnt) {
 
@@ -78,6 +99,10 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
 
     #pragma omp for private(idx,ri,rj,s,tmp) schedule(dynamic) nowait
     for(idx=0;idx<NCisAjs;idx++) {
+      if (!DirectGreenAllowed(CisAjsIdx[idx], 1)) {
+        LocalCisAjs[idx] = 0.0;
+        continue;
+      }
       ri = CisAjsIdx[idx][0];
       rj = CisAjsIdx[idx][2];
       s  = CisAjsIdx[idx][3];
@@ -90,15 +115,31 @@ void CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, in
 
     #pragma omp for private(idx,ri,rj,s,rk,rl,t,tmp) schedule(dynamic)
     for(idx=0;idx<NCisAjsCktAltDC;idx++) {
-      ri = CisAjsCktAltDCIdx[idx][0];
-      rj = CisAjsCktAltDCIdx[idx][2];
-      s  = CisAjsCktAltDCIdx[idx][1];
-      rk = CisAjsCktAltDCIdx[idx][4];
-      rl = CisAjsCktAltDCIdx[idx][6];
-      t  = CisAjsCktAltDCIdx[idx][5];
+      const int *row = CisAjsCktAltDCIdx[idx];
+      if (!DirectGreenAllowed(row, 2)) {
+        LocalCisAjsCktAltDC[idx] = 0.0;
+        continue;
+      }
+      ri = row[0];
+      rj = row[2];
+      s  = row[1];
+      rk = row[4];
+      rl = row[6];
+      t  = row[5];
 
-      tmp = GreenFunc2(ri,rj,rk,rl,s,t,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
+      /* Opposite spin flips give A+ B C+ D = delta(B,C) A+ D - A+ D C+ B.
+       * For B=C combine both terms into A+ D (1 - n_B). */
+      const int exchange = s != row[3];
+      if (exchange && rj == rk) {
+        tmp = myEleNum[rj+t*Nsite] ? 0.0 :
+            GreenFunc1(ri,rl,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
                        myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
+      } else {
+        tmp = GreenFunc2(ri,exchange ? rl : rj,rk,exchange ? rj : rl,s,t,
+                         ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
+                         myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
+        if (exchange) tmp = -tmp;
+      }
       LocalCisAjsCktAltDC[idx] = tmp;
     }
 

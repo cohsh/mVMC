@@ -19,10 +19,12 @@ def check(root, command, term, orbital_type, b, general=False, backflow=False, m
     names.write_text("ModPara modpara.def\nLocSpin locspn.def\nTrans trans.def\n"
                      "Orbital orbitalidx.def\nTransSym qptransidx.def\n")
     write_def(case, "orbitalidx.def", "NOrbitalIdx", 1,
-              [f"{i} {j} 0" for i in range(4) for j in range(4)] + ["0 1"], orbital_type)
+              [f"{i} {j} 0 1" for i in range(4) for j in range(4)] + ["0 1"], orbital_type)
     parameters = []
     if backflow:
-        write_chain_nn_backflow(case, length=4)
+        # The signed translation table selects the AP reader, which also
+        # requires explicit seam signs in the BackFlow range table.
+        write_chain_nn_backflow(case, length=4, phase_column=term == "TransSym")
         count = build_chain_nn_backflow(length=4).n_proj_bf
         parameters = [1] + [0]*(count-1)
         with names.open("a") as f:
@@ -48,10 +50,19 @@ def check(root, command, term, orbital_type, b, general=False, backflow=False, m
         write_def(case, "interall.def", "NInterAll", len(interactions), interactions)
         with names.open("a") as f:
             f.write("InterAll interall.def\n")
-    run = subprocess.run(command, cwd=case, capture_output=True, text=True, timeout=60)
+    if term == "TransSym":
+        # Only indices 0 and 1 are active. The unused weight comes first
+        # and is always complex. Translating a uniform pair amplitude
+        # leaves it unchanged, so the weights only rescale this state.
+        mod.write_text(mod.read_text().replace("NMPTrans 1", "NMPTrans -2"))
+        write_def(case, "qptransidx.def", "NQPTrans", 3,
+                  ["2 1 0.5", "0 1 0", f"1 1 {b}"] +
+                  [f"{t} {i} {(i+t)%4} 1" for t in range(3) for i in range(4)])
+    run = subprocess.run(command, cwd=case, capture_output=True, text=True)
     output = case / "output/zvo_out_007.dat"
     if b and orbital_type == 0 and not (general and backflow):
-        diagnostic = (f"Error: {term} row 0 has an imaginary coefficient. "
+        label = "index 1" if term == "TransSym" else "row 0"
+        diagnostic = (f"Error: {term} {label} has an imaginary coefficient. "
                       "Use ComplexType = 1 (Standard) or ComplexType 1 (Expert orbital).")
         # Some launchers forward application stderr on stdout. Require one
         # complete diagnostic on either stream for MPI, and on stderr directly.
@@ -62,8 +73,9 @@ def check(root, command, term, orbital_type, b, general=False, backflow=False, m
         if run.returncode != 0:
             raise AssertionError(run.stderr)
         e, _, h2 = map(float, output.read_text().split()[:3])
+        expected_h2 = 4 if term == "TransSym" else 4 + b*b
         if not (math.isclose(e, -2, rel_tol=0, abs_tol=1e-10) and
-                math.isclose(h2, 4 + b*b, rel_tol=0, abs_tol=1e-10)):
+                math.isclose(h2, expected_h2, rel_tol=0, abs_tol=1e-10)):
             raise AssertionError(f"{case.name}: E={e}, H²={h2}")
 
 
@@ -71,7 +83,7 @@ if __name__ == "__main__":
     mpi = bool(sys.argv[2:])
     command = sys.argv[2:] + [sys.argv[1], "-e", "namelist.def", "initial.def"]
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
-        for term in ("Trans", "InterAll"):
+        for term in ("Trans", "InterAll", "TransSym"):
             for orbital_type in (0, 1):
                 for b in (0, 1):
                     check(Path(temp), command, term, orbital_type, b, mpi=mpi)

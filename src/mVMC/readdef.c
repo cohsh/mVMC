@@ -2256,6 +2256,58 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm) {
   return 0;
 }
 
+/* TwoBodyGEx refers to entries in the expanded OneBodyG table. */
+static int RequireEqualSpinPairs(const char *mode, const char *terms,
+                                 int **rows, int count, int pairs, int **indirect) {
+  for (int i = 0; i < count; ++i) {
+    for (int j = 0; j < pairs; ++j) {
+      const int *pair = indirect ? rows[indirect[i][j]] : rows[i] + 4 * j;
+      if (pair[1] != pair[3]) {
+        fprintf(stderr, "Error: %s supports only spin-conserving %s. "
+                "Found (%d %d %d %d) in pair %d of entry %d.\n",
+                mode, terms, pair[0], pair[1], pair[2], pair[3], j + 1, i + 1);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int ValidateGreenSpins(void) {
+  const char *mode;
+  if (FlagGrandCanonical) return 0;
+  if (iFlgOrbitalGeneral) {
+    if (NProjBF <= 0 || TwoSz == -1) return 0;
+    mode = "BackFlow FSZ";
+  } else {
+    if (NVMCCalMode != 1 ||
+        (NLanczosMode == 1 && NLanczosEstimatorMode == 1)) return 0;
+    mode = "Canonical non-FSZ";
+    if (NProjBF == 0 && NLanczosMode == 0) {
+      /* Direct products can be reordered. A spin-flipping intermediate
+       * lies outside the sampled sector in the split-product estimator. */
+      return RequireEqualSpinPairs(mode, "TwoBodyGEx terms", CisAjsIdx,
+                                   NCisAjsCktAlt, 2, CisAjsCktAltIdx);
+    }
+  }
+  return RequireEqualSpinPairs(mode, "OneBodyG terms (including entries derived from TwoBodyGEx)",
+                               CisAjsIdx, NCisAjs, 1, NULL) ||
+         RequireEqualSpinPairs(mode, "TwoBodyG terms", CisAjsCktAltDCIdx, NCisAjsCktAltDC, 2, NULL);
+}
+
+static int RequireRealCoefficients(const char *label, int count,
+                                   const double complex *values) {
+  for (int i = 0; i < count; ++i) {
+    if (cimag(values[i]) != 0.0) {
+      fprintf(stderr, "Error: %s %d has an imaginary coefficient. %s\n", label, i,
+              FlagLsExplicit ? "LsTrans/LsInterAll requires real projection weights."
+                             : "Use ComplexType = 1 (Standard) or ComplexType 1 (Expert orbital).");
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int GCAntiSiteSpinValid(const int site, const int spin) {
   return site >= 0 && site < Nsite && (spin == 0 || spin == 1);
 }
@@ -2758,28 +2810,21 @@ int ReadDefFileIdxPara(char *xNameListFile, MPI_Comm comm) {
       }
     }
     if (info == 0 && BFValidateFszDefinitionDetails() != 0) info = 1;
-    /* Real kernels accumulate the local energy in a double, including for
-     * real trial states whose Hermitian Hamiltonian has complex entries.
-     * General-orbital BackFlow already uses a complex local energy, except
-     * that its real Lanczos estimator requires a real vector. The explicit
-     * Lanczos operator has its own, stricter validation below. */
-    if (info == 0 && AllComplexFlag == 0 && !FlagLsExplicit &&
-        (NProjBF == 0 || iFlgOrbitalGeneral == 0 || NLanczosMode != 0)) {
-      for (i = 0; i < NTransfer; i++) {
-        if (cimag(ParaTransfer[i]) != 0.0) {
-          fprintf(stderr, "Error: Trans row %d has an imaginary coefficient. "
-                  "Use ComplexType = 1 (Standard) or ComplexType 1 (Expert orbital).\n", i);
-          info = 1;
-          break;
-        }
+    if (info == 0) info = ValidateGreenSpins();
+    if (info == 0 && AllComplexFlag == 0) {
+      const int generalBackFlow = NProjBF > 0 && iFlgOrbitalGeneral != 0;
+      /* Real overlap kernels use only Re(weight). General-orbital BackFlow
+       * measures complex overlaps, but real SR keeps only real derivatives.
+       * ParaQPTrans is indexed by transformation, regardless of file order. */
+      if (!generalBackFlow || NVMCCalMode == 0) {
+        info = RequireRealCoefficients("TransSym index", NMPTrans, ParaQPTrans);
       }
-      for (i = 0; info == 0 && i < NInterAll; i++) {
-        if (cimag(ParaInterAll[i]) != 0.0) {
-          fprintf(stderr, "Error: InterAll row %d has an imaginary coefficient. "
-                  "Use ComplexType = 1 (Standard) or ComplexType 1 (Expert orbital).\n", i);
-          info = 1;
-          break;
-        }
+      /* General-orbital BackFlow uses a complex local energy. Its real
+       * Lanczos estimator also checks the final vector. The independent
+       * Lanczos operator has stricter Hamiltonian checks below. */
+      if (info == 0 && !FlagLsExplicit && (!generalBackFlow || NLanczosMode != 0)) {
+        info = RequireRealCoefficients("Trans row", NTransfer, ParaTransfer) ||
+               RequireRealCoefficients("InterAll row", NInterAll, ParaInterAll);
       }
     }
     /* Only the group root owns the definition arrays at this point. */

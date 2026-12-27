@@ -4614,7 +4614,8 @@ Parameters
 
    **Description :** An integer giving total number of projection
    patterns. It must be positive and at least ``abs(NMPTrans)`` from
-   ``ModPara``. Only the first ``abs(NMPTrans)`` patterns are used.
+   ``ModPara``. The calculation uses the patterns with indices
+   ``0`` through ``abs(NMPTrans) - 1``, regardless of row order.
 
 -  [ int02 ]
 
@@ -4628,17 +4629,20 @@ Parameters
 
    **Type :** double-type (blank parameter not allowed)
 
-   **Description :** The weight
-   Real part of :math:`p_{\alpha}\cos ({\boldsymbol K}\cdot {\boldsymbol R})` of the projection
-   pattern :math:`(\alpha, {\boldsymbol R})`.
+   **Description :** Real part of the projection weight
+   :math:`p_{\alpha} e^{i {\boldsymbol K}\cdot {\boldsymbol R}}`.
 
 -  [ double02 ]
 
-   **Type :** double-type (blank parameter not allowed)
+   **Type :** double-type (default value: 0)
 
-   **Description :** The weight
-   Imaginary part of :math:`p_{\alpha}\cos ({\boldsymbol K}\cdot {\boldsymbol R})` of the projection
-   pattern :math:`(\alpha, {\boldsymbol R})`.
+   **Description :** Imaginary part of the projection weight.
+   Real overlap calculations and real SR optimization require all active
+   weights to be real. To use complex weights, set ``ComplexType 1`` in
+   the orbital definition. General-orbital BackFlow measurements evaluate
+   complex overlaps even with real parameters. The real Lanczos estimator
+   still requires a real local vector. The independent Lanczos operator
+   (``LsTrans`` or ``LsInterAll``) requires real weights.
 
 
 -  [ int03 ]
@@ -4778,8 +4782,17 @@ OneBodyG file (greenone.def)
 
 This file determines the target components to calculate and output
 one-body Green’s function
-:math:`\langle c_{i\sigma_1}^{\dagger}c_{j\sigma_2}\rangle`. An example
-of file format is shown as follows.
+:math:`\langle c_{i\sigma_1}^{\dagger}c_{j\sigma_2}\rangle`.
+For canonical measurements with ``Orbital`` or ``OrbitalAntiParallel``
+alone, without BackFlow or Lanczos corrections, a spin flip gives
+zero because it changes the total :math:`S_z`. A hop that changes
+the occupation of a localized spin site also gives zero.
+In this orbital mode, BackFlow, legacy Lanczos measurements, and both
+factors of ``TwoBodyGEx`` require :math:`\sigma_1=\sigma_2`.
+This restriction also applies to general-orbital BackFlow at fixed
+:math:`S_z`.
+
+An example of the file format follows.
 
 ::
 
@@ -4877,7 +4890,21 @@ TwoBodyG file (greentwo.def)
 This file determines the target components to calculate and output
 two-body Green’s function
 :math:`\langle c_{i\sigma_1}^{\dagger}c_{j\sigma_2}c_{k\sigma_3}^{\dagger}c_{l\sigma_4}\rangle`.
-For Spin, the condition :math:`i=j` and :math:`k=l` must be satisfied.
+For canonical measurements with ``Orbital`` or ``OrbitalAntiParallel``
+alone, without BackFlow or Lanczos corrections, the product gives zero
+if it changes the total :math:`S_z` or the occupation of a localized
+spin site. Opposite spin flips are evaluated together. For example,
+``i 0 i 1 j 1 j 0`` measures :math:`\langle S_i^+ S_j^-\rangle`.
+At distinct sites this equals the negative of the result for
+``i 0 j 0 j 1 i 1`` by fermionic anticommutation. At :math:`i=j` it
+equals :math:`\langle n_{i\uparrow}\rangle -
+\langle n_{i\uparrow}n_{i\downarrow}\rangle`.
+
+In this orbital mode, BackFlow, legacy Lanczos measurements, and the
+split-product estimator ``TwoBodyGEx`` require :math:`\sigma_1=\sigma_2`
+and :math:`\sigma_3=\sigma_4`. This restriction also applies to
+general-orbital BackFlow at fixed :math:`S_z`.
+
 An example of file format is shown as follows.
 
 ::

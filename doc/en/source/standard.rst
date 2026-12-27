@@ -827,11 +827,14 @@ Parameters for the numerical condition
    this keyword. ``"none"`` indicates correlation functions will not
    calculated. When ``outputmode="correlation"``, the correlation
    function supported by the utility ``fourier`` is computed. For more
-   details, see the document in ``doc/fourier/``. If ``"full"`` is
-   selected, :math:`\langle c_{i \sigma}^{\dagger}c_{j \sigma'} \rangle`
-   is computed at all :math:`i, j, \sigma, \sigma'`, and
-   :math:`\langle c_{i_1 \sigma}^{\dagger}c_{i_2 \sigma} c_{i_3 \sigma'}^{\dagger}c_{i_4 \sigma'} \rangle`
-   is computed at all :math:`i_1, i_2, i_3, i_4, \sigma, \sigma'`.
+   details, see the document in ``doc/fourier/``. The ``"full"`` option
+   generates all spin combinations for the one- and two-body Green
+   functions, including spin flips. For direct canonical measurements
+   with ``Orbital`` or ``OrbitalAntiParallel`` alone, operators that
+   change the total :math:`S_z` give zero. Opposite spin flips can
+   have a nonzero correlation. In this orbital mode, BackFlow and
+   legacy Lanczos measurements require spin-conserving pairs. Use
+   ``"correlation"`` or specify these pairs in Expert mode for those cases.
 
    In spin system, indices are specified as those on the Bogoliubov
    representation (See [sec\_bogoliubov\_rep]).

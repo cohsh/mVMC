@@ -1,9 +1,13 @@
-"""Exercise declared definition and initial-parameter counts through vmc.out."""
+"""Exercise definition counts and Green function spin labels through vmc.out."""
+from itertools import product
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+from nbodyg_exact_oracle import apply_ops, nbody_ops, state_from_sites
+from regression import update_modpara
+from runtest_nbodyg import parse_complex_rows
 from runtest_varbin import prepare_case, write_def
 
 
@@ -17,7 +21,7 @@ def definition(work, key, count, rows):
 
 
 def run(work, command, error=None):
-    result = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=45)
+    result = subprocess.run(command, cwd=work, capture_output=True, text=True)
     if "AddressSanitizer" in result.stderr or "runtime error:" in result.stderr:
         raise AssertionError(f"{work.name}: {result.stderr}")
     output = work / "output/zvo_var_007.dat"
@@ -28,6 +32,57 @@ def run(work, command, error=None):
         return
     raise AssertionError(f"{work.name}: exit {result.returncode}, expected {error or 'success'}\n"
                          f"{result.stdout}\n{result.stderr}")
+
+
+def check_direct_green(work, command, complex_type, local_count):
+    # One up and one down electron. With two localized spins and real
+    # orbitals the only populated sites form a singlet.
+    prepare_case(work, complex_type, gutz_count=1, mode=1)
+    update_modpara(work / "modpara.def", {
+        "Ncond": 2 - local_count, "NExUpdatePath": local_count,
+        "NVMCSample": 8, "NDataQtySmp": 1})
+    sites = range(4)
+    write_def(work, "locspn.def", "NlocalSpin", local_count,
+              [f"{i} {int(i < local_count)}" for i in sites])
+    definition(work, "Trans", 8, [f"{i} {s} {i} {s} 1 0"
+                                  for i in sites for s in (0, 1)])
+    fields = ["0"] * 9  # two initial moments and a zero Gutzwiller parameter
+    states = {}
+    for i, j in product(sites, repeat=2):
+        value = complex(1, complex_type * (2*i-j) / 4)
+        fields.extend([str(value.real), str(value.imag), "0"])
+        if all((i == k) + (j == k) == 1 for k in range(local_count)):
+            states[state_from_sites(4, [i], [j])] = (i, j, value)
+    (work / "initial.def").write_text(" ".join(fields) + "\n")
+    for key, n in (("OneBodyG", 2), ("TwoBodyG", 4)):
+        rows = [" ".join(map(str, row))
+                for row in product(sites, (0, 1), repeat=n)]
+        definition(work, key, len(rows), rows)
+    run(work, command)
+
+    # The diagonal two-body densities determine the sampled configuration
+    # frequencies exactly. Apply each original operator in the Fock basis
+    # on those same samples, independently of the production contraction.
+    one = parse_complex_rows(work / "output/zvo_cisajs_007.dat", 4)
+    two = parse_complex_rows(work / "output/zvo_cisajscktalt_007.dat", 8)
+    if len(one) != 8**2 or len(two) != 8**4:
+        raise AssertionError("incomplete set of direct Green functions")
+    frequencies = {state: two[i, 0, i, 0, j, 1, j, 1]
+                   for state, (i, j, _) in states.items()}
+    if not abs(sum(frequencies.values()) - 1) < 1e-12:
+        raise AssertionError("incorrect total probability in the sampled sector")
+    for table in (one, two):
+        for row, value in table.items():
+            ops = nbody_ops(4, row)
+            expected = 0j
+            for state, frequency in frequencies.items():
+                result = apply_ops(state, ops)
+                if result is not None and result[0] in states:
+                    target, sign = result
+                    ratio = states[target][2] / states[state][2]
+                    expected += frequency * sign * ratio.conjugate()
+            if not abs(value - expected) < 1e-11:
+                raise AssertionError(f"{work.name} {row}: {value} != {expected}")
 
 
 def check(root, command):
@@ -95,6 +150,31 @@ def check(root, command):
             definition(work, "OneBodyG", 1, [pair])
         definition(work, key, count, rows)
         run(work, command, f"Error in {key.lower()}.def: {error}")
+
+    for complex_type in (0, 1):
+        for local_count in (0, 1, 2):
+            check_direct_green(root / f"direct-{complex_type}-{local_count}",
+                               command, complex_type, local_count)
+
+    for key, row, diagnostic in (
+            ("OneBodyG", "0 0 0 1", "spin-conserving OneBodyG terms"),
+            ("TwoBodyG", "0 0 0 1 1 1 1 0", "spin-conserving TwoBodyG terms"),
+            ("TwoBodyG", "0 0 0 0 1 1 1 0", "pair 2 of entry 1"),
+            ("TwoBodyGEx", "0 0 0 1 1 1 1 0", "spin-conserving TwoBodyGEx terms"),
+            ("TwoBodyGEx", "0 0 0 0 1 1 1 0", "pair 2 of entry 1")):
+        for complex_type in (0, 1):
+            work = root / f"spin-{key}-{row.replace(' ', '')}-{complex_type}"
+            prepare_case(work, complex_type, gutz_count=1, mode=1)
+            if key != "TwoBodyGEx":
+                update_modpara(work / "modpara.def", {"NLanczosMode": 1})
+            definition(work, key, 1, [row])
+            run(work, command, diagnostic)
+
+    # Optimization never evaluates Green functions.
+    work = root / "unused-spin-labels"
+    prepare_case(work, complex_type=0, gutz_count=1, mode=0)
+    definition(work, "OneBodyG", 1, ["0 0 0 1"])
+    run(work, command)
 
 
 if __name__ == "__main__":

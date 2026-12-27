@@ -314,21 +314,6 @@ int BFValidateFszDefinitionDetails(void) {
       return 1;
     }
   }
-  for (idx = 0; idx < NCisAjs; idx++) {
-    if (TwoSz != -1 && CisAjsIdx[idx][1] != CisAjsIdx[idx][3]) {
-      fprintf(stderr, "Error: BackFlow FSZ supports only spin-conserving OneBodyG terms "
-                      "(including entries derived from TwoBodyGEx).\n");
-      return 1;
-    }
-  }
-  for (idx = 0; idx < NCisAjsCktAltDC; idx++) {
-    if (TwoSz != -1 &&
-        (CisAjsCktAltDCIdx[idx][1] != CisAjsCktAltDCIdx[idx][3] ||
-         CisAjsCktAltDCIdx[idx][5] != CisAjsCktAltDCIdx[idx][7])) {
-      fprintf(stderr, "Error: BackFlow FSZ supports only spin-conserving TwoBodyG terms.\n");
-      return 1;
-    }
-  }
   for (idx = 0; idx < NBodyGTotalFactors; idx++) {
     if (TwoSz != -1 && NBodyGIdx[idx][1] != NBodyGIdx[idx][3]) {
       fprintf(stderr,
