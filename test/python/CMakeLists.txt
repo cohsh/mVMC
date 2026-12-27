@@ -1036,6 +1036,12 @@ endif()
 # the HPhi FullDiag layout); no MPI variant is needed.
 add_test(NAME Greenr2k_Tool COMMAND ${PYTHON_EXECUTABLE} runtest_greenr2k.py)
 
+set_tests_properties(Greenr2k_Tool PROPERTIES FIXTURES_SETUP greenr2k_output)
+add_test(NAME Analysis_Example COMMAND ${PYTHON_EXECUTABLE}
+         ${CMAKE_SOURCE_DIR}/skills/mvmc-analysis/scripts/check_example.py
+         ${CMAKE_CURRENT_BINARY_DIR}/work/Greenr2k_Tool/normal/output)
+set_tests_properties(Analysis_Example PROPERTIES FIXTURES_REQUIRED greenr2k_output)
+
 add_test(NAME Respack2Wan90_Tool
     COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runtest_respack2wan90.py
             ${CMAKE_SOURCE_DIR}/tool/respack2wan90.py)
@@ -2768,6 +2774,17 @@ endfunction(add_input_acceptance_invalid)
 
 add_test(NAME Input_Reader_Check COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/runtest_check_input.py $<TARGET_FILE:vmc.out>)
+
+if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
+    add_test(NAME FixedState_Experiment COMMAND ${PYTHON_EXECUTABLE}
+             ${CMAKE_CURRENT_SOURCE_DIR}/test_mvmc_experiment.py ${CMAKE_BINARY_DIR})
+    set_tests_properties(FixedState_Experiment PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+endif()
+
+add_test(NAME SamplingDiagnostics_CLI COMMAND ${PYTHON_EXECUTABLE}
+         ${CMAKE_CURRENT_SOURCE_DIR}/test_mvmc_diagnose.py
+         ${CMAKE_SOURCE_DIR}/skills/mvmc-sampling/scripts/diagnose.py
+         $<TARGET_FILE:mvmc_series>)
 
 add_test(NAME Regression_Nonfinite_Comparison
     COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_regression_nonfinite.py)
