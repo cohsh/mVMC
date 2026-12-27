@@ -34,7 +34,7 @@ def check_update(work, pair, local):
                                err_msg=work.name)
 
 
-def check_observables(work, local):
+def check_observables(work, local, ratio=dimer.PAIR):
     summary, hops, occupations = dimer.read_measurement(work, SEED, local)
     d = summary["double_occupancy"]
     if (summary["identity_residual"] > dimer.IDENTITY_TOLERANCE or
@@ -43,10 +43,28 @@ def check_observables(work, local):
     # At each source j, one spin can hop from a separated pair and two
     # from a doublon. The row order in HOPS is by destination, then spin.
     green = hops[:, 0] + 1j * hops[:, 1]
-    expected = (1 - d) * dimer.PAIR + 2 * occupations[::-1] / dimer.PAIR
+    expected = (1 - d) * ratio + 2 * occupations[::-1] / ratio
     np.testing.assert_allclose(green.reshape(2, 2).sum(axis=1), expected, rtol=0,
                                atol=dimer.IDENTITY_TOLERANCE, err_msg=work.name)
     return np.r_[summary["energy"], green, occupations]
+
+
+def run_case(solver, work, pair, procs, cg=None, path=0):
+    # SR-CG supports independent chains only. Split a single
+    # chain over all ranks for fixed-state and direct SR runs.
+    settings = dict(NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
+    if cg is not None:
+        settings.update(NVMCCalMode=0, NSROptItrStep=1, NSROptItrSmp=1,
+                        NSRCG=cg, DSROptStepDt=DT, DSROptStaDel=SHIFT)
+    dimer.prepare(work, 512, SEED, pair_matrix=pair, n_mp_trans=2,
+                  optimize=[0, 0, 0, 1], settings=settings)
+    try:
+        dimer.run(solver, work, procs)
+        if procs:
+            check_mpi_size((work / "run.log").read_text(), procs)
+    except subprocess.CalledProcessError:
+        print(work.name, (work / "run.log").read_text(), file=sys.stderr)
+        raise
 
 
 def exercise(build, directory):
@@ -68,21 +86,7 @@ def exercise(build, directory):
             pair = phase * matrix
             for mode, cg in (("measure", None), ("direct", 0), ("cg", 1)):
                 work = directory / f"{kind}-{label}-{mode}"
-                # SR-CG supports independent chains only. Split a single
-                # chain over all ranks for fixed-state and direct SR runs.
-                settings = dict(NSplitSize=1 if cg else int(procs or 1))
-                if cg is not None:
-                    settings.update(NVMCCalMode=0, NSROptItrStep=1, NSROptItrSmp=1,
-                                    NSRCG=cg, DSROptStepDt=DT, DSROptStaDel=SHIFT)
-                dimer.prepare(work, 512, SEED, pair_matrix=pair, n_mp_trans=2,
-                              optimize=[0, 0, 0, 1], settings=settings)
-                try:
-                    dimer.run(solver, work, procs)
-                    if procs:
-                        check_mpi_size((work / "run.log").read_text(), procs)
-                except subprocess.CalledProcessError:
-                    print(work.name, (work / "run.log").read_text(), file=sys.stderr)
-                    raise
+                run_case(solver, work, pair, procs, cg)
                 if cg is not None:
                     check_update(work, pair, local)
                     continue
@@ -93,6 +97,26 @@ def exercise(build, directory):
                     reference = observed
                 np.testing.assert_allclose(observed, reference, rtol=0,
                                            atol=dimer.IDENTITY_TOLERANCE, err_msg=work.name)
+
+        # For a = 49/64 the blocked ratio 1 - a*(1/a) can round away
+        # from zero. Include exchanges and a two-row move with a zero
+        # component at each end. Check local identities for this new state.
+        work = directory / f"{kind}-cancellation"
+        ratio = 49.0 / 256
+        run_case(solver, work, phase * np.array([[4*ratio, 4], [0, 0]]), procs, path=1)
+        check_observables(work, dimer.reference(ratio)[0], ratio)
+
+        # Both diagonal terms are invertible but cancel in the sum. No
+        # doublon may ever enter the chain. All hopping estimators vanish.
+        work = directory / f"{kind}-node"
+        run_case(solver, work, phase * np.array([[1, 1], [1, -1]]), procs, path=1)
+        # The local energy and its sampled second moment are both zero.
+        # Require the undefined relative variance in exactly column four.
+        row = np.loadtxt(work / "output/zvo_out_001.dat", ndmin=2)
+        np.testing.assert_equal(row, [[0, 0, 0, np.nan, 0, 0]], err_msg=work.name)
+        hops, occupations = dimer.read_correlators(work, SEED)
+        if np.any(hops) or np.any(occupations):
+            raise AssertionError((work.name, hops, occupations))
 
 
 if __name__ == "__main__":

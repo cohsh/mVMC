@@ -53,9 +53,8 @@ def run(solver, work, mpi_procs=None):
                        stderr=subprocess.STDOUT)
 
 
-def read_measurement(work, seed, local):
+def read_correlators(work, seed):
     out = work / "output"
-    energy = one_bin(out / "zvo_out_001.dat")
     green = read_green(out / "zvo_cisajs_001.dat")
     density = parse_nbodyg_output(out / "zvo_NBodyG_001.dat")
     if (not np.array_equal(green[:, :4], HOPS)
@@ -64,20 +63,26 @@ def read_measurement(work, seed, local):
     occupations = np.array([value for n, row, value in density])
     if not np.isfinite(occupations).all() or np.any(occupations.real < 0):
         raise ValueError(f"Invalid double occupancy for seed {seed}")
+    return green[:, -2:], occupations
+
+
+def read_measurement(work, seed, local):
+    energy = one_bin(work / "output/zvo_out_001.dat")
+    green, occupations = read_correlators(work, seed)
     d = float(occupations.real.sum())
-    kinetic = -T * complex(*green[:, -2:].sum(axis=0))
+    kinetic = -T * complex(*green.sum(axis=0))
     # Both identities hold on the very same samples, even for a short chain.
     discrepancy = max(abs(energy - (kinetic + U*d)),
                       abs(energy - ((1-d)*local[0] + d*local[1])),
                       float(np.abs(occupations.imag).max()), d - 1)
     summary = dict(seed=seed, energy=energy, double_occupancy=d, identity_residual=discrepancy)
-    return summary, green[:, -2:], occupations
+    return summary, green, occupations
 
 
-def reference():
+def reference(pair_ratio=PAIR):
     """Exact reference in the covalent singlet and even doublon basis."""
     h = np.array([[0.0, -2*T], [-2*T, U]])
-    psi = np.array([1.0, PAIR])
+    psi = np.array([1.0, pair_ratio])
     action = h @ psi
     trial = float((psi @ action) / (psi @ psi))
     return action / psi, trial, float(np.linalg.eigvalsh(h)[0])
