@@ -50,6 +50,16 @@ measurement. Keep the chain identity and time index when combining estimates.
 
 ## Compare accuracy and cost
 
+Start with the [two-site Hubbard comparison](references/dimer.md) when
+validating fixed-state energies, hopping signs or double occupancy.
+Run the [example](scripts/hubbard_dimer.py) from the repository root with a
+new output directory and a build containing `vmc.out`.
+
+```sh
+OMP_NUM_THREADS=1 python3 skills/mvmc-validation/scripts/hubbard_dimer.py \
+    build dimer-example --samples 512 --seeds 11 23 47 83
+```
+
 For small systems use an enumerated expectation in the fixed trial state
 to test the estimator. Compare the exact ground state separately to assess
 variational quality. Remeasure the saved optimized parameters with independent
