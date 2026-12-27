@@ -5,6 +5,8 @@
 #define BF_FSZ_ROW_BUILD_NEEDS_FULL 1
 #define BF_FSZ_ROW_BUILD_INVALID_ARGUMENT 2
 void UpdateSlaterElm_fcmp();
+void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
+                         const int *eleIdx, int count, int grandCanonical);
 void SlaterElmDiff_fcmp(double complex *srOptO, const double complex ip, int *eleIdx);
 void SlaterElmDiffGC_fcmp(double complex *srOptO, double complex ip,
                          const int *eleIdx, int ncur);

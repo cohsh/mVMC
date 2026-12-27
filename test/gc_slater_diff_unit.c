@@ -1151,6 +1151,49 @@ static void run_spin_pfonly_checks(void) {
   free_antiparallel_fixture();
 }
 
+/* Compare the fixed-Sz derivative with differences of full Pfaffians.
+ * At beta=0 only A03 survives. Pf=0, but dPf/dF12=A03 is nonzero.
+ * Rotation generates the same-spin entries A01 and A23, giving a regular
+ * second component. The two-electron case cannot test a nonempty minor. */
+static void run_canonical_pfonly_checks(void) {
+  const double angles[] = {0.0, 0.5 * acos(-1.0)};
+  const double weights[] = {0.7, 0.3};
+  const int occupied[] = {0, 1, 6, 7};
+  int sites[] = {0, 1, 2, 3};
+  double complex expected[32], actual[32];
+  initialize_antiparallel_fixture(4, 0, 1);
+  extend_antiparallel_spin(2, angles, weights);
+  for (int p = 0; p < NSlater; ++p) Slater[p] = 0.0;
+  Slater[OrbitalIdx[0][1]] = 1.0 + 0.5 * I;
+  Slater[OrbitalIdx[2][3]] = 2.0;
+  Slater[OrbitalIdx[0][3]] = 0.5 + 0.125 * I;
+  const double complex ip = rebuild_overlap(4, occupied);
+  CHECK(PfM[0] == 0.0 && GCQpState[0] == GC_QP_PFONLY &&
+        GCQpState[1] == GC_QP_INVERSE && cabs(ip) > 0.1,
+        "expected one singular spin projection and a nonzero total");
+  for (int d = 0; d < 2 * NSlater; ++d)
+    expected[d] = finite_difference(4, occupied, d / 2, d % 2, 1.0e-5, ip);
+
+  /* GC stores the opposite inverse with a padded leading dimension.
+   * Poison the unavailable inverse and remove all GC caches and flags. */
+  GCComponentRelease();
+  Ne = 2;
+  Nsize = 2 * Ne;
+  for (int i = 0; i < Nsize; ++i) {
+    for (int j = 0; j < Nsize; ++j) {
+      InvM[i * Nsize + j] = NAN;
+      InvM[(Nsize + i) * Nsize + j] = -InvM[(NsizeMax + i) * NsizeMax + j];
+    }
+  }
+  NsizeMax = Nsize;
+  SlaterElmDiff_fcmp(actual, ip, sites);
+  for (int d = 0; d < 2 * NSlater; ++d)
+    CHECK(finite_close(actual[d], expected[d], 2.0e-9 * (1.0 + cabs(expected[d]))),
+          "canonical derivative %d got=(%.17g,%.17g) expected=(%.17g,%.17g)",
+          d, creal(actual[d]), cimag(actual[d]), creal(expected[d]), cimag(expected[d]));
+  free_antiparallel_fixture();
+}
+
 /* Rotated PFONLY cofactors under OpenMP.  F = diag(0,1,2,3) has no
  * antisymmetric part and cc+ss=1, so every rotated component equals
  * [[0,D],[-D,0]] with D = F: Pf = det D = 0 at full filling and the only
@@ -1246,6 +1289,8 @@ int main(int argc, char **argv) {
     run_spin_support_generations();
   } else if (argc > 1 && strcmp(argv[1], "--spin-pfonly") == 0) {
     run_spin_pfonly_checks();
+  } else if (argc > 1 && strcmp(argv[1], "--canonical-pfonly") == 0) {
+    run_canonical_pfonly_checks();
   } else if (argc > 1 && strcmp(argv[1], "--spin-omp") == 0) {
     run_spin_cofactor_omp_audit();
   } else if (argc > 1 && strcmp(argv[1], "--multiqp") == 0) {

@@ -374,6 +374,13 @@ endif()
 if(MPI_FOUND)
     target_link_libraries(gc_slater_diff_unit ${MPI_C_LIBRARIES})
 endif()
+foreach(threads 1 4)
+    add_test(NAME Canonical_SP_SlaterDiff_PFONLY_omp${threads}
+        COMMAND gc_slater_diff_unit --canonical-pfonly)
+    set_tests_properties(Canonical_SP_SlaterDiff_PFONLY_omp${threads} PROPERTIES
+        ENVIRONMENT "OMP_NUM_THREADS=${threads};OMP_DYNAMIC=FALSE"
+        PROCESSORS ${threads})
+endforeach()
 add_test(NAME GCSlaterDiff_Unit COMMAND gc_slater_diff_unit)
 add_test(NAME GCSlaterDiff_Unit_MultiQP COMMAND gc_slater_diff_unit --multiqp)
 add_test(NAME GCSlaterDiff_Unit_MultiQP_OMP4

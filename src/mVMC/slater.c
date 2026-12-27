@@ -29,6 +29,10 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "./include/global.h"
 #include "./include/slater.h"
 #include "./include/gc_spin_support.h"
+#include "./include/gc_component.h"
+#include "./include/gc_size.h"
+#include "./include/matrix_gc.h"
+#include "./include/workspace.h"
 
 #pragma once
 void UpdateSlaterElm_fcmp() {
@@ -103,149 +107,135 @@ void UpdateSlaterElm_fcmp() {
   return;
 }
 
-// Calculating Tr[Inv[M]*D_k(X)]
-void SlaterElmDiff_fcmp(double complex *srOptO, const double complex ip, int *eleIdx) {
-  const int nBuf=NSlater*NQPFull;
-  const int nsize = Nsize;
-  const int ne = Ne;
-  const int nQPFull = NQPFull;
-  const int nMPTrans = NMPTrans; // number of translational operators
-  const int nSlater = NSlater;
-  const int nTrans = NMPTrans * NQPOptTrans; //usually NQPOptTrans=1
-
-  const double complex invIP = 1.0/ip;
-  int msi,msj,ri,rj,ori,orj,tri,trj,sgni,sgnj;
-  int mpidx,spidx,orbidx,qpidx,optidx,i;
-  double complex cs,cc,ss; // including Pf
-  int *xqp,*xqpSgn,*xqpOpt,*xqpOptSgn;
-  double complex *invM,*invM_i;
-
-  int *orbitalIdx_i;
-  int *transOrbIdx; /* transOrbIdx[mpidx][msi][msj] */
-  int *transOrbSgn; /* transOrbSgn[mpidx][msi][msj] */
-  int *tOrbIdx,*tOrbIdx_i;
-  int *tOrbSgn,*tOrbSgn_i;
-  double complex *buf, *buffer;
-  double complex tmp;
-
-  RequestWorkSpaceInt(2*nTrans*Nsize*Nsize);
-  RequestWorkSpaceComplex(NQPFull*NSlater);
-
-  transOrbIdx = GetWorkSpaceInt(nTrans*Nsize*Nsize); /* transOrbIdx[mpidx][msi][msj] */
-  transOrbSgn = GetWorkSpaceInt(nTrans*Nsize*Nsize); /* transOrbSgn[mpidx][msi][msj] */
-  buffer = GetWorkSpaceComplex(NQPFull*NSlater);
-
-  for(i=0;i<nBuf;i++) buffer[i]=0.0;
-
-  #pragma omp parallel for default(shared)                        \
-    private(qpidx,optidx,mpidx,msi,msj,xqp,xqpSgn,xqpOpt,xqpOptSgn,\
-            ri,ori,tri,sgni,rj,orj,trj,sgnj,                       \
-            tOrbIdx,tOrbIdx_i,tOrbSgn,tOrbSgn_i,orbitalIdx_i)
-  #pragma loop noalias
-  for(qpidx=0;qpidx<nTrans;qpidx++) {            // nTran=nMPTrans*NQPOptTrans: usually nMPTrans
-    optidx    = qpidx / nMPTrans;                // qpidx=mpidx+nMPTrans*optidx
-    mpidx     = qpidx % nMPTrans; 
-                                                 // QPOptTrans:     NQPOptTrans* Nsite matrix :  usually NQPOptTrans = 1
-                                                 // QPOptTransSgn:  NQPOptTrans* Nsite matrix :  usually NQPOptTrans = 1 
-    xqpOpt    = QPOptTrans[optidx];              // xqpOpt[]    = QPOptTrans[optidx][]    : usually optidx=0 and not be used
-    xqpOptSgn = QPOptTransSgn[optidx];           // xqpOptSgn[] = QPOptTransSgn[optidx][] : usually optidx=0 and not be used
-    xqp       = QPTrans[mpidx];                  // xqp    =  QPTrans[mpidx][]
-    xqpSgn    = QPTransSgn[mpidx];               // xqpSgn =  QPTransSgn[mpidx][]
-    tOrbIdx   = transOrbIdx + qpidx*nsize*nsize; // tOrbIdx : f_ij
-    tOrbSgn   = transOrbSgn + qpidx*nsize*nsize; // tOrbSgn : sign of f_ij
-    for(msi=0;msi<nsize;msi++) {                 // nsize=2*Ne
-      ri           = eleIdx[msi];                //  ri  : postion where the msi-th electron exists  
-      ori          = xqpOpt[ri];                 // ori  : 
-      tri          = xqp[ori];                   // tri  : 
-      sgni         = xqpSgn[ori]*xqpOptSgn[ri];  // sgni :
-      tOrbIdx_i    = tOrbIdx + msi*nsize;        // 
-      tOrbSgn_i    = tOrbSgn + msi*nsize;        //
-      orbitalIdx_i = OrbitalIdx[tri];            //
-      for(msj=0;msj<nsize;msj++) { //nsize=2*Ne //
-        rj             = eleIdx[msj];           //
-        orj            = xqpOpt[rj];         
-        trj            = xqp[orj];
-        sgnj           = xqpSgn[orj]*xqpOptSgn[rj];
-        tOrbIdx_i[msj] = orbitalIdx_i[trj];
-        tOrbSgn_i[msj] = sgni*sgnj*OrbitalSgn[tri][trj];
-      }
+/* Contract d Pf / d A with d A / d F. For the fixed-Sz inverse convention
+ * the first factor is -Pf(A) A^{-1} in row-major order. A cofactor matrix
+ * already contains this product, including its finite value at Pf(A) = 0. */
+static void contractSlaterComponent(int qp, int count, int stride, int general,
+                                    const int *spin, const int *mapped,
+                                    const int *sign, const double complex *matrix,
+                                    double complex scale, double complex *buffer) {
+  const int offset = (qp / NSPGaussLeg) * count;
+  const int *site = mapped + offset;
+  const int *phase = sign + offset;
+  double complex *out = buffer + (size_t)qp * NSlater;
+  double complex alpha[2][2] = {{scale, scale}, {scale, scale}};
+  if (!general) {
+    /* Coefficients of the direct F_ij term in UpdateSlaterElm_fcmp.
+     * The transposed contribution cancels the 1/2 in d log Pf. */
+    const int s = qp % NSPGaussLeg;
+    alpha[0][0] = -scale * creal(SPGLCosSin[s]);
+    alpha[0][1] =  scale * creal(SPGLCosCos[s]);
+    alpha[1][0] = -scale * creal(SPGLSinSin[s]);
+    alpha[1][1] =  scale * creal(SPGLCosSin[s]);
+  }
+  for (int i = 0; i < count; ++i) {
+    const int *index = OrbitalIdx[site[i]];
+    const int *orbitalSign = OrbitalSgn[site[i]];
+    const double complex *row = matrix + (size_t)i * stride;
+    const double complex *coefficient = alpha[spin[i]];
+    for (int j = 0; j < count; ++j) {
+      const int t = site[j];
+      out[index[t]] += row[j] * coefficient[spin[j]] *
+                       (double)(phase[i] * phase[j] * orbitalSign[t]);
     }
   }
-// calculating Tr(X^{-1}*dX/df_{msi,msj})=-2*alpha(sigma(msi),sigma(msj))(X^{-1})_{msi,msj}
-  #pragma omp parallel for default(shared)        \
-    private(qpidx,mpidx,spidx,cs,cc,ss,                   \
-            tOrbIdx,tOrbSgn,invM,buf,msi,msj,             \
-            tOrbIdx_i,tOrbSgn_i,invM_i,orbidx)
-  #pragma loop noalias
-  for(qpidx=0;qpidx<nQPFull;qpidx++) { // nQPFull = NQPFix * NQPOptTrans: usually = NSPGaussLeg * NMPTrans
-    mpidx = qpidx / NSPGaussLeg;       // qpidx   = NSPGaussLeg*mpidx + spidx
-    spidx = qpidx % NSPGaussLeg;
+}
 
-    cs = PfM[qpidx] * SPGLCosSin[spidx]; // spin rotation + PfM
-    cc = PfM[qpidx] * SPGLCosCos[spidx]; // spin rotation + PfM
-    ss = PfM[qpidx] * SPGLSinSin[spidx]; // spin rotation + PfM
+void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
+                         const int *eleIdx, int count, int grandCanonical) {
+  const int general = grandCanonical && iFlgOrbitalGeneral;
+  const int stride = grandCanonical ? NsizeMax : count;
+  const int translations = NQPFull / NSPGaussLeg;
+  const int mapSize = GCCheckedSizeToInt(GCCheckedMulSize(translations, count),
+                                         "Slater translation map");
+  const int intCount = GCCheckedSizeToInt(
+      GCCheckedMulSize(2, GCCheckedAddSize(mapSize, count)), "Slater index workspace");
+  const int bufferCount = GCCheckedSizeToInt(GCCheckedMulSize(NQPFull, NSlater),
+                                             "Slater derivative buffer");
+  const double complex invIP = 1.0 / ip;
+  for (int k = 0; k < NSlater; ++k) {
+    srOptO[2*k] = 0.0;
+    srOptO[2*k+1] = 0.0;
+  }
+  if (!count || !NSlater) return;
 
-    tOrbIdx = transOrbIdx + mpidx*nsize*nsize; // tOrbIdx[msi][msj] = transOrbIdx[mpidx][msi][msj]
-    tOrbSgn = transOrbSgn + mpidx*nsize*nsize; // tOrbSgn[msi][msj] = transOrbSgn[mpidx][msi][msj]
-    invM    = InvM        + qpidx*Nsize*Nsize; // invM  M^-1 and PfM, InvM: NQPFull*(Nsize*Nsize)+PfM
-    buf     = buffer      + qpidx*NSlater;     // buf   fij, buffer: NSlater*NQPFull
-
-    #pragma loop norecurrence
-    for(msi=0;msi<ne;msi++) {
-      tOrbIdx_i = tOrbIdx + msi*nsize;         // tOrbIdx_i[] = tOrbIdx[msi][msj]
-      tOrbSgn_i = tOrbSgn + msi*nsize;         // tOrbSgn_i[] = tOrbSgn[msi][msj]
-      invM_i    = invM + msi*nsize;            // invM[]      = invM[msi][]
-      for(msj=0;msj<ne;msj++) {                // up-up
-        /* si=0 sj=0*/
-        orbidx       = tOrbIdx_i[msj];         // 
-        buf[orbidx] += invM_i[msj]*cs*tOrbSgn_i[msj]; // invM[msi][msj]
-      }
-      for(msj=ne;msj<nsize;msj++) {            // up-down
-        /* si=0 sj=1*/
-        orbidx       = tOrbIdx_i[msj];
-        buf[orbidx] -= invM_i[msj]*cc*tOrbSgn_i[msj];
-      }
-    }
-    #pragma loop norecurrence
-    for(msi=ne;msi<nsize;msi++) { 
-      tOrbIdx_i = tOrbIdx + msi*nsize;
-      tOrbSgn_i = tOrbSgn + msi*nsize;
-      invM_i = invM + msi*nsize;
-      for(msj=0;msj<ne;msj++) {    // down-up
-        /* si=1 sj=0*/
-        orbidx = tOrbIdx_i[msj];
-        buf[orbidx] += invM_i[msj]*ss*tOrbSgn_i[msj];
-      }
-      for(msj=ne;msj<nsize;msj++) {// down-down
-        /* si=1 sj=1*/
-        orbidx = tOrbIdx_i[msj];
-        buf[orbidx] -= invM_i[msj]*cs*tOrbSgn_i[msj];
-      }
+  /* Translate each occupied spin-orbital once per spatial operation.
+   * The map is shared by all spin angles and all derivative directions. */
+  RequestWorkSpaceInt(intCount);
+  int *spin = GetWorkSpaceInt(count);
+  int *occupied = GetWorkSpaceInt(count);
+  int *mapped = GetWorkSpaceInt(mapSize);
+  int *sign = GetWorkSpaceInt(mapSize);
+  for (int i = 0; i < count; ++i) {
+    spin[i] = grandCanonical ? eleIdx[i] / Nsite : i >= Ne;
+    occupied[i] = grandCanonical ? eleIdx[i] : eleIdx[i] + spin[i] * Nsite;
+  }
+#pragma omp parallel for if(translations > 1)
+  for (int t = 0; t < translations; ++t) {
+    const int opt = t / NMPTrans;
+    const int mp = t % NMPTrans;
+    for (int i = 0; i < count; ++i) {
+      const int r = occupied[i] - spin[i] * Nsite;
+      const int x = QPOptTrans[opt][r];
+      mapped[t * count + i] = QPTrans[mp][x] + (general ? spin[i] * Nsite : 0);
+      sign[t * count + i] = QPOptTransSgn[opt][r] * QPTransSgn[mp][x];
     }
   }
 
-  /* store SROptO[] */
-  for(orbidx=0;orbidx<nSlater;orbidx++) {
-    srOptO[2*orbidx]   = 0.0+0.0*I; // 0
-    srOptO[2*orbidx+1] = 0.0+0.0*I; // 0
-  }
-  #pragma loop noalias
-  for(qpidx=0;qpidx<nQPFull;qpidx++) {
-    tmp = QPFullWeight[qpidx];
-    buf = buffer + qpidx*nSlater;
-    for(orbidx=0;orbidx<nSlater;orbidx++) {
-      srOptO[2*orbidx]   += tmp * buf[orbidx];   //real      TBC
-      srOptO[2*orbidx+1] += tmp * buf[orbidx]*I; //imaginary TBC
-      //printf("Re DEBUG: tmp=%lf :orbidx=%d srOptO=%lf %lf invIP=%lf %lf \n",tmp,orbidx,creal(srOptO[2*orbidx]),cimag(srOptO[2*orbidx]),creal(invIP),cimag(invIP));
-      //printf("Im DEBUG:orbidx=%d srOptO=%lf %lf invIP=%lf %lf \n",orbidx,creal(srOptO[2*orbidx+1]),cimag(srOptO[2*orbidx+1]),creal(invIP),cimag(invIP));
+  int needGradient = grandCanonical;
+  for (int q = 0; q < NQPFull && !needGradient; ++q)
+    needGradient = PfM[q] == 0.0;
+  const int gradientCount = needGradient ? GCCheckedSizeToInt(
+      GCCheckedMulSize(count, stride), "Slater cofactor matrix") : 0;
+  RequestWorkSpaceComplex(GCCheckedSizeToInt(
+      GCCheckedAddSize(bufferCount, gradientCount), "Slater derivative workspace"));
+  double complex *buffer = GetWorkSpaceComplex(bufferCount);
+  for (int i = 0; i < bufferCount; ++i) buffer[i] = 0.0;
+
+  if (!grandCanonical) {
+#pragma omp parallel for
+    for (int q = 0; q < NQPFull; ++q) {
+      if (PfM[q] == 0.0) continue;
+      const double complex *inverse = InvM + (size_t)q * count * count;
+      contractSlaterComponent(q, count, stride, general, spin, mapped, sign,
+                              inverse, -PfM[q], buffer);
     }
   }
-  for(orbidx=0;orbidx<nSlater;orbidx++) {
-    srOptO[2*orbidx]   *= invIP;
-    srOptO[2*orbidx+1] *= invIP;
+  if (needGradient) {
+    /* One matrix suffices. The cofactor expansion parallelizes over minors. */
+    double complex *gradient = GetWorkSpaceComplex(gradientCount);
+    for (int q = 0; q < NQPFull; ++q) {
+      if (!grandCanonical && PfM[q] != 0.0) continue;
+      const int status = grandCanonical
+          ? GCComponentGradient(q, q, count, occupied, gradient, GCComponentThreadCache())
+          : SlaterComponentCofactors(q, count, occupied, gradient, stride, NULL);
+      if (status != GC_MALL_OK) {
+        fprintf(stderr, "Error: Slater derivative failed at qp=%d (status=%d).\n",
+                q, status);
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+      }
+      contractSlaterComponent(q, count, stride, general, spin, mapped, sign,
+                              gradient, 1.0, buffer);
+    }
   }
 
+  /* Preserve projection order independently of the OpenMP schedule. */
+  for (int q = 0; q < NQPFull; ++q) {
+    const double complex *row = buffer + (size_t)q * NSlater;
+    for (int k = 0; k < NSlater; ++k) {
+      const double complex value = QPFullWeight[q] * row[k];
+      srOptO[2*k] += value;
+      srOptO[2*k+1] += value * I;
+    }
+  }
+  for (int k = 0; k < NSlater; ++k) {
+    srOptO[2*k] *= invIP;
+    srOptO[2*k+1] *= invIP;
+  }
   ReleaseWorkSpaceInt();
   ReleaseWorkSpaceComplex();
-  return;
+}
+
+void SlaterElmDiff_fcmp(double complex *srOptO, const double complex ip, int *eleIdx) {
+  ProjectedSlaterDiff(srOptO, ip, eleIdx, Nsize, 0);
 }
