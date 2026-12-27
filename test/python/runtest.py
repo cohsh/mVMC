@@ -7,7 +7,7 @@ import subprocess
 
 import numpy as np
 
-from regression import prepare_expert, mpi_command
+from regression import check_mpi_size, prepare_expert, mpi_command
 
 
 def read_vector(path):
@@ -76,9 +76,7 @@ def main():
                                 universal_newlines=True)
         print(result.stdout, end="")
         result.check_returncode()
-        sizes = [line for line in result.stdout.splitlines() if line.startswith("MVMC_MPI_SIZE ")]
-        if sizes != ["MVMC_MPI_SIZE {}".format(args.ranks)]:
-            raise AssertionError("Expected {} MPI ranks, observed {}".format(args.ranks, sizes))
+        check_mpi_size(result.stdout, args.ranks)
     else:
         subprocess.check_call(command, cwd=str(work))
     compare(work / "output", data / "ref", args.mode, args.ranks)

@@ -44,6 +44,13 @@ def read_time(path):
     return rows
 
 
+def check_mpi_size(output, ranks):
+    """Require a single report from rank zero of the intended communicator."""
+    sizes = [line for line in output.splitlines() if line.startswith("MVMC_MPI_SIZE ")]
+    if sizes != ["MVMC_MPI_SIZE {}".format(ranks)]:
+        raise AssertionError("Expected {} MPI ranks, observed {}".format(ranks, sizes))
+
+
 def mpi_command(procs, command):
     configured = os.environ.get("MVMC_MPIEXEC")
     if configured:

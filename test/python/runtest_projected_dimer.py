@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-validation/scripts"))
 import hubbard_dimer as dimer
 from mvmc_data import read_table
+from regression import check_mpi_size
 
 
 SEED = 11
@@ -51,6 +52,8 @@ def check_observables(work, local):
 def exercise(build, directory):
     solver = build / "src/mVMC/vmc.out"
     procs = os.environ.get("MVMC_MPI_PROCS")
+    if procs:
+        os.environ["MVMC_TEST_REPORT_SIZE"] = "1"
     local, _, _ = dimer.reference()
     # Identity plus site exchange projects all inputs to the same pair
     # state. The mixed case crosses the singular boundary on each hop.
@@ -75,6 +78,8 @@ def exercise(build, directory):
                               optimize=[0, 0, 0, 1], settings=settings)
                 try:
                     dimer.run(solver, work, procs)
+                    if procs:
+                        check_mpi_size((work / "run.log").read_text(), procs)
                 except subprocess.CalledProcessError:
                     print(work.name, (work / "run.log").read_text(), file=sys.stderr)
                     raise
