@@ -30,6 +30,7 @@ which follows "The BSD 3-Clause License".
 #define _SRC_VMCMAKE_REAL
 
 #include "global.h"
+#include "metropolis.h"
 #include "slater.h"
 #include "matrix.h"
 #include "pfupdate_real.h"
@@ -63,6 +64,29 @@ static double logSamplingWeightPf_real(double *const pfM, const int qpStart,
   return CalculateLogIP_real(pfM, qpStart, qpEnd, comm);
 }
 
+/* The real sampler can use a guide and post-accept repair. The standard
+ * complex sampler uses the projected amplitude and the full RBM log. */
+static int AcceptCanonicalProposal(CanonicalProposal *proposal,
+    UpdateType type, double complex old_log, int out_step, int in_step) {
+  const int one = type == HOPPING || type == SPINHOPPING;
+  const int timer = one ? 62 : 67;
+  StartTimer(timer);
+  proposal->log_ip = proposal->pf_real
+      ? logSamplingWeightPf_real(proposal->pf_real, proposal->start,
+                                 proposal->end, proposal->comm)
+      : CalculateLogIP_fcmp(proposal->pf_complex, proposal->start,
+                            proposal->end, proposal->comm);
+  StopTimer(timer);
+
+  double complex ratio = LogProjRatio(proposal->projection, TmpEleProjCnt);
+  if (FlagRBM) ratio += LogRBMRatio(proposal->rbm, TmpRBMCnt);
+  const double draw = genrand_real2();
+  if (proposal->pf_real && type != PAIRHOPPING)
+    return SamplerRepairProposal(out_step, in_step, one ? 1 : 2,
+        creal(old_log), creal(proposal->log_ip), creal(ratio), draw);
+  return MetropolisAccept(old_log, proposal->log_ip, ratio, draw);
+}
+
 void VMCMakeSample_real(MPI_Comm comm) {
   int outStep, nOutStep;
   int inStep, nInStep;
@@ -71,7 +95,6 @@ void VMCMakeSample_real(MPI_Comm comm) {
   int nAccept = 0;
   int recomputeInfo = 0;
   int accepted, rebuiltAccepted;
-  double uniform;
   int sample;
 
   double logIpOld, logIpNew; /* logarithm of inner product <phi|L|x> */ // is this ok ? TBC
@@ -79,54 +102,14 @@ void VMCMakeSample_real(MPI_Comm comm) {
   double complex rbmCntNew[
       NRBM_PhysLayerIdx + Nneuron > 0 ? NRBM_PhysLayerIdx + Nneuron : 1];
   double pfMNew_real[NQPFull];
-  double x, w; // TBC x will be complex number
 
-  int qpStart, qpEnd;
-  int rejectFlag;
-  int rank, size;
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-
-  SplitLoop(&qpStart, &qpEnd, NQPFull, rank, size);
-
-
-  StartTimer(30);
-  if (BurnFlag == 0) {
-    makeInitialSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt,
-                      qpStart, qpEnd, comm);
-    if (FlagRBM) MakeRBMCnt(TmpRBMCnt, TmpEleNum);
-  } else {
-    copyFromBurnSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
-    if (FlagRBM) MakeRBMCnt(TmpRBMCnt, TmpEleNum);
-  }
-
+  int rejectFlag, rank;
+  CanonicalProposal proposal = BeginCanonicalSample(comm, &rank, projCntNew,
+      rbmCntNew, pfMNew_real, NULL);
+  const int qpStart = proposal.start, qpEnd = proposal.end;
 #ifdef _pf_block_update
-  /* PfM and InvM use local QP indices; SlaterElm uses global indices. */
   const int qpNum = qpEnd - qpStart;
-  void *pfOrbital[qpNum > 0 ? qpNum : 1];
-  void *pfUpdator[qpNum > 0 ? qpNum : 1];
-  // Read block size from input.
-  const char *optBlockSize = getenv("VMC_BLOCK_UPDATE_SIZE");
-  if (optBlockSize)
-    NBlockUpdateSize = atoi(optBlockSize);
-  // Fall back to default if input is invalid.
-  if (NBlockUpdateSize < 1 || NBlockUpdateSize > 100)
-    if (NExUpdatePath == 0)
-      NBlockUpdateSize = 2;
-    else
-      NBlockUpdateSize = 20;
-
-  // Set one universal EleSpn.
-  for (mi=0; mi<Ne;  mi++) EleSpn[mi] = 0;
-  for (mi=Ne;mi<Ne*2;mi++) EleSpn[mi] = 1;
-  // Initialize.
-  updated_tdi_v_init_d(qpNum, Nsite, Nsite2, Nsize,
-                       SlaterElm_real + (size_t)qpStart*Nsite2*Nsite2, Nsite2*Nsite2,
-                       InvM_real, Nsize*Nsize,
-                       TmpEleIdx, EleSpn,
-                       NBlockUpdateSize,
-                       pfUpdator, pfOrbital);
-  updated_tdi_v_get_pfa_d(qpNum, PfM_real, pfUpdator);
+  void **pfUpdator = proposal.updator;
 #else
   recomputeInfo = CalculateMAll_real(TmpEleIdx, qpStart, qpEnd);
 #endif
@@ -140,19 +123,7 @@ void VMCMakeSample_real(MPI_Comm comm) {
     makeInitialSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt,
                       qpStart, qpEnd, comm);
     if (FlagRBM) MakeRBMCnt(TmpRBMCnt, TmpEleNum);
-#ifdef _pf_block_update
-    // Clear and reinitialize.
-    updated_tdi_v_free_d(qpNum, pfUpdator, pfOrbital);
-    updated_tdi_v_init_d(qpNum, Nsite, Nsite2, Nsize,
-                         SlaterElm_real + (size_t)qpStart*Nsite2*Nsite2, Nsite2*Nsite2,
-                         InvM_real, Nsize*Nsize,
-                         TmpEleIdx, EleSpn,
-                         NBlockUpdateSize,
-                         pfUpdator, pfOrbital);
-    updated_tdi_v_get_pfa_d(qpNum, PfM_real, pfUpdator);
-#else
-    recomputeInfo = CalculateMAll_real(TmpEleIdx, qpStart, qpEnd);
-#endif
+    recomputeInfo = RebuildCanonicalMatrices(&proposal);
     //printf("DEBUG: maker2: PfM=%lf\n",creal(PfM[0]));
     logIpOld = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
     SamplerRepairCurrent(-1, -1, 0, beforeRemake, logIpOld, "check-after-remake");
@@ -212,24 +183,9 @@ void VMCMakeSample_real(MPI_Comm comm) {
         //printf("DEBUG: out %d in %d pfMNew=%lf \n",outStep,inStep,creal(pfMNew[0]));
         StopTimer(61);
 
-        StartTimer(62);
-        /* calculate inner product <phi|L|x> */
-        //logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        logIpNew = logSamplingWeightPf_real(pfMNew_real, qpStart, qpEnd, comm);
-        StopTimer(62);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        if (FlagRBM) {
-          x += creal(LogRBMRatio(rbmCntNew, TmpRBMCnt));
-        }
-        w = exp(2.0 * (x + (logIpNew - logIpOld)));
-        uniform = genrand_real2();
-        accepted = Sr.enabled ? SamplerRepairLogAccept(logIpOld, logIpNew, x, uniform)
-                              : (isfinite(w) && w > uniform);
-        SamplerRepairProposal(outStep, inStep, 1, logIpOld, logIpNew, x, w, accepted);
-
+        accepted = AcceptCanonicalProposal(&proposal, updateType, logIpOld, outStep, inStep);
         if (accepted) { /* provisional accept; commit counts only after recovery */
+          logIpNew = creal(proposal.log_ip);
           rebuiltAccepted = 0;
           SamplerRepairAcceptPre(pfMNew_real);
           StartTimer(63);
@@ -319,25 +275,9 @@ void VMCMakeSample_real(MPI_Comm comm) {
         CalculateNewPfMTwo2_real(mi, s, mj, t, pfMNew_real, TmpEleIdx, qpStart, qpEnd);
 #endif
         StopTimer(66);
-        StartTimer(67);
-
-        /* calculate inner product <phi|L|x> */
-        logIpNew = logSamplingWeightPf_real(pfMNew_real, qpStart, qpEnd, comm);
-
-        StopTimer(67);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        if (FlagRBM) {
-          x += creal(LogRBMRatio(rbmCntNew, TmpRBMCnt));
-        }
-        w = exp(2.0 * (x + (logIpNew - logIpOld))); //TBC
-        uniform = genrand_real2();
-        accepted = Sr.enabled ? SamplerRepairLogAccept(logIpOld, logIpNew, x, uniform)
-                              : (isfinite(w) && w > uniform);
-        SamplerRepairProposal(outStep, inStep, 2, logIpOld, logIpNew, x, w, accepted);
-
+        accepted = AcceptCanonicalProposal(&proposal, updateType, logIpOld, outStep, inStep);
         if (accepted) { /* provisional accept; commit counts only after recovery */
+          logIpNew = creal(proposal.log_ip);
           rebuiltAccepted = 0;
           SamplerRepairAcceptPre(pfMNew_real);
           StartTimer(68);
@@ -384,93 +324,18 @@ void VMCMakeSample_real(MPI_Comm comm) {
         }
         StopTimer(33);
 
-      } else if (updateType == PAIRHOPPING) { /* pair hopping (doublon-only) */
-        Counter[2]++;
-
-        StartTimer(31);
-        makeCandidate_pairhopping(&mi, &mj, &ri, &rj, &rejectFlag,
-                                  TmpEleIdx, TmpEleCfg);
-        StopTimer(31);
-
-        if (rejectFlag) continue;
-
-        StartTimer(33);
-        StartTimer(65);
-
-        /* Up electron mi hops from ri to rj */
-        updateEleConfig(mi, ri, rj, 0, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, 0, projCntNew, TmpEleProjCnt, TmpEleNum);
-        /* Down electron mj hops from ri to rj */
-        updateEleConfig(mj, ri, rj, 1, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, 1, projCntNew, projCntNew, TmpEleNum);
-
-        StopTimer(65);
-        StartTimer(66);
-
-#ifdef _pf_block_update
-        updated_tdi_v_push_pair_d(qpNum,
-                                  rj+0*Nsite, mi+0*Ne,
-                                  rj+1*Nsite, mj+1*Ne,
-                                  1, pfUpdator);
-        updated_tdi_v_get_pfa_d(qpNum, pfMNew_real, pfUpdator);
-#else
-        CalculateNewPfMTwo2_real(mi, 0, mj, 1, pfMNew_real, TmpEleIdx, qpStart, qpEnd);
-#endif
-        StopTimer(66);
-        StartTimer(67);
-
-        /* calculate inner product <phi|L|x> */
-        logIpNew = logSamplingWeightPf_real(pfMNew_real, qpStart, qpEnd, comm);
-        StopTimer(67);
-
-        /* Metropolis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        w = exp(2.0 * (x + (logIpNew - logIpOld)));
-        if (!isfinite(w)) w = -1.0; /* should be rejected */
-
-        if (w > genrand_real2()) { /* accept */
-          StartTimer(68);
-#ifdef _pf_block_update
-          updated_tdi_v_get_pfa_d(qpNum, PfM_real, pfUpdator);
-#else
-          UpdateMAllTwo_real(mi, 0, mj, 1, ri, ri, TmpEleIdx, qpStart, qpEnd);
-#endif
-          StopTimer(68);
-
-          for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-          logIpOld = logIpNew;
+      } else if (updateType == PAIRHOPPING) {
+        if (AttemptPairHop(&proposal, logIpOld)) {
+          logIpOld = creal(proposal.log_ip);
           nAccept++;
-          Counter[3]++;
-        } else { /* reject */
-#ifdef _pf_block_update
-          StartTimer(66);
-          updated_tdi_v_pop_d(qpNum, 0, pfUpdator);
-          updated_tdi_v_pop_d(qpNum, 0, pfUpdator);
-          StopTimer(66);
-#endif
-          revertEleConfig(mj, ri, rj, 1, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          revertEleConfig(mi, ri, rj, 0, TmpEleIdx, TmpEleCfg, TmpEleNum);
         }
-        StopTimer(33);
       }
 
       if (nAccept > Nsite) {
         const double beforeFullRecompute = logIpOld;
         // Recalculate PfM and InvM.
         StartTimer(34);
-#ifdef _pf_block_update
-        // Clear and reinitialize.
-        updated_tdi_v_free_d(qpNum, pfUpdator, pfOrbital);
-        updated_tdi_v_init_d(qpNum, Nsite, Nsite2, Nsize,
-                             SlaterElm_real + (size_t)qpStart*Nsite2*Nsite2, Nsite2*Nsite2,
-                             InvM_real, Nsize*Nsize,
-                             TmpEleIdx, EleSpn,
-                             NBlockUpdateSize,
-                             pfUpdator, pfOrbital);
-        updated_tdi_v_get_pfa_d(qpNum, PfM_real, pfUpdator);
-#else
-        recomputeInfo = CalculateMAll_real(TmpEleIdx, qpStart, qpEnd);
-#endif
+        recomputeInfo = RebuildCanonicalMatrices(&proposal);
         //printf("DEBUG: maker3: PfM=%lf\n",creal(PfM[0]));
         logIpOld = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
         SamplerRepairCurrent(outStep, inStep, 0, beforeFullRecompute, logIpOld, "check-after-full-recompute");
@@ -498,7 +363,8 @@ void VMCMakeSample_real(MPI_Comm comm) {
 
 #ifdef _pf_block_update
   // Free-up updator space.
-  updated_tdi_v_free_d(qpNum, pfUpdator, pfOrbital);
+  ReleaseSamplerBlocks(qpNum, 1, pfUpdator);
+  free(pfUpdator);
 #endif
 
   return;

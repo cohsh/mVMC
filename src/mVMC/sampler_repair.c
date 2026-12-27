@@ -6,10 +6,12 @@
  */
 #ifndef MVMC_SAMPLER_REPAIR_C
 #define MVMC_SAMPLER_REPAIR_C
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "include/metropolis.h"
 
 #define SAMPLER_REPAIR_GROWTH 1000.0
 #define SAMPLER_REPAIR_EVENT_LIMIT_PER_KIND 4
@@ -236,17 +238,24 @@ static void SamplerRepairRecompute(void) {
   memcpy(Sr.floor, Sr.reference, (size_t)Sr.n * sizeof(double));
 }
 
-static void SamplerRepairProposal(int out_step, int in_step, int move,
-    double old_log, double proposed_log, double projection_ratio, double ratio, int accepted) {
+static int SamplerRepairProposal(int out_step, int in_step, int move,
+    double old_log, double proposed_log, double projection_ratio, double draw) {
+  const MVMCMetropolisDecision decision =
+      MetropolisLogDecision(old_log, proposed_log, projection_ratio, 1.0, draw);
   Sr.out_step = out_step; Sr.in_step = in_step; Sr.move = move;
-  if (!Sr.logging) return;
+  if (!Sr.logging) return decision.accepted;
+  /* The linear ratio is a diagnostic only. Avoid raising an overflow
+   * exception when reporting a value outside the range of double. */
+  const double ratio = decision.log_ratio > logl(DBL_MAX) ? INFINITY :
+                       (double)expl(decision.log_ratio);
   Sr.proposal_zero += proposed_log == -INFINITY;
   Sr.ratio_underflow += ratio == 0.0 && isfinite(old_log) &&
       isfinite(proposed_log) && isfinite(projection_ratio);
   Sr.ratio_nonfinite += !isfinite(ratio);
   if (proposed_log == -INFINITY || ratio == 0.0 || !isfinite(ratio))
     SamplerRepairEvent("proposal", -1, 0, old_log, proposed_log, projection_ratio,
-                      ratio, 0.0, 0.0, 0, accepted ? "accept-log" : "reject");
+                      ratio, 0.0, 0.0, 0, decision.accepted ? "accept-log" : "reject");
+  return decision.accepted;
 }
 
 static void SamplerRepairCurrent(int out_step, int in_step, int move,
@@ -255,22 +264,6 @@ static void SamplerRepairCurrent(int out_step, int in_step, int move,
   if (!Sr.logging || (isfinite(before) && isfinite(after))) return;
   Sr.current_nonfinite += !isfinite(after);
   SamplerRepairEvent("current", -1, 0, before, after, 0.0, 0.0, 0.0, 0.0, 0, action);
-}
-
-/* Compare in log space: positive overflow is acceptance, not NaN rejection.
- * The caller draws one uniform variate even for deterministic decisions. */
-static int SamplerRepairLogAccept(double old_log, double proposed_log,
-                                  double projection_ratio, double uniform) {
-  double half_log_ratio;
-  if (!isfinite(old_log) || !isfinite(projection_ratio) ||
-      !isfinite(proposed_log)) return 0;
-  half_log_ratio = projection_ratio + (proposed_log - old_log);
-  if (isnan(half_log_ratio)) return 0;
-  if (half_log_ratio >= 0.0) return 1;
-  /* Finite input logs represent positive weights even if their subtraction
-   * overflows. genrand_real2 can return zero; the true zero was rejected above. */
-  if (uniform == 0.0) return 1;
-  return 0.5 * log(uniform) < half_log_ratio;
 }
 
 static void SamplerRepairRecoveryFailure(double before, double after, int info,

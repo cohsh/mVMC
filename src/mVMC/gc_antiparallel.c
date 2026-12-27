@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "include/gc_antiparallel.h"
+#include "include/metropolis.h"
 
 int GCAntiEnabled(const int grandCanonical, const int orbitalGeneral) {
   return grandCanonical != 0 && orbitalGeneral == 0;
@@ -249,24 +250,9 @@ int GCAntiValidateConfig(const int *eleIdx, const int *eleCfg,
 int GCAntiAcceptLog(const double complex oldLog, const double complex newLog,
                     const double logProjRatio, const double proposalRatio,
                     const double draw, int *accepted) {
-  long double logWeight;
   if (accepted == NULL) return 1;
-  *accepted = 0;
-  if (!isfinite(creal(oldLog)) || !isfinite(cimag(oldLog)) ||
-      !isfinite(cimag(newLog)) || !isfinite(logProjRatio) ||
-      !isfinite(proposalRatio) || proposalRatio <= 0.0 || !isfinite(draw) ||
-      draw < 0.0 || draw >= 1.0) {
-    return 1;
-  }
-  /* A vanishing candidate amplitude is a legitimate rejection. */
-  if (creal(newLog) == -INFINITY) return 0;
-  if (!isfinite(creal(newLog))) return 1;
-  logWeight = 2.0L * ((long double)logProjRatio +
-                      (long double)creal(newLog) -
-                      (long double)creal(oldLog)) +
-              logl((long double)proposalRatio);
-  if (isnan(logWeight)) return 1;
-  *accepted = logWeight >= 0.0L || draw == 0.0 ||
-              logl((long double)draw) < logWeight;
-  return 0;
+  const MVMCMetropolisDecision decision =
+      MetropolisLogDecision(oldLog, newLog, logProjRatio, proposalRatio, draw);
+  *accepted = decision.accepted;
+  return !decision.valid;
 }

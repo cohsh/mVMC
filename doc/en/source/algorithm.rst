@@ -852,6 +852,26 @@ program, the one-body and two-body Green functions are calculated based
 on this expression.
 
 
+Metropolis acceptance in log space
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a move from :math:`x` to :math:`y`, the canonical and grand-canonical
+samplers compare a uniform draw :math:`u\in[0,1)` with the weight ratio in
+log space. For a nonzero candidate and :math:`u>0`, the acceptance condition is
+
+.. math::
+
+   \log u < 2 \left(\log |\Psi(y)| - \log |\Psi(x)|\right)
+            + \log \frac{q(x\mid y)}{q(y\mid x)} .
+
+Here :math:`|\Psi|` is the square root of the sampling weight, including any
+guide. The proposal probabilities :math:`q` cancel for symmetric moves.
+This comparison accepts a large positive log ratio even if exponentiation
+would overflow. A zero draw accepts every positive ratio, including one
+that would underflow. A candidate with zero amplitude is always rejected.
+Invalid inputs such as a NaN or a positive infinite log amplitude cannot
+produce an acceptance.
+
 Selective repair in the first-Lanczos sampler
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -862,22 +882,22 @@ repair in legacy first-Lanczos energy measurements (``NVMCCalMode=1``,
 ``NSplitSize=1``, ``NExUpdatePath=1``).
 A positive ``DLanczosGuideEps`` disables automatic repair and its drift log.
 Explicitly requesting either with a guide is an input error, because the
-guide samples a different weight. Other paths retain their existing behavior.
+guide samples a different weight.
 
 After an accepted hop or exchange, the sampler rebuilds only projection
 components whose normalized Pfaffian magnitude has grown by more than
 1000 relative to its reference, the previous configuration, or the minimum
 since its last repair. It then updates the stored sampling weight.
 A component with a zero reference is also rebuilt.
-The provisional accept decision uses the existing proposal evaluation, with
-log-space comparison when repair is enabled. This repair
-adds no high-order Hamiltonian evaluation and does not clip or discard
-samples. Small residual drift and physical heavy tails may remain.
+The provisional decision uses the same log-space comparison with or
+without repair. Repair adds no high-order Hamiltonian evaluation and does
+not clip or discard samples. Small residual drift and physical heavy tails
+may remain.
 
-The following environment settings are read once on MPI world rank zero
-and broadcast to all ranks:
+Rank zero of each calculation group reads the following settings once
+and broadcasts them within that group.
 
-* ``MVMC_SAMPLER_REPAIR=0`` disables repair to reproduce the previous path.
+* ``MVMC_SAMPLER_REPAIR=0`` disables component repair and recovery.
 * ``MVMC_SAMPLER_REPAIR=1`` requires repair; an unsupported calculation is
   rejected before sampling. When unset, repair is automatic only for the
   supported path above.
@@ -997,12 +1017,6 @@ exceptional full reconstructions. ``E current`` uses the existing four-detail
 budget: ``recovered-accepted``, ``rollback-zero``, ``restored-old-reject``, and
 ``abort-*`` distinguish outcomes. Even if that budget is exhausted, fatal
 failures print their location and values to stderr and flush partial counters.
-
-Log-space acceptance distinguishes overflow of an exponential of finite logs
-from an invalid amplitude. Positive ratio overflow is accepted; NaN and
-infinite proposed log amplitudes are rejected. Finite negative log ratios are
-compared with half the log of the same uniform variate. Explicitly disabling
-repair preserves the previous acceptance and recovery behavior.
 
 There is no additional full evaluation on the finite normal path. Recovery
 restores a usable current state, not a guarantee that earlier approximate

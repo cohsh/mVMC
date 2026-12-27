@@ -30,10 +30,13 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #define _SRC_VMCMAKE_FSZ
 
 #include "global.h"
+#include "metropolis.h"
 #include "slater.h"
 #include "matrix.h"
 #include "pfupdate_fsz.h"
+#include "pfupdate_fsz_real.h"
 #include "qp.h"
+#include "qp_real.h"
 #include "splitloop.h"
 
 #if BF_FSZ_INV_DETAIL_KERNEL_COUNT != BFFSZ_INV_DETAIL_MPI_AGREEMENT
@@ -43,103 +46,158 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #error "BF-FSZ inverse detail component count is inconsistent"
 #endif
 
-//typedef enum {HOPPING, EXCHANGE, NONE} UpdateType;
-//UpdateType getUpdateType(int path);
+/* Both scalar types make the same moves. The candidate and inverse buffers
+ * keep their native precision and storage layout. */
+typedef struct {
+  int real_mode;
+  int start, end;
+  MPI_Comm comm;
+  double *pf_real;
+  double complex *pf_complex;
+  double complex log_ip;
+#ifdef _pf_block_update
+  void **updator;
+#endif
+} FSZSampler;
 
-void VMCMakeSample_fsz(MPI_Comm comm) {
+static int InitialSampleFSZ(int *eleIdx, int *eleCfg, int *eleNum,
+    int *eleProjCnt, int *eleSpn, int qpStart, int qpEnd, MPI_Comm comm,
+    int real_mode);
+
+#ifdef _pf_block_update
+static void FreeFSZBlocks(FSZSampler *state) {
+  const int count = state->end - state->start;
+  ReleaseSamplerBlocks(count, state->real_mode, state->updator);
+}
+#endif
+
+static void RebuildFSZSampler(FSZSampler *state) {
+  const int start = state->start, end = state->end;
+#ifdef _pf_block_update
+  InitSamplerBlocks(start, end, state->real_mode, TmpEleSpn, state->updator);
+#else
+  if (state->real_mode) CalculateMAll_fsz_real(TmpEleIdx, TmpEleSpn, start, end);
+  else CalculateMAll_fsz(TmpEleIdx, TmpEleSpn, start, end);
+#endif
+  state->log_ip = state->real_mode
+      ? CalculateLogIP_real(PfM_real, start, end, state->comm)
+      : CalculateLogIP_fcmp(PfM, start, end, state->comm);
+}
+
+/* The proposed sites and spins are already in TmpEleIdx and TmpEleSpn.
+ * Keep the original labels for a two-electron inverse update. The caller
+ * restores the discrete configuration on rejection. */
+static int AcceptFSZMove(FSZSampler *state, const int *projCntNew, int timer,
+    int mi, int ri, int si, int mj, int rj, int sj) {
+  const int start = state->start, end = state->end;
+  const int ti = TmpEleSpn[mi], tj = mj >= 0 ? TmpEleSpn[mj] : 0;
+  if (timer) StartTimer(timer);
+#ifdef _pf_block_update
+  const int count = end - start;
+  const int dest = TmpEleIdx[mi] + ti*Nsite;
+  if (mj >= 0) {
+    const int dest2 = TmpEleIdx[mj] + tj*Nsite;
+    (state->real_mode ? updated_tdi_v_push_pair_d : updated_tdi_v_push_pair_z)(
+        count, dest, mi, dest2, mj, 1, state->updator);
+  } else {
+    (state->real_mode ? updated_tdi_v_push_d : updated_tdi_v_push_z)(
+        count, dest, mi, 1, state->updator);
+  }
+  if (state->real_mode) updated_tdi_v_get_pfa_d(count, state->pf_real, state->updator);
+  else updated_tdi_v_get_pfa_z(count, state->pf_complex, state->updator);
+#else
+  if (mj >= 0) {
+    if (state->real_mode)
+      CalculateNewPfMTwo2_fsz_real(mi, ti, mj, tj, state->pf_real,
+                                    TmpEleIdx, TmpEleSpn, start, end);
+    else
+      CalculateNewPfMTwo2_fsz(mi, ti, mj, tj, state->pf_complex,
+                              TmpEleIdx, TmpEleSpn, start, end);
+  } else if (state->real_mode) {
+    CalculateNewPfM2_fsz_real(mi, ti, state->pf_real, TmpEleIdx, TmpEleSpn, start, end);
+  } else {
+    CalculateNewPfM2_fsz(mi, ti, state->pf_complex, TmpEleIdx, TmpEleSpn, start, end);
+  }
+#endif
+  if (timer) {
+    StopTimer(timer);
+    StartTimer(timer + 1);
+  }
+  const double complex new_log = state->real_mode
+      ? CalculateLogIP_real(state->pf_real, start, end, state->comm)
+      : CalculateLogIP_fcmp(state->pf_complex, start, end, state->comm);
+  if (timer) StopTimer(timer + 1);
+  const double projection = LogProjRatio(projCntNew, TmpEleProjCnt);
+  if (!MetropolisAccept(state->log_ip, new_log, projection, genrand_real2())) {
+#ifdef _pf_block_update
+    for (int i = 0; i < (mj >= 0 ? 2 : 1); ++i)
+      (state->real_mode ? updated_tdi_v_pop_d : updated_tdi_v_pop_z)(
+          count, 0, state->updator);
+#endif
+    return 0;
+  }
+
+  if (timer) StartTimer(timer + 2);
+#ifdef _pf_block_update
+  if (state->real_mode) updated_tdi_v_get_pfa_d(count, PfM_real, state->updator);
+  else updated_tdi_v_get_pfa_z(count, PfM, state->updator);
+#else
+  if (mj >= 0) {
+    (state->real_mode ? UpdateMAllTwo_fsz_real : UpdateMAllTwo_fsz)(
+        mi, ti, mj, tj, ri, si, rj, sj, TmpEleIdx, TmpEleSpn, start, end);
+  } else {
+    (state->real_mode ? UpdateMAll_fsz_real : UpdateMAll_fsz)(
+        mi, ti, TmpEleIdx, TmpEleSpn, start, end);
+  }
+#endif
+  if (timer) StopTimer(timer + 2);
+  for (int i = 0; i < NProj; ++i) TmpEleProjCnt[i] = projCntNew[i];
+  state->log_ip = new_log;
+  return 1;
+}
+
+static void MakeSampleFSZ(MPI_Comm comm, int real_mode) {
   int outStep,nOutStep;
   int inStep,nInStep;
   UpdateType updateType;
   int mi,mj,ri,rj,s,t,i;
   int nAccept=0;
   int sample;
-
-  double complex logIpOld,logIpNew; /* logarithm of inner product <phi|L|x> */ // is this ok ? TBC
   int projCntNew[NProj > 0 ? NProj : 1];
-  double complex pfMNew[NQPFull];
-  double x,w; // TBC x will be complex number
-
-  int qpStart,qpEnd;
   int rejectFlag;
   int rank,size;
   int flag_hop;
   MPI_Comm_size(comm,&size);
   MPI_Comm_rank(comm,&rank);
 
-  SplitLoop(&qpStart,&qpEnd,NQPFull,rank,size);
-
+  FSZSampler state = {.real_mode = real_mode, .comm = comm};
+  SplitLoop(&state.start, &state.end, NQPFull, rank, size);
+  const int count = state.end - state.start;
+  double pf_real[real_mode && count > 0 ? count : 1];
+  double complex pf_complex[!real_mode && count > 0 ? count : 1];
+  state.pf_real = pf_real;
+  state.pf_complex = pf_complex;
   StartTimer(30);
-  if(BurnFlag==0) {
-#ifdef _DEBUG_DETAIL
-    printf("DEBUG: make1: \n");
-#endif
-    makeInitialSample_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn,
-                      qpStart,qpEnd,comm);
-//DEBUG
-    //int total_num;
-    //CheckEleConfig_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn,comm);
-    //total_num= CheckEleNum_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn,comm);
-    //printf("%d \n",total_num);
-//DEBUG
+  if (BurnFlag == 0) {
+    InitialSampleFSZ(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleSpn,
+                     state.start, state.end, comm, real_mode);
   } else {
-    copyFromBurnSample_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn) ;//fsz
+    copyFromBurnSample_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn);
   }
 
-
 #ifdef _pf_block_update
-  /* PfM and InvM use local QP indices; SlaterElm uses global indices. */
-  const int qpNum = qpEnd - qpStart;
-  void *pfOrbital[qpNum > 0 ? qpNum : 1];
-  void *pfUpdator[qpNum > 0 ? qpNum : 1];
-  // Read block size from input.
-  const char *optBlockSize = getenv("VMC_BLOCK_UPDATE_SIZE");
-  if (optBlockSize)
-    NBlockUpdateSize = atoi(optBlockSize);
-  // Fall back to default if input is invalid.
-  if (NBlockUpdateSize < 1 || NBlockUpdateSize > 100)
-    if (NExUpdatePath == 0)
-      NBlockUpdateSize = 4;
-    else
-      NBlockUpdateSize = 20;
-
-  // Initialize with free spin configuration.
-  updated_tdi_v_init_z(qpNum, Nsite, Nsite2, Nsize,
-                       SlaterElm + (size_t)qpStart*Nsite2*Nsite2, Nsite2*Nsite2,
-                       InvM, Nsize*Nsize,
-                       TmpEleIdx, TmpEleSpn,
-                       NBlockUpdateSize,
-                       pfUpdator, pfOrbital);
-  updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-  CalculateMAll_fsz(TmpEleIdx,TmpEleSpn,qpStart,qpEnd);
+  state.updator = AllocateSamplerBlocks(count, real_mode, 1);
 #endif
-#ifdef _DEBUG_DETAIL
-  printf("DEBUG: maker1: PfM=%lf\n",creal(PfM[0]));
-#endif
-  logIpOld = CalculateLogIP_fcmp(PfM,qpStart,qpEnd,comm);
-
-  if( !isfinite(creal(logIpOld) + cimag(logIpOld)) ) {
-    if(rank==0) fprintf(stderr,"waring: VMCMakeSample remakeSample logIpOld=%e\n",creal(logIpOld)); //TBC
-    makeInitialSample_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn,
-                      qpStart,qpEnd,comm);
-
+  RebuildFSZSampler(&state);
+  if (!isfinite(creal(state.log_ip) + cimag(state.log_ip))) {
+    if(rank==0) fprintf(stderr,"warning: VMCMakeSample remakeSample logIpOld=%e\n",
+                        creal(state.log_ip));
+    InitialSampleFSZ(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleSpn,
+                     state.start, state.end, comm, real_mode);
 #ifdef _pf_block_update
-    // Clear and reinitialize.
-    updated_tdi_v_free_z(qpNum, pfUpdator, pfOrbital);
-    updated_tdi_v_init_z(qpNum, Nsite, Nsite2, Nsize,
-                         SlaterElm + (size_t)qpStart*Nsite2*Nsite2, Nsite2*Nsite2,
-                         InvM, Nsize*Nsize,
-                         TmpEleIdx, TmpEleSpn,
-                         NBlockUpdateSize,
-                         pfUpdator, pfOrbital);
-    updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-    CalculateMAll_fsz(TmpEleIdx,TmpEleSpn,qpStart,qpEnd);
+    FreeFSZBlocks(&state);
 #endif
-#ifdef _DEBUG_DETAIL
-    printf("DEBUG: maker2: PfM=%lf\n",creal(PfM[0]));
-#endif
-    logIpOld = CalculateLogIP_fcmp(PfM,qpStart,qpEnd,comm);
+    RebuildFSZSampler(&state);
     BurnFlag = 0;
   }
   StopTimer(30);
@@ -227,39 +285,7 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
         }   
         StopTimer(60);
 
-        StartTimer(61);
-#ifdef _pf_block_update
-        updated_tdi_v_push_z(qpNum, rj+t*Nsite, mi, 1, pfUpdator);
-        updated_tdi_v_get_pfa_z(qpNum, pfMNew, pfUpdator);
-#else
-        CalculateNewPfM2_fsz(mi,t,pfMNew,TmpEleIdx,TmpEleSpn,qpStart,qpEnd); // fsz: s->t 
-#endif
-        StopTimer(61);
-
-        StartTimer(62);
-        /* calculate inner product <phi|L|x> */
-        //logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        StopTimer(62);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew,TmpEleProjCnt);
-        w = exp(2.0*(x+creal(logIpNew-logIpOld)));
-        if( !isfinite(w) ) w = -1.0; /* should be rejected */
-
-        if(w > genrand_real2()) { /* accept */
-          StartTimer(63);
-#ifdef _pf_block_update
-          // Inv already updated. Only need to get PfM again.
-          updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-          // UpdateMAll will change SlaterElm, InvM (including PfM)
-          UpdateMAll_fsz(mi,t,TmpEleIdx,TmpEleSpn,qpStart,qpEnd); // fsz : s->t
-#endif
-          StopTimer(63);
-
-          for(i=0;i<NProj;i++) TmpEleProjCnt[i] = projCntNew[i];
-          logIpOld = logIpNew;
+        if (AcceptFSZMove(&state, projCntNew, 61, mi, ri, s, -1, 0, 0)) {
           nAccept++;
           if(flag_hop==1){// hopping
             Counter[1]++;
@@ -267,9 +293,6 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
             Counter[5]++;
           }
         } else { /* reject */ //(ri,s) <- (rj,t)
-#ifdef _pf_block_update
-          updated_tdi_v_pop_z(qpNum, 0, pfUpdator);
-#endif
           revertEleConfig_fsz(mi,ri,rj,s,t,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
         }
         StopTimer(32);
@@ -297,50 +320,10 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
         UpdateProjCnt(rj,ri,t,projCntNew,projCntNew,TmpEleNum);
 
         StopTimer(65);
-        StartTimer(66);
-
-#ifdef _pf_block_update
-        updated_tdi_v_push_pair_z(qpNum,
-                                  rj+s*Nsite, mi,
-                                  ri+t*Nsite, mj,
-                                  1, pfUpdator);
-        updated_tdi_v_get_pfa_z(qpNum, pfMNew, pfUpdator);
-#else
-        CalculateNewPfMTwo2_fsz(mi, s, mj, t, pfMNew, TmpEleIdx,TmpEleSpn, qpStart, qpEnd);
-#endif
-        StopTimer(66);
-        StartTimer(67);
-
-        /* calculate inner product <phi|L|x> */
-        logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-
-        StopTimer(67);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew,TmpEleProjCnt);
-        w = exp(2.0*(x+creal(logIpNew-logIpOld))); //TBC
-        if( !isfinite(w) ) w = -1.0; /* should be rejected */
-
-        if(w > genrand_real2()) { /* accept */
-          StartTimer(68);
-#ifdef _pf_block_update
-          // Inv already updated. Only need to get PfM again.
-          updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-          UpdateMAllTwo_fsz(mi, s, mj, t, ri, s, rj, t,
-                            TmpEleIdx,TmpEleSpn,qpStart,qpEnd);
-#endif
-          StopTimer(68);
-
-          for(i=0;i<NProj;i++) TmpEleProjCnt[i] = projCntNew[i];
-          logIpOld = logIpNew;
+        if (AcceptFSZMove(&state, projCntNew, 66, mi, ri, s, mj, rj, t)) {
           nAccept++;
           Counter[3]++;
         } else { /* reject */
-#ifdef _pf_block_update
-          updated_tdi_v_pop_z(qpNum, 0, pfUpdator);
-          updated_tdi_v_pop_z(qpNum, 0, pfUpdator);
-#endif
           revertEleConfig_fsz(mj,rj,ri,t,t,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
           revertEleConfig_fsz(mi,ri,rj,s,s,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
         }
@@ -361,37 +344,10 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
         updateEleConfig_fsz(mj,rj,rj,s,t,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
         UpdateProjCnt_fsz(rj,rj,s,t,projCntNew,projCntNew,TmpEleNum);
 
-#ifdef _pf_block_update
-        updated_tdi_v_push_pair_z(qpNum,
-                                  ri+t*Nsite, mi,
-                                  rj+t*Nsite, mj,
-                                  1, pfUpdator);
-        updated_tdi_v_get_pfa_z(qpNum, pfMNew, pfUpdator);
-#else
-        CalculateNewPfMTwo2_fsz(mi, t, mj, t, pfMNew, TmpEleIdx,TmpEleSpn,
-                                qpStart,qpEnd);
-#endif
-        logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        x = LogProjRatio(projCntNew,TmpEleProjCnt);
-        w = exp(2.0*(x+creal(logIpNew-logIpOld)));
-        if( !isfinite(w) ) w = -1.0;
-
-        if(w > genrand_real2()) {
-#ifdef _pf_block_update
-          updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-          UpdateMAllTwo_fsz(mi, t, mj, t, ri, s, rj, s,
-                            TmpEleIdx,TmpEleSpn,qpStart,qpEnd);
-#endif
-          for(i=0;i<NProj;i++) TmpEleProjCnt[i] = projCntNew[i];
-          logIpOld = logIpNew;
+        if (AcceptFSZMove(&state, projCntNew, 0, mi, ri, s, mj, rj, s)) {
           nAccept++;
           Counter[7]++;
         } else {
-#ifdef _pf_block_update
-          updated_tdi_v_pop_z(qpNum, 0, pfUpdator);
-          updated_tdi_v_pop_z(qpNum, 0, pfUpdator);
-#endif
           revertEleConfig_fsz(mj,rj,rj,s,t,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
           revertEleConfig_fsz(mi,ri,ri,s,t,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
         }
@@ -415,50 +371,10 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
         UpdateProjCnt_fsz(ri,rj,s,t,projCntNew,TmpEleProjCnt,TmpEleNum);
         StopTimer(600);
 
-        StartTimer(601);
-#ifdef _pf_block_update
-        updated_tdi_v_push_z(qpNum, rj+t*Nsite, mi, 1, pfUpdator);
-        updated_tdi_v_get_pfa_z(qpNum, pfMNew, pfUpdator);
-#else
-        CalculateNewPfM2_fsz(mi,t,pfMNew,TmpEleIdx,TmpEleSpn,qpStart,qpEnd); // fsz: s->t 
-#endif
-        StopTimer(610);
-
-        StartTimer(602);
-        /* calculate inner product <phi|L|x> */
-        //logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        StopTimer(602);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew,TmpEleProjCnt);
-        w = exp(2.0*(x+creal(logIpNew-logIpOld)));
-        if( !isfinite(w) ) w = -1.0; /* should be rejected */
-        
-
-        //printf("\n");
-        //printf("MDEBUG: mi=%d: ri=%d rj=%d s=%d t=%d\n",mi,ri,rj,s,t);
-        //printf("%lf: %d %d, %d %d, %d %d, %d %d \n",w,TmpEleNum[0+0*Nsite],TmpEleNum[0+1*Nsite],TmpEleNum[1+0*Nsite],TmpEleNum[1+1*Nsite],TmpEleNum[2+0*Nsite],TmpEleNum[2+1*Nsite],TmpEleNum[3+0*Nsite],TmpEleNum[3+1*Nsite]);
-        //printf("\n");
-        if(w > genrand_real2()) { /* accept */
-          StartTimer(603);
-#ifdef _pf_block_update
-          // Inv already updated. Only need to get PfM again.
-          updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-          // UpdateMAll will change SlaterElm, InvM (including PfM)
-          UpdateMAll_fsz(mi,t,TmpEleIdx,TmpEleSpn,qpStart,qpEnd); // fsz : s->t
-#endif
-          StopTimer(603);
-
-          for(i=0;i<NProj;i++) TmpEleProjCnt[i] = projCntNew[i];
-          logIpOld = logIpNew;
+        if (AcceptFSZMove(&state, projCntNew, 601, mi, ri, s, -1, 0, 0)) {
           nAccept++;
           Counter[5]++;
         } else { /* reject */ //(ri,s) <- (rj,t)
-#ifdef _pf_block_update
-          updated_tdi_v_pop_z(qpNum, 0, pfUpdator);
-#endif
           revertEleConfig_fsz(mi,ri,rj,s,t,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn);
         }
         StopTimer(36);
@@ -468,20 +384,9 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
         // Recalculate PfM and InvM.
         StartTimer(34);
 #ifdef _pf_block_update
-        // Clear and reinitialize.
-        updated_tdi_v_free_z(qpNum, pfUpdator, pfOrbital);
-        updated_tdi_v_init_z(qpNum, Nsite, Nsite2, Nsize,
-                             SlaterElm + (size_t)qpStart*Nsite2*Nsite2, Nsite2*Nsite2,
-                             InvM, Nsize*Nsize,
-                             TmpEleIdx, TmpEleSpn,
-                             NBlockUpdateSize,
-                             pfUpdator, pfOrbital);
-        updated_tdi_v_get_pfa_z(qpNum, PfM, pfUpdator);
-#else
-        CalculateMAll_fsz(TmpEleIdx,TmpEleSpn,qpStart,qpEnd);
+        FreeFSZBlocks(&state);
 #endif
-        //printf("DEBUG: maker3: PfM=%lf\n",creal(PfM[0]));
-        logIpOld = CalculateLogIP_fcmp(PfM,qpStart,qpEnd,comm);
+        RebuildFSZSampler(&state);
         StopTimer(34);
         nAccept=0;
       }
@@ -494,7 +399,7 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
       #ifdef _DEBUG_DETAIL
       fprintf(stdout, "Debug: save Electron Configuration.\n");
       #endif
-      saveEleConfig_fsz(sample,logIpOld,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn);
+      saveEleConfig_fsz(sample,state.log_ip,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn);
     }
     StopTimer(35);
   } /* end of outstep */
@@ -512,11 +417,13 @@ void VMCMakeSample_fsz(MPI_Comm comm) {
   BurnFlag=1;
 
 #ifdef _pf_block_update
-  // Free-up updator space.
-  updated_tdi_v_free_z(qpNum, pfUpdator, pfOrbital);
+  FreeFSZBlocks(&state);
+  free(state.updator);
 #endif
+}
 
-  return;
+void VMCMakeSample_fsz(MPI_Comm comm) {
+  MakeSampleFSZ(comm, 0);
 }
 
 static int reduceBFInfo_fsz(const int info, MPI_Comm comm) {
@@ -986,7 +893,7 @@ void VMC_BF_MakeSample_fsz(MPI_Comm comm) {
   int nChanged,nAffected,rowStatus,directFull,fullMaterialized,commitPath;
   int projCntNew[NProj > 0 ? NProj : 1];
   int projBFCntNew[16*Nsite*Nrange];
-  double x,w;
+  double x;
 
   int qpStart,qpEnd;
   int rejectFlag;
@@ -1516,11 +1423,10 @@ void VMC_BF_MakeSample_fsz(MPI_Comm comm) {
       StopTimer(62);
 
       x = LogProjRatio(projCntNew,TmpEleProjCnt);
-      w = (infoGlobal == 0) ? exp(2.0*(x+creal(logIpNew-logIpOld))) : -1.0;
-      if(!isfinite(w)) w = -1.0;
-      if(BFFSZSamplingRejectCheckEnabled) w = -1.0;
-
-      if(w > genrand_real2()) {
+      /* Keep the draw even when a failed or injected proposal must reject. */
+      const double draw = genrand_real2();
+      if (infoGlobal == 0 && !BFFSZSamplingRejectCheckEnabled &&
+          MetropolisAccept(logIpOld, logIpNew, x, draw)) {
         BF_FSZ_MAllResult fullResult;
         BF_FSZ_InvUpdateResult invResult;
         int invStatusGlobal;
@@ -1842,6 +1748,13 @@ int makeInitialSampleBF_fsz(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjC
 
 int makeInitialSample_fsz(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,int *eleSpn,
                       const int qpStart, const int qpEnd, MPI_Comm comm) {
+  return InitialSampleFSZ(eleIdx, eleCfg, eleNum, eleProjCnt, eleSpn,
+                          qpStart, qpEnd, comm, 0);
+}
+
+static int InitialSampleFSZ(int *eleIdx, int *eleCfg, int *eleNum,
+    int *eleProjCnt, int *eleSpn, int qpStart, int qpEnd, MPI_Comm comm,
+    int real_mode) {
   const int nsite2 = Nsite2;
   int flag=1,flagRdc,loop=0;
   int ri,si,rsi;
@@ -1888,7 +1801,8 @@ int makeInitialSample_fsz(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt
     
     MakeProjCnt(eleProjCnt,eleNum); // this function does not change even for fsz
 
-    flag = CalculateMAll_fsz(eleIdx,eleSpn,qpStart,qpEnd);
+    flag = (real_mode ? CalculateMAll_fsz_real : CalculateMAll_fsz)(
+        eleIdx, eleSpn, qpStart, qpEnd);
     //printf("DEBUG: make4: PfM=%lf\n",creal(PfM[0]));
     if(size>1) {
       MPI_Allreduce(&flag,&flagRdc,1,MPI_INT,MPI_MAX,comm);

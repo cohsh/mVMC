@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../src/mVMC/include/sampler_block.h"
 typedef int MPI_Comm;
 #define MPI_COMM_WORLD 0
 #define TEST_PARENT_COMM 7
@@ -121,6 +122,24 @@ static void close_bin_test(void) {
   printf("close-bin PASS\n");
 }
 
+static void block_size_test(void) {
+  for (int path = 0; path <= 6; ++path) {
+    const int min_width = (path == 0 || path == 4) ? 1 : 2;
+    assert(SamplerBlockSize(path,0,0,0,"1") == min_width);
+    assert(SamplerBlockSize(path,1,0,0,"1") == min_width);
+    assert(SamplerBlockSize(path,0,1,0,"1") == min_width);
+    assert(SamplerBlockSize(path,0,0,1,NULL) == min_width);
+    assert(SamplerBlockSize(path,1,1,0,"1") == (path == 0 ? 4 : 20));
+    assert(SamplerBlockSize(path,0,1,0,"2") == 2);
+    assert(SamplerBlockSize(path,1,0,0,"100") == 100);
+  }
+  assert(SamplerBlockSize(0,1,0,0,NULL) == 2);
+  assert(SamplerBlockSize(0,0,0,0,NULL) == 4);
+  assert(SamplerBlockSize(1,0,0,0,"101") == 20);
+  assert(SamplerBlockSize(1,0,0,0,"-1") == 20);
+  assert(SamplerBlockSize(6,1,0,0,"999999999999999999999") == 20);
+}
+
 int main(int argc,char **argv) {
   setenv("MVMC_SAMPLER_DRIFT_LOG","0",1);
   unsetenv("MVMC_SAMPLER_REPAIR");
@@ -134,19 +153,29 @@ int main(int argc,char **argv) {
   if(argc>1 && strcmp(argv[1],"factor-failure")) {
     recovery_test(argv[1]);return 0;
   }
-  // Log acceptance separates finite overflow, underflow, zero and NaN.
-  assert(SamplerRepairLogAccept(0,1000,0,0.9));
-  assert(!SamplerRepairLogAccept(0,-1000,0,0.1));
-  assert(SamplerRepairLogAccept(0,-1000,0,0));
-  assert(SamplerRepairLogAccept(DBL_MAX,-DBL_MAX,0,0));
-  assert(!SamplerRepairLogAccept(DBL_MAX,-DBL_MAX,0,0.1));
-  assert(SamplerRepairLogAccept(-DBL_MAX,DBL_MAX,0,0.9));
-  assert(!SamplerRepairLogAccept(0,-INFINITY,0,0));
-  assert(!SamplerRepairLogAccept(0,NAN,0,0.5));
-  assert(!SamplerRepairLogAccept(0,INFINITY,0,0.5));
-  assert(SamplerRepairLogAccept(0,0,0,0.9));
-  assert(!SamplerRepairLogAccept(0,0,-1,0.5));
-  assert(SamplerRepairLogAccept(0,0,-1,0.1));
+  block_size_test();
+  // The same rule covers real and complex canonical proposals, including FSZ.
+  assert(MetropolisAccept(0,1000,0,0.9));
+  assert(!MetropolisAccept(0,-1000,0,0.1));
+  assert(MetropolisAccept(0,-1000,0,0));
+  assert(MetropolisAccept(DBL_MAX,-DBL_MAX,0,0));
+  assert(!MetropolisAccept(DBL_MAX,-DBL_MAX,0,0.1));
+  assert(MetropolisAccept(-DBL_MAX,DBL_MAX,0,0.9));
+  assert(!MetropolisAccept(0,-INFINITY,0,0));
+  assert(!MetropolisAccept(0,NAN,0,0.5));
+  assert(!MetropolisAccept(0,INFINITY,0,0.5));
+  assert(MetropolisAccept(0,0,0,0.9));
+  assert(!MetropolisAccept(0,0,-1,0.5));
+  assert(MetropolisAccept(0,0,-1,0.1));
+  assert(MetropolisAccept(2*I,400-I,I,nextafter(1.0,0.0)));
+  assert(!MetropolisAccept(2*I,-400-I,I,DBL_MIN));
+  assert(!MetropolisAccept(0,-INFINITY+I,0,0));
+  assert(!MetropolisAccept(0,0,NAN,0));
+  assert(!MetropolisAccept(0,0,INFINITY,0));
+  assert(!MetropolisAccept(-INFINITY,0,0,0));
+  // A magnitude ratio of 1/2 gives an acceptance probability of 1/4.
+  assert(MetropolisAccept(1+I,1-log(2.0)-I,0.5*I,0.2499));
+  assert(!MetropolisAccept(1+I,1-log(2.0)-I,0.5*I,0.2501));
   FlagLanczosGuide=1;SamplerRepairInit(TEST_PARENT_COMM);assert(!Sr.enabled && !Sr.logging);
   SamplerRepairFinalize();FlagLanczosGuide=0;
   SamplerRepairInit(TEST_PARENT_COMM);assert(Sr.enabled && !Sr.logging);
@@ -172,17 +201,21 @@ int main(int argc,char **argv) {
   assert(Sr.samples==2 && Sr.nonfinite==1 && Sr.gt1==1 && Sr.max_d==2);
   SamplerRepairSetBin(1);assert(Sr.samples==0 && Sr.max_d==0);
   SamplerRepairFinalize();
-  // Explicit off retains the sampler; unsupported paths are auto-disabled.
+  // Disabling repair does not disable log-space acceptance.
   setenv("MVMC_SAMPLER_REPAIR","0",1);SamplerRepairInit(TEST_PARENT_COMM);assert(!Sr.enabled && !Sr.reference);
+  assert(SamplerRepairProposal(0,0,1,0,0,400,0.99));
+  assert(SamplerRepairProposal(0,1,2,0,400,0,0.99));
+  assert(!SamplerRepairProposal(0,2,1,0,-INFINITY,0,0));
+  assert(!SamplerRepairProposal(0,3,2,0,INFINITY,0,0));
   SamplerRepairAcceptPre(NULL);assert(!SamplerRepairAcceptPost(NULL,0,3));SamplerRepairFinalize();
   unsetenv("MVMC_SAMPLER_REPAIR");NBackFlowIdx=1;SamplerRepairInit(TEST_PARENT_COMM);assert(!Sr.enabled);SamplerRepairFinalize();
   NBackFlowIdx=0;NLanczosMode=0;SamplerRepairInit(TEST_PARENT_COMM);assert(!Sr.enabled);SamplerRepairFinalize();
   // Counter-only volume grows with bins; detail has a per-kind run budget.
   NLanczosMode=1;SamplerRepairInit(TEST_PARENT_COMM);Sr.logging=1;Sr.file=tmpfile();assert(Sr.file);
   SamplerRepairSetBin(0);
-  for(int i=0;i<40;i++)SamplerRepairProposal(1,i,1,0,-INFINITY,0,0,0);
-  SamplerRepairProposal(2,0,1,0,-1000,0,0,0);
-  SamplerRepairProposal(2,1,1,0,1000,0,INFINITY,0);
+  for(int i=0;i<40;i++)assert(!SamplerRepairProposal(1,i,1,0,-INFINITY,0,0));
+  assert(!SamplerRepairProposal(2,0,1,0,-1000,0,0.5));
+  assert(SamplerRepairProposal(2,1,1,0,1000,0,0.9));
   for(int i=0;i<40;i++)SamplerRepairCurrent(3,i,1,0,-INFINITY,"continue-after-repair");
   for(int i=0;i<40;i++) {
     SamplerRepairMeasure(-INFINITY,0,0);
@@ -199,7 +232,7 @@ int main(int argc,char **argv) {
   assert(Sr.component_zero_pre==40 && Sr.component_zero_post==0);
   assert(Sr.events_written==16 && Sr.events_suppressed==146);
   SamplerRepairSetBin(1);assert(Sr.events_written==16 && Sr.proposal_zero==0);
-  SamplerRepairProposal(4,0,1,0,-INFINITY,0,0,0);assert(Sr.events_written==16);
+  assert(!SamplerRepairProposal(4,0,1,0,-INFINITY,0,0));assert(Sr.events_written==16);
   SamplerRepairFlush();
   fflush(Sr.file);long bytes=ftell(Sr.file);assert(bytes>0 && bytes<8192);
   rewind(Sr.file);char line[512];int events=0,counts=0;
