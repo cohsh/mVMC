@@ -3,11 +3,15 @@
 set(CMAKE_C_COMPILER "icx" CACHE STRING "" FORCE)
 set(CMAKE_CXX_COMPILER "icpx" CACHE STRING "" FORCE)
 set(CMAKE_C_FLAGS_DEBUG "-O0 -g -Wall -Wformat -Werror=format-security")
-set(CMAKE_C_FLAGS_RELEASE "-Wno-unknown-pragmas -O2 -DNDEBUG -xHost" CACHE STRING "" FORCE)
-set(CMAKE_CXX_FLAGS_RELEASE " -Wno-unknown-pragmas -O2 -DNDEBUG -xHost" CACHE STRING "" FORCE)
+# Keep the C, C++ and Fortran factorization paths on the same floating-point
+# model. Small paired pivots and nonfinite values carry distinct meanings.
+set(MVMC_ONEAPI_FP "-fp-model=precise -no-ftz")
+foreach(lang C CXX)
+  set(CMAKE_${lang}_FLAGS_RELEASE "-Wno-unknown-pragmas -O2 -DNDEBUG ${MVMC_ONEAPI_FP}" CACHE STRING "" FORCE)
+endforeach()
 
 set(CMAKE_Fortran_COMPILER "ifx" CACHE STRING "" FORCE)
-set(CMAKE_Fortran_FLAGS_RELEASE "-O3 -DNDEBUG -xHost" CACHE STRING "" FORCE)
+set(CMAKE_Fortran_FLAGS_RELEASE "-O3 -DNDEBUG ${MVMC_ONEAPI_FP}" CACHE STRING "" FORCE)
 
 # for Intel MKL
 set(BLA_VENDOR "Intel10_64lp" CACHE STRING "" FORCE)
