@@ -33,6 +33,23 @@ and an authorized allocation for builds and runs.
    `-DUSE_SCALAPACK=OFF` in a fresh build directory. Compare output for the
    same logical chains and seeds. See [validation](../mvmc-validation/SKILL.md).
 
+## Compare release inventories
+
+Use two complete builds of the same revision with matching optional
+features. Disable MPI discovery in the serial reference and enable it in
+the other build. The command below checks reactivated tests, new
+registrations and MPI launch modes under shared test names.
+
+```sh
+python3 skills/mvmc-build/scripts/check_build.py build-mpi --mpi-against build-serial --json
+```
+
+Add `--run` inside the allocation. The JSON describes the selection.
+Check the exit status and CTest results separately for execution, skipped
+cases and failures. Verify actual rank counts in the solver output.
+A label or name suffix alone misses some cases. Use one CTest process
+per build directory so fixtures can share resource locks.
+
 ## Diagnose the first failure
 
 - A C compiler alone is insufficient. The [build](../../CMakeLists.txt) enables
