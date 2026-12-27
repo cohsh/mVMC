@@ -22,7 +22,7 @@ same target distribution and estimator.
    and `NSplitSize=2`, two groups each save `NVMCSample` observations per
    bin. Choose distinct, nonoverlapping group seeds across replicas.
 3. Inspect the first and subsequent bins. The
-   [ordinary real sampler](../../src/mVMC/vmcmake_real.c) attempts
+   [fixed-spin sampler for real and complex orbitals](../../src/mVMC/vmcmake_real.c) attempts
    `NVMCInterval × Nsite` proposals per outer step. It can carry the last
    configuration into the next bin. Increasing `NDataQtySmp` does not
    independently reinitialize those bins.

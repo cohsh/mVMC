@@ -82,6 +82,10 @@ both energy levels occur. A separate four-electron test checks nonempty
 Pfaffian minors against finite differences.
 
 Use the node control to check the opposite failure. Opposite diagonal
-entries cancel under translation, so no doublon can be sampled. A rank
-with zero local weight, or no assigned components, still participates
+entries cancel under translation, so no doublon can be sampled. The
+energy and sampled second moment vanish. The regression checks that
+only the relative variance is undefined. The true second moment can
+include contributions from the excluded nodes.
+
+A rank with zero local weight, or no assigned components, still participates
 in the full projected sum. The four-rank test exercises both conditions.

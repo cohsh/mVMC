@@ -34,10 +34,14 @@ fixture and the full-skew recovery test. From a configured test build run
 ctest -V --no-tests=error -R '^(ClassicPfaffianLegacyExecutionAB_Unit|FullSkewRecovery_Unit)$'
 ```
 
-Identify the first different component and whether its inverse exists.
-An individual component can vanish while the projected total remains finite.
-A test that records a legacy failure is evidence of the failure mode.
-Check the expected status before reporting a successful scientific result.
+Compare the strict inverse status with `RebuildCanonicalRange` in
+[matrix.c](../../src/mVMC/matrix.c). A confirmed zero has no inverse.
+Trace its [destination Pfaffian](../../src/mVMC/include/classic_pfaffian_proposal.h)
+and [cofactor derivative](../../src/mVMC/slater.c). In a split chain, local
+and global projection indices may differ. Inspect the full amplitude before
+and after a block refresh, including its phase. Use the
+[projected dimer](../mvmc-validation/references/dimer.md#distinguish-a-singular-projection-term-from-a-node)
+to check the executable with the same random draws.
 
 For a new transition, test the forward and reverse proposal probabilities,
 particle and spin constraints, rejected-state identity and the RNG position.
