@@ -64,362 +64,281 @@ static double logSamplingWeightPf_real(double *const pfM, const int qpStart,
   return CalculateLogIP_real(pfM, qpStart, qpEnd, comm);
 }
 
-/* The real sampler can use a guide and post-accept repair. The standard
- * complex sampler uses the projected amplitude and the full RBM log. */
-static int AcceptCanonicalProposal(CanonicalProposal *proposal,
-    UpdateType type, double complex old_log, int out_step, int in_step) {
-  const int one = type == HOPPING || type == SPINHOPPING;
-  const int timer = one ? 62 : 67;
-  StartTimer(timer);
-  proposal->log_ip = proposal->pf_real
-      ? logSamplingWeightPf_real(proposal->pf_real, proposal->start,
-                                 proposal->end, proposal->comm)
-      : CalculateLogIP_fcmp(proposal->pf_complex, proposal->start,
-                            proposal->end, proposal->comm);
-  StopTimer(timer);
-
-  double complex ratio = LogProjRatio(proposal->projection, TmpEleProjCnt);
-  if (FlagRBM) ratio += LogRBMRatio(proposal->rbm, TmpRBMCnt);
-  const double draw = genrand_real2();
-  if (proposal->pf_real && type != PAIRHOPPING)
-    return SamplerRepairProposal(out_step, in_step, one ? 1 : 2,
-        creal(old_log), creal(proposal->log_ip), creal(ratio), draw);
-  return MetropolisAccept(old_log, proposal->log_ip, ratio, draw);
+/* Fixed-Sz sampling shares one sequence of proposals, acceptance decisions
+ * and rollbacks for real and complex orbitals. Only the real Lanczos path
+ * uses a guide or post-acceptance repair. */
+static double complex CanonicalLog(const CanonicalProposal *p, int candidate) {
+  return p->real_mode
+      ? logSamplingWeightPf_real(candidate ? p->pf_real : PfM_real,
+                                  p->start, p->end, p->comm)
+      : CalculateLogIP_fcmp(candidate ? p->pf_complex : PfM,
+                            p->start, p->end, p->comm);
 }
 
-void VMCMakeSample_real(MPI_Comm comm) {
-  int nOutStep;
-  UpdateType updateType;
-  int mi, mj, ri, rj, s, t, i;
-  int nAccept = 0;
-  int recomputeInfo = 0;
-  int accepted, rebuiltAccepted;
+static void CanonicalFailure(const char *stage) {
+  fprintf(stderr, "Error: invalid canonical amplitude during %s.\n", stage);
+  MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+}
 
-  double logIpOld, logIpNew; /* logarithm of inner product <phi|L|x> */ // is this ok ? TBC
-  int projCntNew[NProj > 0 ? NProj : 1];
-  double complex rbmCntNew[
-      NRBM_PhysLayerIdx + Nneuron > 0 ? NRBM_PhysLayerIdx + Nneuron : 1];
-  double pfMNew_real[NQPFull];
-
-  int rejectFlag, rank;
-  CanonicalProposal proposal = BeginCanonicalSample(comm, &rank, projCntNew,
-      rbmCntNew, pfMNew_real, NULL);
-  const int qpStart = proposal.start, qpEnd = proposal.end;
+static void FreeCanonicalBlocks(CanonicalProposal *p) {
 #ifdef _pf_block_update
-  const int qpNum = qpEnd - qpStart;
-  void **pfUpdator = proposal.updator;
-#else
-  recomputeInfo = CalculateMAll_real(TmpEleIdx, qpStart, qpEnd);
-#endif
-  // printf("DEBUG: maker1: PfM=%lf\n",creal(PfM[0]));
-  logIpOld = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
-
-  if (!isfinite(logIpOld)) {
-    const double beforeRemake = logIpOld;
-    SamplerRepairCurrent(-1, -1, 0, logIpOld, logIpOld, "remake-initial");
-    if (rank == 0) fprintf(stderr, "waring: VMCMakeSample remakeSample logIpOld=%e\n", creal(logIpOld)); //TBC
-    makeInitialSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt,
-                      qpStart, qpEnd, comm);
-    if (FlagRBM) MakeRBMCnt(TmpRBMCnt, TmpEleNum);
-    recomputeInfo = RebuildCanonicalMatrices(&proposal);
-    //printf("DEBUG: maker2: PfM=%lf\n",creal(PfM[0]));
-    logIpOld = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
-    SamplerRepairCurrent(-1, -1, 0, beforeRemake, logIpOld, "check-after-remake");
-    BurnFlag = 0;
+  if (p->updator) {
+    ReleaseSamplerBlocks(p->end - p->start, p->real_mode, p->updator);
+    free(p->updator);
+    p->updator = NULL;
   }
-  SamplerRepairRequireCurrent(logIpOld, recomputeInfo, "abort-initial");
-  nOutStep = BeginCanonicalIntervals();
-  SamplerRepairRecompute();
-
-  FOR_EACH_INTERVAL(outStep, nOutStep) {
-    FOR_EACH_PROPOSAL(inStep) {
-
-      updateType = getUpdateType(NExUpdatePath);
-
-      if (updateType == HOPPING || updateType == SPINHOPPING) { /* hopping or spin hopping */
-        Counter[0]++;
-
-        StartTimer(31);
-        switch(updateType){
-          case HOPPING:
-            makeCandidate_hopping(&mi, &ri, &rj, &s, &rejectFlag, TmpEleIdx, TmpEleCfg);
-            break;
-          case SPINHOPPING:
-            makeCandidate_spin_hopping(&mi, &ri, &rj, &s, &rejectFlag, TmpEleIdx, TmpEleCfg);
-            break;
-          default:
-            if (rank == 0) fprintf(stderr, "error: strange updateType \n");
-            exit(1);
-        }
-        StopTimer(31);
-
-        if (rejectFlag) continue;
-
-        StartTimer(32);
-        StartTimer(60);
-        /* The mi-th electron with spin s hops to site rj */
-        updateEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, s, projCntNew, TmpEleProjCnt, TmpEleNum);
-        if (FlagRBM) {
-          UpdateRBMCnt(ri, rj, s, rbmCntNew, TmpRBMCnt, TmpEleNum);
-        }
-        StopTimer(60);
-
-        StartTimer(61);
-#ifdef _pf_block_update
-        updated_tdi_v_push_d(qpNum, rj+s*Nsite, mi+s*Ne, 1, pfUpdator);
-        updated_tdi_v_get_pfa_d(qpNum, pfMNew_real, pfUpdator);
 #else
-        //CalculateNewPfM2(mi,s,pfMNew,TmpEleIdx,qpStart,qpEnd);
-        CalculateNewPfM2_real(mi, s, pfMNew_real, TmpEleIdx, qpStart, qpEnd);
+  (void)p;
 #endif
-        //printf("DEBUG: out %d in %d pfMNew=%lf \n",outStep,inStep,creal(pfMNew[0]));
-        StopTimer(61);
-
-        accepted = AcceptCanonicalProposal(&proposal, updateType, logIpOld, outStep, inStep);
-        if (accepted) { /* provisional accept; commit counts only after recovery */
-          logIpNew = creal(proposal.log_ip);
-          rebuiltAccepted = 0;
-          SamplerRepairAcceptPre(pfMNew_real);
-          StartTimer(63);
-#ifdef _pf_block_update
-          // Inv already updated. Only need to get PfM again.
-          updated_tdi_v_get_pfa_d(qpNum, PfM_real, pfUpdator);
-#else
-          // UpdateMAll will change SlaterElm, InvM (including PfM)
-          UpdateMAll_real(mi, s, TmpEleIdx, qpStart, qpEnd);
-          //            UpdateMAll(mi,s,TmpEleIdx,qpStart,qpEnd);
-#endif
-          StopTimer(63);
-          if (SamplerRepairAcceptPost(TmpEleIdx, qpStart, qpEnd)) {
-            logIpNew = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
-          }
-          if (Sr.enabled && !isfinite(logIpNew)) {
-            Sr.out_step = outStep; Sr.in_step = inStep; Sr.move = 1;
-            accepted = SamplerRepairResolveAccepted(TmpEleIdx, TmpEleCfg, TmpEleNum,
-                mi, -1, ri, rj, s, 1, qpStart, qpEnd, comm,
-                &logIpNew, &logIpOld);
-            rebuiltAccepted = 1;
-            nAccept = 0; /* recovery rebuilt the current inverse from scratch */
-          }
-
-          if (accepted) {
-            for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-            if (FlagRBM) {
-              for (i = 0; i < NRBM_PhysLayerIdx + Nneuron; i++) {
-                TmpRBMCnt[i] = rbmCntNew[i];
-              }
-            }
-            logIpOld = logIpNew;
-            if (!rebuiltAccepted) nAccept++;
-            if (Sr.logging) Sr.accepts++;
-            Counter[1]++;
-          }
-        } else { /* reject */
-#ifdef _pf_block_update
-          StartTimer(61);
-          updated_tdi_v_pop_d(qpNum, 0, pfUpdator);
-          StopTimer(61);
-#endif
-          revertEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        }
-        StopTimer(32);
-
-      } else if (updateType == EXCHANGE) { /* exchange */
-        Counter[2]++;
-
-        StartTimer(31);
-        makeCandidate_exchange(&mi, &ri, &rj, &s, &rejectFlag,
-                               TmpEleIdx, TmpEleCfg, TmpEleNum);
-        StopTimer(31);
-
-        if (rejectFlag) continue;
-
-        StartTimer(33);
-        StartTimer(65);
-
-        /* The mi-th electron with spin s exchanges with the electron on site rj with spin 1-s */
-        t = 1 - s;
-        mj = TmpEleCfg[rj + t * Nsite];
-
-        /* The mi-th electron with spin s hops to rj */
-        updateEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, s, projCntNew, TmpEleProjCnt, TmpEleNum);
-        if (FlagRBM) {
-          UpdateRBMCnt(ri, rj, s, rbmCntNew, TmpRBMCnt, TmpEleNum);
-        }
-        /* The mj-th electron with spin t hops to ri */
-        updateEleConfig(mj, rj, ri, t, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(rj, ri, t, projCntNew, projCntNew, TmpEleNum);
-        if (FlagRBM) {
-          UpdateRBMCnt(rj, ri, t, rbmCntNew, rbmCntNew, TmpEleNum);
-        }
-
-        StopTimer(65);
-        StartTimer(66);
-
-#ifdef _pf_block_update
-        updated_tdi_v_push_pair_d(qpNum,
-                                  rj+s*Nsite, mi+s*Ne,
-                                  ri+t*Nsite, mj+t*Ne,
-                                  1, pfUpdator);
-        updated_tdi_v_get_pfa_d(qpNum, pfMNew_real, pfUpdator);
-#else
-        CalculateNewPfMTwo2_real(mi, s, mj, t, pfMNew_real, TmpEleIdx, qpStart, qpEnd);
-#endif
-        StopTimer(66);
-        accepted = AcceptCanonicalProposal(&proposal, updateType, logIpOld, outStep, inStep);
-        if (accepted) { /* provisional accept; commit counts only after recovery */
-          logIpNew = creal(proposal.log_ip);
-          rebuiltAccepted = 0;
-          SamplerRepairAcceptPre(pfMNew_real);
-          StartTimer(68);
-#ifdef _pf_block_update
-          // Inv already updated. Only need to get PfM again.
-          updated_tdi_v_get_pfa_d(qpNum, PfM_real, pfUpdator);
-#else
-          UpdateMAllTwo_real(mi, s, mj, t, ri, rj, TmpEleIdx, qpStart, qpEnd);
-#endif
-          StopTimer(68);
-          if (SamplerRepairAcceptPost(TmpEleIdx, qpStart, qpEnd)) {
-            logIpNew = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
-          }
-          if (Sr.enabled && !isfinite(logIpNew)) {
-            Sr.out_step = outStep; Sr.in_step = inStep; Sr.move = 2;
-            accepted = SamplerRepairResolveAccepted(TmpEleIdx, TmpEleCfg, TmpEleNum,
-                mi, mj, ri, rj, s, 2, qpStart, qpEnd, comm,
-                &logIpNew, &logIpOld);
-            rebuiltAccepted = 1;
-            nAccept = 0; /* recovery rebuilt the current inverse from scratch */
-          }
-
-          if (accepted) {
-            for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-            if (FlagRBM) {
-              for (i = 0; i < NRBM_PhysLayerIdx + Nneuron; i++) {
-                TmpRBMCnt[i] = rbmCntNew[i];
-              }
-            }
-            logIpOld = logIpNew;
-            if (!rebuiltAccepted) nAccept++;
-            if (Sr.logging) Sr.accepts++;
-            Counter[3]++;
-          }
-        } else { /* reject */
-#ifdef _pf_block_update
-          StartTimer(66);
-          updated_tdi_v_pop_d(qpNum, 0, pfUpdator);
-          updated_tdi_v_pop_d(qpNum, 0, pfUpdator);
-          StopTimer(66);
-#endif
-          revertEleConfig(mj, rj, ri, t, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          revertEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        }
-        StopTimer(33);
-
-      } else if (updateType == PAIRHOPPING) {
-        if (AttemptPairHop(&proposal, logIpOld)) {
-          logIpOld = creal(proposal.log_ip);
-          nAccept++;
-        }
-      }
-
-      if (nAccept > Nsite) {
-        const double beforeFullRecompute = logIpOld;
-        // Recalculate PfM and InvM.
-        StartTimer(34);
-        recomputeInfo = RebuildCanonicalMatrices(&proposal);
-        //printf("DEBUG: maker3: PfM=%lf\n",creal(PfM[0]));
-        logIpOld = logSamplingWeightPf_real(PfM_real, qpStart, qpEnd, comm);
-        SamplerRepairCurrent(outStep, inStep, 0, beforeFullRecompute, logIpOld, "check-after-full-recompute");
-        SamplerRepairRequireCurrent(logIpOld, recomputeInfo, "abort-full-recompute");
-        StopTimer(34);
-        SamplerRepairRecompute();
-        nAccept = 0;
-      }
-    } /* end of instep */
-
-    saveCanonicalSample(outStep - (nOutStep - NVMCSample), logIpOld);
-
-  } /* end of outstep */
-
-  copyToBurnSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
-  if (FlagRBM) copyToBurnSampleRBM(TmpRBMCnt);
-  BurnFlag = 1;
-
-#ifdef _pf_block_update
-  // Free-up updator space.
-  ReleaseSamplerBlocks(qpNum, 1, pfUpdator);
-  free(pfUpdator);
-#endif
-
-  return;
 }
 
-int makeInitialSample_real(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,
-                           const int qpStart, const int qpEnd, MPI_Comm comm) {
-  const int nsite2 = Nsite2;
-  int flag = 1, flagRdc, loop = 0;
-  int ri, mi, si, rsi;
-  int rank, size;
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-
-  do {
-    /* initialize and local spin */
-    initSampleWithLocalSpin(eleIdx,eleCfg,NULL);
-
-    /* itinerant electron */
-    if (NExUpdatePath == 6) {
-      /* doublon-only: place up and down electron at the same site */
-      for (mi = 0; mi < Ne; mi++) {
-        do {
-          ri = gen_rand32() % Nsite;
-        } while (eleCfg[ri] != -1 || LocSpn[ri] == 1);
-        eleCfg[ri] = mi;
-        eleIdx[mi] = ri;
-        eleCfg[ri + Nsite] = mi;
-        eleIdx[mi + Ne] = ri;
-      }
-    } else {
-      for (si = 0; si < 2; si++) {
-        for (mi = 0; mi < Ne; mi++) {
-          if (eleIdx[mi + si * Ne] == -1) {
-            do {
-              ri = gen_rand32() % Nsite;
-            } while (eleCfg[ri + si * Nsite] != -1 || LocSpn[ri] == 1);
-            eleCfg[ri + si * Nsite] = mi;
-            eleIdx[mi + si * Ne] = ri;
-          }
-        }
-      }
-    }
-
-    /* EleNum */
-#pragma omp parallel for default(shared) private(rsi)
-#pragma loop noalias
-    for (rsi = 0; rsi < nsite2; rsi++) {
-      eleNum[rsi] = (eleCfg[rsi] < 0) ? 0 : 1;
-    }
-
-    MakeProjCnt(eleProjCnt, eleNum);
-
-    flag = CalculateMAll_real(eleIdx, qpStart, qpEnd);
-    //printf("DEBUG: maker4: PfM=%lf\n",creal(PfM[0]));
-    if (size > 1) {
-      MPI_Allreduce(&flag, &flagRdc, 1, MPI_INT, MPI_MAX, comm);
-      flag = flagRdc;
-    }
-
-    loop++;
-    if (loop > 100) {
-      if (rank == 0) fprintf(stderr, "error: makeInitialSample: Too many loops\n");
-      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
-    }
-  } while (flag > 0);
-
+/* This operation is local, even when a rank owns only zero components.
+ * Never pass a singular inverse to the delayed update backend. */
+static int RebuildCanonicalMatrices(CanonicalProposal *p) {
+  FreeCanonicalBlocks(p);
+  const int info = RebuildFixedSz(TmpEleIdx, p->start, p->end, p->real_mode);
+  if (info) return info;
+  p->singular = 0;
+  for (int q = 0; q < p->end - p->start; ++q)
+    p->singular |= (p->real_mode ? PfM_real[q] : PfM[q]) == 0;
+#ifdef _pf_block_update
+  if (!p->singular && p->end > p->start) {
+    p->updator = AllocateSamplerBlocks(p->end - p->start, p->real_mode, 0);
+    InitSamplerBlocks(p->start, p->end, p->real_mode, TmpEleSpn, p->updator, 1);
+  }
+#endif
   return 0;
 }
 
+static void StartCanonicalChain(CanonicalProposal *p) {
+#ifdef _pf_block_update
+  for (int m = 0; m < Nsize; ++m) TmpEleSpn[m] = m >= Ne;
+#endif
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    if (BurnFlag)
+      copyFromBurnSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
+    else
+      DrawInitialConfiguration(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
+    const int failed = RebuildCanonicalMatrices(p) != 0;
+    int any = failed;
+    if (p->size > 1) MPI_Allreduce(&failed, &any, 1, MPI_INT, MPI_MAX, p->comm);
+    if (any && RequireCompleteMeasurement()) CanonicalFailure("initial factorization");
+    if (!any) {
+      p->log_ip = CanonicalLog(p, 0);
+      if (finite_complex(p->log_ip)) {
+        if (FlagRBM) MakeRBMCnt(TmpRBMCnt, TmpEleNum);
+        return;
+      }
+      /* A projected node carries no probability. A numerical error must
+       * never be turned into an implicit restriction of the support. */
+      if (creal(p->log_ip) != -INFINITY || !isfinite(cimag(p->log_ip)))
+        CanonicalFailure("initial projection");
+    }
+    BurnFlag = 0;
+  }
+  CanonicalFailure("initialization after 100 attempts");
+}
+
+typedef struct {
+  int count, particle[2], spin[2], from[2], to[2];
+} CanonicalMove;
+
+/* Use the same two-row update for exchanges and doublon hops. */
+static int DrawCanonicalMove(CanonicalMove *move, UpdateType type) {
+  int reject = 0;
+  int *m = move->particle, *s = move->spin;
+  int *from = move->from, *to = move->to;
+  if (type == HOPPING || type == SPINHOPPING) {
+    move->count = 1;
+    (type == HOPPING ? makeCandidate_hopping : makeCandidate_spin_hopping)(
+        m, from, to, s, &reject, TmpEleIdx, TmpEleCfg);
+  } else if (type == EXCHANGE) {
+    move->count = 2;
+    makeCandidate_exchange(m, from, to, s, &reject, TmpEleIdx, TmpEleCfg, TmpEleNum);
+    if (!reject) {
+      s[1] = 1 - s[0];
+      from[1] = to[0];
+      to[1] = from[0];
+      m[1] = TmpEleCfg[from[1] + s[1]*Nsite];
+    }
+  } else if (type == PAIRHOPPING) {
+    move->count = 2;
+    makeCandidate_pairhopping(m, m + 1, from, to, &reject, TmpEleIdx, TmpEleCfg);
+    if (!reject) {
+      s[0] = 0;
+      s[1] = 1;
+      from[1] = from[0];
+      to[1] = to[0];
+    }
+  } else {
+    return 0;
+  }
+  Counter[2*(move->count-1)]++;
+  return !reject;
+}
+
+static void ProposeCanonicalMove(CanonicalProposal *p, const CanonicalMove *move) {
+  const int *m = move->particle, *s = move->spin;
+#ifdef _pf_block_update
+  if (p->updator) {
+    PushSamplerBlocks(p, m[0] + s[0]*Ne, move->count == 2 ? m[1] + s[1]*Ne : -1);
+    return;
+  }
+#endif
+  const int start = p->start, end = p->end;
+  if (move->count == 1) {
+    if (p->real_mode)
+      CalculateNewPfM2_real(m[0], s[0], p->pf_real, TmpEleIdx, start, end);
+    else
+      CalculateNewPfM2(m[0], s[0], p->pf_complex, TmpEleIdx, start, end);
+  } else if (p->real_mode) {
+    CalculateNewPfMTwo2_real(m[0], s[0], m[1], s[1], p->pf_real, TmpEleIdx, start, end);
+  } else {
+    CalculateNewPfMTwo2_fcmp(m[0], s[0], m[1], s[1], p->pf_complex, TmpEleIdx, start, end);
+  }
+}
+
+static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move) {
+  /* A ratio update divides by the source and destination Pfaffians.
+   * Rebuild the local slice when either endpoint lacks an inverse. */
+  int rebuild = p->singular;
+  for (int q = 0; q < p->end - p->start && !rebuild; ++q)
+    rebuild = (p->real_mode ? p->pf_real[q] : p->pf_complex[q]) == 0;
+  if (rebuild && RequireCompleteMeasurement()) {
+    if (RebuildCanonicalMatrices(p)) CanonicalFailure("accepted transition");
+    return;
+  }
+#ifdef _pf_block_update
+  if (p->updator) {
+    CommitSamplerBlocks(p);
+    return;
+  }
+#endif
+  const int *m = move->particle, *s = move->spin;
+  if (move->count == 1)
+    (p->real_mode ? UpdateMAll_real : UpdateMAll)(
+        m[0], s[0], TmpEleIdx, p->start, p->end);
+  else
+    (p->real_mode ? UpdateMAllTwo_real : UpdateMAllTwo_fcmp)(
+        m[0], s[0], m[1], s[1], move->from[0], move->from[1],
+        TmpEleIdx, p->start, p->end);
+}
+
+static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
+                                 int out, int in, int *accepted) {
+  CanonicalMove move;
+  StartTimer(31);
+  const int valid = DrawCanonicalMove(&move, type);
+  StopTimer(31);
+  if (!valid) return;
+  const int rows = move.count;
+  const int timer = rows == 1 ? 60 : 65;
+  StartTimer(31 + rows);
+  StartTimer(timer);
+  for (int i = 0; i < rows; ++i) {
+    const int from = move.from[i], to = move.to[i], spin = move.spin[i];
+    updateEleConfig(move.particle[i], from, to, spin, TmpEleIdx, TmpEleCfg, TmpEleNum);
+    UpdateProjCnt(from, to, spin, p->projection, i ? p->projection : TmpEleProjCnt, TmpEleNum);
+    if (FlagRBM)
+      UpdateRBMCnt(from, to, spin, p->rbm, i ? p->rbm : TmpRBMCnt, TmpEleNum);
+  }
+  StopTimer(timer);
+  StartTimer(timer + 1);
+  ProposeCanonicalMove(p, &move);
+  StopTimer(timer + 1);
+  StartTimer(timer + 2);
+  double complex next = CanonicalLog(p, 1);
+  StopTimer(timer + 2);
+  if (RequireCompleteMeasurement() &&
+      ((!isfinite(creal(next)) && creal(next) != -INFINITY) || !isfinite(cimag(next))))
+    CanonicalFailure("proposal");
+  double complex ratio = LogProjRatio(p->projection, TmpEleProjCnt);
+  if (FlagRBM) ratio += LogRBMRatio(p->rbm, TmpRBMCnt);
+  const double draw = genrand_real2();
+  int accept = p->real_mode && type != PAIRHOPPING
+      ? SamplerRepairProposal(out, in, rows, creal(p->log_ip), creal(next), creal(ratio), draw)
+      : MetropolisAccept(p->log_ip, next, ratio, draw);
+  if (!accept) {
+#ifdef _pf_block_update
+    if (p->updator) PopSamplerBlocks(p, rows);
+#endif
+    for (int i = rows - 1; i >= 0; --i)
+      revertEleConfig(move.particle[i], move.from[i], move.to[i], move.spin[i],
+                      TmpEleIdx, TmpEleCfg, TmpEleNum);
+  } else {
+    if (Sr.enabled) SamplerRepairAcceptPre(p->pf_real);
+    StartTimer(timer + 3);
+    CommitCanonicalMove(p, &move);
+    StopTimer(timer + 3);
+    ++*accepted;
+    if (Sr.enabled && SamplerRepairAcceptPost(TmpEleIdx, p->start, p->end)) {
+      next = CanonicalLog(p, 0);
+      if (!finite_complex(next)) {
+        double new_log = creal(next), old_log = creal(p->log_ip);
+        accept = SamplerRepairResolveAccepted(TmpEleIdx, TmpEleCfg, TmpEleNum,
+            move.particle[0], rows == 2 ? move.particle[1] : -1, move.from[0],
+            move.to[0], move.spin[0], rows, p->start, p->end, p->comm, &new_log, &old_log);
+        p->log_ip = old_log;
+        next = new_log;
+        *accepted = 0;
+      }
+    }
+    if (accept) {
+      for (int i = 0; i < NProj; ++i) TmpEleProjCnt[i] = p->projection[i];
+      if (FlagRBM)
+        for (int i = 0; i < NRBM_PhysLayerIdx + Nneuron; ++i) TmpRBMCnt[i] = p->rbm[i];
+      p->log_ip = next;
+      if (Sr.logging) Sr.accepts++;
+      Counter[2*rows-1]++;
+    }
+  }
+  StopTimer(31 + rows);
+}
+
+static void MakeCanonicalSample(MPI_Comm comm, int real_mode) {
+  CanonicalProposal state = PartitionProjections(comm, real_mode);
+  const int count = state.end - state.start;
+  double values[real_mode && count ? count : 1];
+  double complex zvalues[!real_mode && count ? count : 1];
+  int proj[NProj > 0 ? NProj : 1];
+  const int neurons = FlagRBM ? NRBM_PhysLayerIdx + Nneuron : 0;
+  double complex rbm[neurons ? neurons : 1];
+  state.pf_real = values;
+  state.pf_complex = zvalues;
+  state.projection = proj;
+  state.rbm = rbm;
+  StartTimer(30);
+  StartCanonicalChain(&state);
+  const int intervals = BeginCanonicalIntervals();
+  if (Sr.enabled) SamplerRepairRecompute();
+  int accepted = 0;
+  FOR_EACH_INTERVAL(out, intervals) {
+    FOR_EACH_PROPOSAL(in) {
+      AttemptCanonicalMove(&state, getUpdateType(NExUpdatePath), out, in, &accepted);
+      if (accepted > Nsite) {
+        StartTimer(34);
+        const double before = creal(state.log_ip);
+        if (RebuildCanonicalMatrices(&state)) CanonicalFailure("periodic rebuild");
+        state.log_ip = CanonicalLog(&state, 0);
+        if (Sr.enabled) {
+          SamplerRepairCurrent(out, in, 0, before, creal(state.log_ip), "check-after-full-recompute");
+          SamplerRepairRequireCurrent(creal(state.log_ip), 0, "abort-full-recompute");
+          SamplerRepairRecompute();
+        }
+        if (!finite_complex(state.log_ip)) CanonicalFailure("periodic projection");
+        StopTimer(34);
+        accepted = 0;
+      }
+    }
+    saveCanonicalSample(out - (intervals - NVMCSample), state.log_ip);
+  }
+  copyToBurnSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
+  if (FlagRBM) copyToBurnSampleRBM(TmpRBMCnt);
+  BurnFlag = 1;
+  FreeCanonicalBlocks(&state);
+}
+
+void VMCMakeSample(MPI_Comm comm) { MakeCanonicalSample(comm, 0); }
+void VMCMakeSample_real(MPI_Comm comm) { MakeCanonicalSample(comm, 1); }
 
 #endif

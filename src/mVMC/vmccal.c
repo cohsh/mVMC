@@ -128,7 +128,7 @@ static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
   StopTimer(24);
   batch.next = batch.start;
   /* Guided and legacy Lanczos estimators have their own support audits. */
-  batch.require_complete = NVMCCalMode == 0 || (NLanczosMode == 0 && !FlagLanczosGuide);
+  batch.require_complete = RequireCompleteMeasurement();
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (batch.require_complete) {
     static int step = 0;
@@ -272,8 +272,7 @@ static int measuredAmplitude(MeasurementBatch *batch, int sample,
     info = real ? CalculateMAll_fsz_real(s->idx, s->spin, 0, NQPFull)
                 : CalculateMAll_fsz(s->idx, s->spin, 0, NQPFull);
   } else {
-    info = real ? CalculateMAll_real(s->idx, 0, NQPFull)
-                : CalculateMAll_fcmp(s->idx, 0, NQPFull);
+    info = RebuildFixedSz(s->idx, 0, NQPFull, real);
   }
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (measurementFault(batch, sample, "rebuild")) info = 1;

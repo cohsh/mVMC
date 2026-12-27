@@ -46,35 +46,21 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #error "BF-FSZ inverse detail component count is inconsistent"
 #endif
 
-/* Both scalar types make the same moves. The candidate and inverse buffers
- * keep their native precision and storage layout. */
-typedef struct {
-  int real_mode;
-  int start, end;
-  MPI_Comm comm;
-  double *pf_real;
-  double complex *pf_complex;
-  double complex log_ip;
-#ifdef _pf_block_update
-  void **updator;
-#endif
-} FSZSampler;
-
 static int InitialSampleFSZ(int *eleIdx, int *eleCfg, int *eleNum,
     int *eleProjCnt, int *eleSpn, int qpStart, int qpEnd, MPI_Comm comm,
     int real_mode);
 
 #ifdef _pf_block_update
-static void FreeFSZBlocks(FSZSampler *state) {
+static void FreeFSZBlocks(CanonicalProposal *state) {
   const int count = state->end - state->start;
   ReleaseSamplerBlocks(count, state->real_mode, state->updator);
 }
 #endif
 
-static void RebuildFSZSampler(FSZSampler *state) {
+static void RebuildFSZSampler(CanonicalProposal *state) {
   const int start = state->start, end = state->end;
 #ifdef _pf_block_update
-  InitSamplerBlocks(start, end, state->real_mode, TmpEleSpn, state->updator);
+  InitSamplerBlocks(start, end, state->real_mode, TmpEleSpn, state->updator, 0);
 #else
   if (state->real_mode) CalculateMAll_fsz_real(TmpEleIdx, TmpEleSpn, start, end);
   else CalculateMAll_fsz(TmpEleIdx, TmpEleSpn, start, end);
@@ -87,24 +73,13 @@ static void RebuildFSZSampler(FSZSampler *state) {
 /* The proposed sites and spins are already in TmpEleIdx and TmpEleSpn.
  * Keep the original labels for a two-electron inverse update. The caller
  * restores the discrete configuration on rejection. */
-static int AcceptFSZMove(FSZSampler *state, const int *projCntNew, int timer,
+static int AcceptFSZMove(CanonicalProposal *state, const int *projCntNew, int timer,
     int mi, int ri, int si, int mj, int rj, int sj) {
   const int start = state->start, end = state->end;
   const int ti = TmpEleSpn[mi], tj = mj >= 0 ? TmpEleSpn[mj] : 0;
   if (timer) StartTimer(timer);
 #ifdef _pf_block_update
-  const int count = end - start;
-  const int dest = TmpEleIdx[mi] + ti*Nsite;
-  if (mj >= 0) {
-    const int dest2 = TmpEleIdx[mj] + tj*Nsite;
-    (state->real_mode ? updated_tdi_v_push_pair_d : updated_tdi_v_push_pair_z)(
-        count, dest, mi, dest2, mj, 1, state->updator);
-  } else {
-    (state->real_mode ? updated_tdi_v_push_d : updated_tdi_v_push_z)(
-        count, dest, mi, 1, state->updator);
-  }
-  if (state->real_mode) updated_tdi_v_get_pfa_d(count, state->pf_real, state->updator);
-  else updated_tdi_v_get_pfa_z(count, state->pf_complex, state->updator);
+  PushSamplerBlocks(state, mi, mj);
 #else
   if (mj >= 0) {
     if (state->real_mode)
@@ -130,17 +105,14 @@ static int AcceptFSZMove(FSZSampler *state, const int *projCntNew, int timer,
   const double projection = LogProjRatio(projCntNew, TmpEleProjCnt);
   if (!MetropolisAccept(state->log_ip, new_log, projection, genrand_real2())) {
 #ifdef _pf_block_update
-    for (int i = 0; i < (mj >= 0 ? 2 : 1); ++i)
-      (state->real_mode ? updated_tdi_v_pop_d : updated_tdi_v_pop_z)(
-          count, 0, state->updator);
+    PopSamplerBlocks(state, mj >= 0 ? 2 : 1);
 #endif
     return 0;
   }
 
   if (timer) StartTimer(timer + 2);
 #ifdef _pf_block_update
-  if (state->real_mode) updated_tdi_v_get_pfa_d(count, PfM_real, state->updator);
-  else updated_tdi_v_get_pfa_z(count, PfM, state->updator);
+  CommitSamplerBlocks(state);
 #else
   if (mj >= 0) {
     (state->real_mode ? UpdateMAllTwo_fsz_real : UpdateMAllTwo_fsz)(
@@ -163,13 +135,9 @@ static void MakeSampleFSZ(MPI_Comm comm, int real_mode) {
   int nAccept=0;
   int projCntNew[NProj > 0 ? NProj : 1];
   int rejectFlag;
-  int rank,size;
+  CanonicalProposal state = PartitionProjections(comm, real_mode);
+  const int rank = state.rank;
   int flag_hop;
-  MPI_Comm_size(comm,&size);
-  MPI_Comm_rank(comm,&rank);
-
-  FSZSampler state = {.real_mode = real_mode, .comm = comm};
-  SplitLoop(&state.start, &state.end, NQPFull, rank, size);
   const int count = state.end - state.start;
   double pf_real[real_mode && count > 0 ? count : 1];
   double complex pf_complex[!real_mode && count > 0 ? count : 1];
