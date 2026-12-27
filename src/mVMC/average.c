@@ -25,16 +25,17 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  *-------------------------------------------------------------
  * by Satoshi Morita
  *-------------------------------------------------------------*/
+#include "finite_complex.h"
 #include <complex.h>
 #include <stdint.h>
 #include "global.h"
+#include "backflow.h"
 #include "average.h"
 #include "physcal_lanczos2.h"
 #include "near_zero_guide.h"
 #ifndef _SRC_AVERAGE
 #define _SRC_AVERAGE
 
-void weightAverageReduce(int n, double *vec, MPI_Comm comm);
 void weightAverageReduce_fcmp(int n, double complex *vec, MPI_Comm comm);
 void weightAverageReduce_real(int n, double *vec, MPI_Comm comm);
 
@@ -130,208 +131,84 @@ static size_t CheckPowerLanczosSupport(MPI_Comm comm) {
 }
 
 
-/* calculate average of Wc, Etot and Etot2 ;Sztot,Sztot2 for fsz*/
-/* All processes will have the result */
+/* Weight sums are global. A rank with no samples contributes zeros. */
+static void invalidAverage(MPI_Comm comm, const char *what) {
+  int rank;
+  MPI_Comm_rank(comm, &rank);
+  if (rank == 0)
+    fprintf(stderr, "Error: invalid %s. No result will be written.\n", what);
+  BFAbortAfterDiagnostic(comm);
+}
+
 void WeightAverageWE(MPI_Comm comm) {
-  if(FlagGrandCanonical != 0) {
-    const int nGC=7;
-    double complex invWGC;
-    int rankGC,sizeGC;
-    double complex sendGC[nGC],recvGC[nGC];
-    MPI_Comm_rank(comm,&rankGC);
-    MPI_Comm_size(comm,&sizeGC);
-    if(sizeGC>1) {
-      sendGC[0] = Wc;
-      sendGC[1] = Etot;
-      sendGC[2] = Etot2;
-      sendGC[3] = Sztot;
-      sendGC[4] = Sztot2;
-      sendGC[5] = Ntot;
-      sendGC[6] = Ntot2;
-      SafeMpiAllReduce_fcmp(sendGC,recvGC,nGC,comm);
-      Wc     = recvGC[0];
-      invWGC = 1.0/Wc;
-      Etot   = recvGC[1]*invWGC;
-      Etot2  = recvGC[2]*invWGC;
-      Sztot  = recvGC[3]*invWGC;
-      Sztot2 = recvGC[4]*invWGC;
-      Ntot   = recvGC[5]*invWGC;
-      Ntot2  = recvGC[6]*invWGC;
-    } else {
-      invWGC = 1.0/Wc;
-      Etot   *= invWGC;
-      Etot2  *= invWGC;
-      Sztot  *= invWGC;
-      Sztot2 *= invWGC;
-      Ntot   *= invWGC;
-      Ntot2  *= invWGC;
-    }
-    return;
-  }
-  const int n=5;//fsz
-  double complex invW;
-  int rank,size;
-  double complex send[n], recv[n];
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  /* Wc, Etot and Etot2 */
-  if(size>1) {
-    send[0] = Wc;
-    send[1] = Etot;
-    send[2] = Etot2;
-    send[3] = Sztot;
-    send[4] = Sztot2;
-
-    SafeMpiAllReduce_fcmp(send,recv,n,comm);
-
-    Wc     = recv[0];
-    invW   = 1.0/Wc;
-    Etot   = recv[1]*invW;
-    Etot2  = recv[2]*invW;
-    Sztot  = recv[3]*invW;
-    Sztot2 = recv[4]*invW;
-  } else {
-    invW  = 1.0/Wc;
-    Etot  *= invW;
-    Etot2 *= invW;
-    Sztot *= invW;
-    Sztot2 *= invW;
+  const int n = FlagGrandCanonical ? 7 : 5;
+  double complex local[7] = {Wc, Etot, Etot2, Sztot, Sztot2, Ntot, Ntot2};
+  double complex total[7];
+  double complex *values = local;
+  int size;
+  MPI_Comm_size(comm, &size);
+  if (size > 1) {
+    SafeMpiAllReduce_fcmp(local, total, n, comm);
+    values = total;
   }
 
-  return;
+  Wc = values[0];
+  if (!isfinite(creal(Wc)) || creal(Wc) <= 0.0 || cimag(Wc) != 0.0)
+    invalidAverage(comm, "total measurement weight");
+  const double complex invW = 1.0 / Wc;
+  for (int i = 1; i < n; ++i) {
+    values[i] *= invW;
+    if (!finite_complex(values[i]))
+      invalidAverage(comm, "normalized measurement moment");
+  }
+  Etot = values[1];
+  Etot2 = values[2];
+  Sztot = values[3];
+  Sztot2 = values[4];
+  if (FlagGrandCanonical) {
+    Ntot = values[5];
+    Ntot2 = values[6];
+  }
 }
 
-/* calculate average of SROptOO and SROptHO */
-/* All processes will have the result */
+/* Normalize OO and HO together. A finite input can still overflow in
+ * a product, in the global sum or during normalization. */
 void WeightAverageSROpt(MPI_Comm comm) {
-  int i,n;
-  double invW = 1.0/Wc;
-  double complex *vec,*buf;
-  int rank,size;
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  /* SROptOO and SROptHO */ // except for SROptO
-  if(NSRCG == 0){
-    n = 2*SROptSize*(2*SROptSize+1);
-  }else{
-    n = 2*SROptSize*3;
-  }
-  vec = SROptOO;
-  if(size>1) {
-    RequestWorkSpaceComplex(n);
-    buf = GetWorkSpaceComplex(n);
-
-    SafeMpiAllReduce_fcmp(vec,buf,n,comm);
-
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] = buf[i] * invW;
-
-    ReleaseWorkSpaceComplex();
- } else {
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] *= invW;
-  }
-
-  return;
-}
-
-/* calculate average of SROptOO_real and SROptHO_real */
-/* All processes will have the result */
-void WeightAverageSROpt_real(MPI_Comm comm) {
-  int i,n;
-  double invW = 1.0/Wc;
-  double *vec,*buf;
-  int rank,size;
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  /* SROptOO and SROptHO */ // except for SROptO
-  if(NSRCG == 0){
-    n = SROptSize*(SROptSize+1);
-  }else{
-    n = SROptSize*3;
-  }
-  vec = SROptOO_real;
-  if(size>1) {
-    RequestWorkSpaceDouble(n);
-    buf = GetWorkSpaceDouble(n);
-
-    SafeMpiAllReduce(vec,buf,n,comm);
-
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] = buf[i] * invW;
-
-    ReleaseWorkSpaceDouble();
- } else {
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] *= invW;
-  }
-  return;
-}
-
-
-
-/* calculate average of SROptOO and SROptHO */
-/* All processes will have the result */
-/*
-void WeightAverageSROpt_real(MPI_Comm comm) {
-  int i,n,j,int_x,int_y;
-  double invW = 1.0/Wc;
-  double *vec,*buf;
-  int rank,size;
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  n   = SROptSize*(SROptSize+1);
-  vec = (double*)malloc(sizeof(double)*n);
-  j   = 0;
-  #pragma omp parallel for default(shared) private(i,int_x,int_y,j)
-  #pragma loop noalias
-  for(i=0;i<4*n;i++){
-    int_x  = i%(2*SROptSize);
-    int_y  = (i-int_x)/(2*SROptSize);
-    if(int_x%2==0 && int_y%2==0){
-      j      = int_x/2+(int_y/2)*SROptSize;
-      vec[j] = creal(SROptOO[i]);// only real part TBC
+  const int real = AllComplexFlag == 0;
+  const int rows = real ? SROptSize : 2 * SROptSize;
+  const int n = rows * (NSRCG == 0 ? rows + 1 : 3);
+  const double invW = 1.0 / Wc;
+  double *realSum = SROptOO_real;
+  double complex *complexSum = SROptOO;
+  int size, invalid = 0;
+  MPI_Comm_size(comm, &size);
+  if (size > 1) {
+    if (real) {
+      RequestWorkSpaceDouble(n);
+      realSum = GetWorkSpaceDouble(n);
+      SafeMpiAllReduce(SROptOO_real, realSum, n, comm);
+    } else {
+      RequestWorkSpaceComplex(n);
+      complexSum = GetWorkSpaceComplex(n);
+      SafeMpiAllReduce_fcmp(SROptOO, complexSum, n, comm);
     }
   }
-  if(size>1) {
-    RequestWorkSpaceDouble(n);
-    buf = GetWorkSpaceDouble(n);
-
-    SafeMpiAllReduce(vec,buf,n,comm);
-
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] = buf[i] * invW;
-
-    ReleaseWorkSpaceDouble();
- } else {
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] *= invW;
-  }
-  #pragma omp parallel for default(shared) private(i,int_x,int_y,j)
-  #pragma loop noalias
-  for(i=0;i<4*n;i++){
-    int_x  = i%(2*SROptSize);
-    int_y  = (i-int_x)/(2*SROptSize);
-    if(int_x%2==0 && int_y%2==0){
-      j          = int_x/2+(int_y/2)*SROptSize;
-      SROptOO[i] = vec[j];// only real part TBC
+#pragma omp parallel for reduction(|:invalid)
+  for (int i = 0; i < n; ++i) {
+    if (real) {
+      SROptOO_real[i] = realSum[i] * invW;
+      invalid |= !isfinite(SROptOO_real[i]);
+    } else {
+      SROptOO[i] = complexSum[i] * invW;
+      invalid |= !finite_complex(SROptOO[i]);
     }
   }
-  free(vec);
-
-  return;
+  if (size > 1) {
+    if (real) ReleaseWorkSpaceDouble();
+    else ReleaseWorkSpaceComplex();
+  }
+  if (invalid) invalidAverage(comm, "normalized SR moment");
 }
-*/
 
 /* calculate average of Green functions */
 /* Only rank=0 process will have the result */
@@ -421,35 +298,6 @@ size_t WeightAverageGreenFunc(MPI_Comm comm) {
     return CheckPowerLanczosSupport(comm);
   }
   return 0;
-}
-
-void weightAverageReduce(int n, double *vec, MPI_Comm comm) {
-  int i;
-  const double invW = 1.0/Wc;
-  double *buf;
-  int rank,size;
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm,&size);
-
-  if(size>1) {
-    RequestWorkSpaceDouble(n);
-    buf = GetWorkSpaceDouble(n);
-
-    SafeMpiReduce(vec,buf,n,comm);
-    if(rank==0) {
-      #pragma omp parallel for default(shared) private(i)
-      #pragma loop noalias
-      for(i=0;i<n;i++) vec[i] = buf[i] * invW;
-    }
-
-    ReleaseWorkSpaceDouble();
-  } else {
-    #pragma omp parallel for default(shared) private(i)
-    #pragma loop noalias
-    for(i=0;i<n;i++) vec[i] *= invW;
-  }
-
-  return;
 }
 
 void weightAverageReduce_fcmp(int n, double  complex *vec, MPI_Comm comm) {

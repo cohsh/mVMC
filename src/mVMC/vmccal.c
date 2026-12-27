@@ -28,6 +28,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifndef _SRC_VMCCAL
 #define _SRC_VMCCAL
 
+#include "finite_complex.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -45,6 +46,11 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "calgrn.c"
 #include "physcal_lanczos2.h"
 #include "near_zero_guide.h"
+#include "lslocgrn_bf.h"
+#include "lslocgrn_bf_fsz.h"
+#include "lslocgrn_fsz.h"
+#include "rbm.h"
+#include "slater.h"
 
 //#define _DEBUG_VMCCAL
 //#define _DEBUG_VMCCAL_DETAIL
@@ -52,42 +58,15 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 void clearPhysQuantity();
 
 void calculateOptTransDiff(double complex *srOptO, const double complex ipAll);
-void calculateOO_matvec(double complex *srOptOO, double complex *srOptHO, const double complex *srOptO,
-                 const double complex w, const double complex e, const int srOptSize);
 void calculateOO(double complex *srOptOO, double complex *srOptHO, const double complex *srOptO,
                  const double  w, const double complex e, const int srOptSize);
 void calculateOO_real(double *srOptOO, double *srOptHO, const double *srOptO,
                  const double w, const double e, const int srOptSize);
-void calculateOO_Store_real(double *srOptOO_real, double *srOptHO_real,  double *srOptO_real,
-                 const double w, const double e,  int srOptSize, int sampleSize);
-void calculateOO_Store(double complex *srOptOO, double complex *srOptHO,  double complex *srOptO,
-                 const double w, const double complex e,  int srOptSize, int sampleSize);
+static void calculateStoredOO(int start, int count);
 
 void calculateQQQQ_real(double *qqqq, const double *lslq, const double w, const int nLSHam);
 
 void calculateQQQQ(double complex *qqqq, const double complex*lslq, const double w, const int nLSHam);
-void calculateQCAQ(double complex *qcaq, const double complex*lslca, const double complex*lslq,
-                   const double w, const int nLSHam, const int nCA);
-void calculateQCACAQ(double complex *qcacaq, const double complex*lslca, const double w,
-                     const int nLSHam, const int nCA, const int nCACA,
-                     int **cacaIdx);
-
-void calculateQCAQ_real(double *qcaq, const double *lslca, const double *lslq,
-                   const double w, const int nLSHam, const int nCA);
-
-void calculateQCACAQ_real(double *qcacaq, const double *lslca, const double w,
-                          const int nLSHam, const int nCA, const int nCACA,
-                          int **cacaIdx);
-
-void calculateQCACAQDC_real(double *qcacaq, const double *lslq, const double w,
-                            const int nLSHam, const int nCA, const int nCACA,
-                            int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,
-                            const double h1, const double ip);
-
-void calculateQCACAQDC(double complex *qcacaq, const double complex *lslq, const double w,
-                       const int nLSHam, const int nCA, const int nCACA,
-                       int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,
-                       const double complex h1, const double complex ip,double complex *rbmCnt);
 
 static void RecordPowerLanczosSupportLSLQSample(
     const double *lslqReal, const double complex *lslqComplex,
@@ -115,23 +94,523 @@ static void RecordPowerLanczosSupportLSLQSample(
   }
 }
 
-static void clearStoredOSampleRange(const int sampleStart, const int sampleEnd) {
-  const int sampleSize = sampleEnd - sampleStart;
+/* Each rank visits its assigned interval in order. Only a complete SR
+ * contribution advances next. A skipped sample leaves a gap even if the
+ * corresponding column still contains finite data from an earlier step. */
+typedef struct {
+  int rank, parentRank, parentSize;
+  int start, end, next;
+  int require_complete;
+  const char *error;
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  int target;
+  char fault[24];
+#endif
+} MeasurementBatch;
 
-  if(sampleSize <= 0) return;
-
-  if(AllComplexFlag == 0) {
-    const size_t offset = (size_t)sampleStart * (size_t)SROptSize;
-    const size_t nStore = (size_t)sampleSize * (size_t)SROptSize;
-    size_t i;
-    for(i=0; i<nStore; i++) SROptO_Store_real[offset+i] = 0.0;
-  } else {
-    const size_t stride = 2 * (size_t)SROptSize;
-    const size_t offset = (size_t)sampleStart * stride;
-    const size_t nStore = (size_t)sampleSize * stride;
-    size_t i;
-    for(i=0; i<nStore; i++) SROptO_Store[offset+i] = 0.0 + 0.0*I;
+static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
+                                         BFNBodyOracle *oracle) {
+  MeasurementBatch batch = {0};
+  int size;
+  MPI_Comm_size(child, &size);
+  MPI_Comm_rank(child, &batch.rank);
+  MPI_Comm_size(parent, &batch.parentSize);
+  MPI_Comm_rank(parent, &batch.parentRank);
+  if (oracle && BFNBodyOracleOpen(oracle, batch.parentRank, batch.parentSize,
+                                 iFlgOrbitalGeneral != 0) != 0) {
+    fprintf(stderr, "Error: failed to initialize %s N-body configuration "
+            "oracle on parent rank %d.\n",
+            iFlgOrbitalGeneral ? "BF-FSZ" : "BackFlow", batch.parentRank);
+    MPI_Abort(parent, EXIT_FAILURE);
   }
+  SplitLoop(&batch.start, &batch.end, NVMCSample, batch.rank, size);
+  StartTimer(24);
+  clearPhysQuantity();
+  StopTimer(24);
+  batch.next = batch.start;
+  /* Guided and legacy Lanczos estimators have their own support audits. */
+  batch.require_complete = NVMCCalMode == 0 || (NLanczosMode == 0 && !FlagLanczosGuide);
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (batch.require_complete) {
+    static int step = 0;
+    const char *spec = getenv("MVMC_MEASUREMENT_FAULT");
+    int targetStep, targetRank;
+    if (!spec || sscanf(spec, "%23[a-z_]:%d:%d:%d", batch.fault,
+                       &targetStep, &targetRank, &batch.target) != 4 ||
+        targetStep != step || (targetRank >= 0 && targetRank != batch.parentRank))
+      batch.fault[0] = '\0';
+    ++step;
+  }
+#endif
+  return batch;
+}
+
+typedef struct {
+  int *idx, *cfg, *num, *proj, *spin, *bf;
+  double complex *rbm;
+} MeasurementSample;
+
+static MeasurementSample measurementSample(size_t sample) {
+  MeasurementSample s = {0};
+  s.idx = EleIdx + sample * NsizeMax;
+  s.cfg = EleCfg + sample * Nsite2;
+  s.num = EleNum + sample * Nsite2;
+  if (NProj) s.proj = EleProjCnt + sample * NProj;
+  if (iFlgOrbitalGeneral) s.spin = EleSpn + sample * NsizeMax;
+  if (NProjBF) s.bf = EleProjBFCnt + sample * 16 * Nsite * Nrange;
+  if (FlagRBM) s.rbm = RBMCnt + sample * (NRBM_PhysLayerIdx + Nneuron);
+  return s;
+}
+
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+static int measurementFault(const MeasurementBatch *batch, int sample, const char *kind) {
+  return batch->fault[0] && (batch->target < 0 || sample == batch->target)
+         && !strcmp(batch->fault, kind);
+}
+#endif
+
+static double measurementWeight(int sample, double complex ip, double projection,
+                                const double complex *rbm) {
+  if (reweight != 1) return 1.0;
+  double logWeight = 2.0 * (log(cabs(ip)) + projection);
+  if (rbm) logWeight += 2.0 * creal(LogWeightRBM(rbm));
+  return exp(logWeight - logSqPfFullSlater[sample]);
+}
+
+static void accumulateLocalVector(double weight) {
+  if (AllComplexFlag == 0)
+    calculateQQQQ_real(QQQQ_real, LSLQ_real, weight, NLSHam);
+  else
+    calculateQQQQ(QQQQ, LSLQ, weight, NLSHam);
+}
+
+/* Project the requested one- and two-body observables in the same order
+ * for real and complex first-step Lanczos vectors. */
+static void accumulateLanczosGreen(const MeasurementSample *sample, double w,
+                                   double complex energy, double complex ip) {
+  const int real = AllComplexFlag == 0;
+  const int pairs = NLSHam * NLSHam;
+  if (real)
+    LSLocalCisAjs_real(creal(energy), creal(ip), sample->idx, sample->cfg,
+                       sample->num, sample->proj);
+  else
+    LSLocalCisAjs(energy, ip, sample->idx, sample->cfg, sample->num,
+                  sample->proj, sample->rbm);
+
+  /* A one-body observable contracts with the local Lanczos vector.
+   * A two-body product instead uses the two indicated one-body rows. */
+  for (int twoBody = 0; twoBody <= 1; ++twoBody) {
+    const int count = twoBody ? NCisAjsCktAlt : NCisAjs;
+    const int stride = twoBody ? NCisAjs : NLSHam;
+    double *outReal = twoBody ? QCisAjsCktAltQ_real : QCisAjsQ_real;
+    double complex *outComplex = twoBody ? QCisAjsCktAltQ : QCisAjsQ;
+    const double *rightReal = twoBody ? LSLCisAjs_real : LSLQ_real;
+    const double complex *rightComplex = twoBody ? LSLCisAjs : LSLQ;
+#pragma omp parallel for
+    for (int i = 0; i < pairs * count; ++i) {
+      const int pair = i / count, idx = i % count;
+      const int *indices = twoBody ? CisAjsCktAltIdx[idx] : NULL;
+      const int l = (pair / NLSHam) * NCisAjs + (twoBody ? indices[0] : idx);
+      const int r = (pair % NLSHam) * stride + (twoBody ? indices[1] : 0);
+      if (real) outReal[i] += w * LSLCisAjs_real[l] * rightReal[r];
+      else outComplex[i] += w * conj(LSLCisAjs[l]) * rightComplex[r];
+    }
+  }
+
+  for (int i = 0; i < pairs * NCisAjsCktAltDC; ++i) {
+    const int idx = i % NCisAjsCktAltDC;
+    const int pair = i / NCisAjsCktAltDC;
+    const int r = (pair % NLSHam) * NLSHam;
+    const int *op = CisAjsCktAltDCIdx[idx];
+    if (real) {
+      const double x = pair / NLSHam
+          ? calHCACA_real(op[0], op[2], op[4], op[6], op[1], op[5],
+                          creal(energy), creal(ip), sample->idx, sample->cfg,
+                          sample->num, sample->proj)
+          : creal(LocalCisAjsCktAltDC[idx]);
+      QCisAjsCktAltQDC_real[i] += w * LSLQ_real[r] * x;
+    } else {
+      const double complex x = pair / NLSHam
+          ? calHCACA(op[0], op[2], op[4], op[6], op[1], op[5],
+                     energy, ip, sample->idx, sample->cfg, sample->num,
+                     sample->proj, sample->rbm)
+          : LocalCisAjsCktAltDC[idx];
+      QCisAjsCktAltQDC[i] += w * LSLQ[r] * x;
+    }
+  }
+}
+
+static void copySlaterElmBFToReal(void) {
+  const size_t count = (size_t)NQPFull * Nsite2 * Nsite2;
+#pragma omp parallel for
+  for (size_t i = 0; i < count; ++i)
+    SlaterElmBF_real[i] = creal(SlaterElmBF[i]);
+}
+
+static int rebuildBackFlow(const int *idx, int start, int end) {
+  if (AllComplexFlag != 0) return CalculateMAll_BF_fcmp(idx, start, end);
+  copySlaterElmBFToReal();
+  return CalculateMAll_BF_real(idx, start, end);
+}
+
+static double complex measuredOverlap(int real, int start, int end) {
+  return real ? CalculateIP_real(PfM_real, start, end, MPI_COMM_SELF)
+              : CalculateIP_fcmp(PfM, start, end, MPI_COMM_SELF);
+}
+
+/* Rebuild every projection of a canonical sample before publishing the
+ * real inverse to callers of the complex derivative and Green routines. */
+static int measuredAmplitude(MeasurementBatch *batch, int sample,
+                             const MeasurementSample *s, double complex *ip) {
+  const int real = AllComplexFlag == 0 && !(s->spin && s->bf);
+  int info;
+  if (s->bf && s->spin) {
+    info = CalculateMAll_BF_fsz(s->idx, s->spin, 0, NQPFull);
+  } else if (s->bf) {
+    info = rebuildBackFlow(s->idx, 0, NQPFull);
+  } else if (s->spin) {
+    info = real ? CalculateMAll_fsz_real(s->idx, s->spin, 0, NQPFull)
+                : CalculateMAll_fsz(s->idx, s->spin, 0, NQPFull);
+  } else {
+    info = real ? CalculateMAll_real(s->idx, 0, NQPFull)
+                : CalculateMAll_fcmp(s->idx, 0, NQPFull);
+  }
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (measurementFault(batch, sample, "rebuild")) info = 1;
+#endif
+  if (info == 0 && real) {
+    const size_t count = (size_t)NQPFull * ((size_t)Nsize * Nsize + 1);
+#pragma omp parallel for
+    for (size_t i = 0; i < count; ++i) InvM[i] = InvM_real[i];
+  }
+  StopTimer(40);
+  if (info != 0) {
+    if (batch->require_complete && sample == batch->next)
+      batch->error = "matrix rebuild failed";
+    if (FlagLanczosGuide) {
+      NearZeroGuideStat[NZG_NUMERIC_SKIPPED] += 1.0;
+    } else {
+      if (!s->spin) SamplerRepairMeasureFactorFailure(sample, info);
+      if (s->spin || !Sr.logging)
+        fprintf(stderr, "warning: %s rank:%d sample:%d info:%d (CalculateMAll)\n",
+                s->spin && s->bf ? "VMC_BF_MainCal_fsz" : "VMCMainCal",
+                batch->rank, sample, info);
+    }
+    return 0;
+  }
+  *ip = measuredOverlap(real, 0, NQPFull);
+  if (!batch->require_complete) return 1;
+  if (sample != batch->next) return 0;
+  /* The sum over projections is the denominator of a log derivative. */
+  if (!finite_complex(*ip) || *ip == 0.0) {
+    batch->error = "zero or nonfinite sampled amplitude";
+    return 0;
+  }
+  return 1;
+}
+
+static void measureDerivatives(const MeasurementSample *s, double complex ip,
+                               int ncur) {
+  SROptO[0] = 1.0;
+  SROptO[1] = 0.0;
+  for (int i = 0; i < NProj; ++i) {
+    SROptO[2 * (i + 1)] = s->proj[i];
+    SROptO[2 * (i + 1) + 1] = 0.0;
+  }
+  double complex *block = SROptO + 2 * (1 + NProj);
+  if (s->rbm) {
+    RBMDiff(block, s->rbm, s->num);
+    block += 2 * NRBM;
+  }
+  if (s->bf) {
+    if (s->spin)
+      BackFlowDiff_fsz(block, ip, s->idx, s->spin, s->num, s->bf);
+    else
+      BackFlowDiff_fcmp(block, ip, s->idx, s->num, s->proj, s->bf);
+    block += 2 * NProjBF;
+  }
+  StartTimer(42);
+  if (FlagGrandCanonical)
+    SlaterElmDiffGC_fcmp(block, ip, s->idx, ncur);
+  else if (s->bf && s->spin)
+    SlaterElmBFDiff_fsz(block, ip, s->idx, s->spin, s->num, s->bf);
+  else if (s->bf)
+    SlaterElmBFDiff_fcmp(block, ip, s->idx, s->num, s->cfg, s->proj, s->bf);
+  else if (s->spin)
+    SlaterElmDiff_fsz(block, ip, s->idx, s->spin);
+  else
+    SlaterElmDiff_fcmp(block, ip, s->idx);
+  StopTimer(42);
+  if (FlagOptTrans > 0) calculateOptTransDiff(block + 2 * NSlater, ip);
+}
+
+static void accumulateMeasurement(MeasurementBatch *batch, int sample,
+                                  const MeasurementSample *s, double complex ip,
+                                  double w, double complex e) {
+  Wc += w;
+  Etot += w * e;
+  Etot2 += w * conj(e) * e;
+  if (sample != batch->next) return;
+  if (NVMCCalMode != 0) {
+    ++batch->next;
+    return;
+  }
+  const int real = AllComplexFlag == 0;
+  const int rows = real ? SROptSize : 2 * SROptSize;
+  measureDerivatives(s, ip, FlagGrandCanonical ? EleNumSample[sample] : Nsize);
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (measurementFault(batch, sample, "skip")) return;
+  if (measurementFault(batch, sample, "derivative")) SROptO[0] = NAN;
+#endif
+  for (int i = 0; i < rows; ++i) {
+    const double complex value = real ? creal(SROptO[2*i]) : SROptO[i];
+    if (!finite_complex(value)) {
+      batch->error = "nonfinite logarithmic derivative";
+      return;
+    }
+    if (real) SROptO_real[i] = creal(value);
+  }
+
+  StartTimer(43);
+  if (NSRCG == 0 && NStoreO == 0) {
+    if (real)
+      calculateOO_real(SROptOO_real, SROptHO_real, SROptO_real, w, creal(e), rows);
+    else
+      calculateOO(SROptOO, SROptHO, SROptO, w, e, SROptSize);
+  } else {
+    const size_t offset = (size_t)sample * rows;
+    const double sqrtw = sqrt(w);
+    const double complex we = w * e;
+#pragma omp parallel for
+    for (int i = 0; i < rows; ++i) {
+      if (real) {
+        SROptO_Store_real[offset+i] = sqrtw * SROptO_real[i];
+        SROptHO_real[i] += creal(we) * SROptO_real[i];
+      } else {
+        SROptO_Store[offset+i] = sqrtw * SROptO[i];
+        SROptHO[i] += we * SROptO[i];
+      }
+    }
+  }
+  StopTimer(43);
+  ++batch->next;
+}
+
+static void finishMeasurement(const MeasurementBatch *batch, MPI_Comm parent) {
+  if (!batch->require_complete) return;
+  const int incomplete = batch->next != batch->end;
+  int failed;
+  /* Never put a collective in the sample loop. The split may assign zero
+   * samples to a rank, and another chain may encounter a numerical error. */
+  MPI_Allreduce(&incomplete, &failed, 1, MPI_INT, MPI_MAX, parent);
+  if (failed) {
+    if (incomplete) {
+      fprintf(stderr, "Error: invalid %s measurement on parent rank %d at "
+              "sample %d: %s. Discarding the incomplete batch.\n",
+              NVMCCalMode == 0 ? "SR" : "observable", batch->parentRank,
+              batch->next, batch->error ? batch->error : "missing contribution");
+    }
+    BFAbortAfterDiagnostic(parent);
+  }
+  if (NVMCCalMode != 0) return;
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (measurementFault(batch, -1, "zero_total")) Wc = 0.0;
+#endif
+  if ((NSRCG != 0 || NStoreO != 0) && batch->start < batch->end) {
+    StartTimer(45);
+    calculateStoredOO(batch->start, batch->end - batch->start);
+    StopTimer(45);
+  }
+}
+
+static FILE *openLanczosDump(const MeasurementBatch *batch, MPI_Comm parent,
+                             const char *label, const char *defaultPath) {
+  const char *value = getenv("MVMC_LANCZOS_ORACLE_DUMP");
+  if (!value || !*value || !strcmp(value, "0")) return NULL;
+  const char *base = !strcmp(value, "1") ? defaultPath : value;
+  char path[1024];
+  int length;
+  if (batch->parentSize > 1)
+    length = snprintf(path, sizeof(path), "%s.rank%0*d", base, 4, batch->parentRank);
+  else
+    length = snprintf(path, sizeof(path), "%s", base);
+  if (length < 0 || (size_t)length >= sizeof(path)) {
+    fprintf(stderr, "Error: %s Lanczos oracle dump path is too long on rank %d.\n",
+            label, batch->parentRank);
+    MPI_Abort(parent, EXIT_FAILURE);
+  }
+  FILE *output = fopen(path, "w");
+  if (!output) {
+    fprintf(stderr, "Error: failed to open %s Lanczos oracle dump '%s' on rank %d.\n",
+            label, path, batch->parentRank);
+    MPI_Abort(parent, EXIT_FAILURE);
+  }
+  return output;
+}
+
+static void dumpLocalVector(FILE *output, int sample, const int *num,
+                            double w, double ratio, int floored) {
+  if (!output) return;
+  fprintf(output, "sample %d occ", sample);
+  for (int i = 0; i < Nsite2; ++i) fprintf(output, " %d", num[i]);
+  fprintf(output, " lslq");
+  for (int i = 0; i < NLSHam * NLSHam; ++i) {
+    const double complex x = AllComplexFlag ? LSLQ[i] : LSLQ_real[i];
+    fprintf(output, " %.17e %.17e", creal(x), cimag(x));
+  }
+  if (FlagLanczosGuide)
+    fprintf(output, " guide %.17e %.17e %d", w, ratio, floored);
+  fprintf(output, "\n");
+}
+
+/* FSZ and BackFlow share the first-step rejection and support contract.
+ * The three local-vector kernels retain their own scratch layouts. */
+typedef struct {
+  union {
+    LSLanczosBFScratch bf;
+    LSLanczosFSZScratch fsz;
+    LSLanczosBFFSZScratch bfFsz;
+  } scratch;
+  const char *label;
+  FILE *dump;
+  long inject;
+  long long checked, rejected;
+  int warnings;
+} LanczosMeasurement;
+
+static void beginLocalVectors(LanczosMeasurement *ls, const MeasurementBatch *batch,
+                              MPI_Comm parent) {
+  if (NVMCCalMode != 1 || NLanczosMode != 1) return;
+  const long rank = LSLanczosTestNonfiniteIndex("MVMC_LANCZOS_TEST_NONFINITE_PARENT_RANK");
+  ls->inject = LSLanczosTestNonfiniteIndex("MVMC_LANCZOS_TEST_NONFINITE_SAMPLE");
+  if (ls->inject == -2 || rank == -2 || rank >= batch->parentSize) {
+    if (batch->parentRank == 0)
+      fprintf(stderr, "%s", ls->inject == -2
+          ? "Error: MVMC_LANCZOS_TEST_NONFINITE_SAMPLE must be a non-negative integer.\n"
+          : "Error: MVMC_LANCZOS_TEST_NONFINITE_PARENT_RANK must identify a parent communicator rank.\n");
+    BFAbortAfterDiagnostic(MPI_COMM_SELF);
+  }
+  if (rank >= 0 && rank != batch->parentRank) ls->inject = -1;
+  int status;
+  const char *path;
+  if (!iFlgOrbitalGeneral) {
+    ls->label = "BackFlow";
+    path = "lanczos_oracle_bf.dat";
+    status = LSLanczosBFScratchInit(&ls->scratch.bf, AllComplexFlag == 0);
+  } else if (NProjBF) {
+    ls->label = "BF-FSZ";
+    path = "lanczos_oracle_bf_fsz.dat";
+    status = LSLanczosBFFSZScratchInit(&ls->scratch.bfFsz);
+  } else {
+    ls->label = "FSZ";
+    path = "lanczos_oracle_fsz.dat";
+    status = LSLanczosFSZScratchInit(&ls->scratch.fsz, AllComplexFlag == 0);
+  }
+  if (status != 0) {
+    fprintf(stderr, "Error: failed to allocate %s Lanczos scratch.\n", ls->label);
+    MPI_Abort(parent, EXIT_FAILURE);
+  }
+  ls->dump = openLanczosDump(batch, parent, ls->label, path);
+}
+
+static int measureLocalVector(LanczosMeasurement *ls, const MeasurementBatch *batch,
+                              MPI_Comm parent, int sample, const MeasurementSample *s,
+                              double complex e, double complex ip, double w) {
+  if (!ls->label) return 1;
+  const int real = AllComplexFlag == 0;
+  int status;
+  ++ls->checked;
+  StartTimer(43);
+  if (s->bf && s->spin) {
+    LSLanczosBFFSZScratch *scratch = &ls->scratch.bfFsz;
+    status = real
+        ? LSLocalQBF_fsz_real(e, ip, s->idx, s->cfg, s->num, s->proj, s->spin,
+                              s->bf, scratch, LSLQ_real)
+        : LSLocalQBF_fsz(e, ip, s->idx, s->cfg, s->num, s->proj, s->spin,
+                         s->bf, scratch, LSLQ);
+    if (status == LSLANCZOS_REAL_GATE_FAILURE) {
+      fprintf(stderr, "Error: BF-FSZ real Lanczos vector has a significant imaginary "
+              "component rank:%d sample:%d index:%d value:(%.17e,%.17e) "
+              "tolerance:%.17e.\n", batch->rank, sample, scratch->realGateIndex,
+              creal(scratch->realGateValue), cimag(scratch->realGateValue),
+              scratch->realGateTolerance);
+      MPI_Abort(parent, EXIT_FAILURE);
+    }
+  } else {
+    /* These kernels differ in the extra configuration array and scratch
+     * type. Keep their real/complex argument convention in one place. */
+#define LOCAL_VECTOR(kernel, extra, scratch)                                  \
+    (real ? kernel##_real(creal(e), creal(ip), s->idx, s->cfg, s->num,       \
+                          s->proj, extra, scratch, LSLQ_real)                 \
+          : kernel(e, ip, s->idx, s->cfg, s->num, s->proj, extra, scratch, LSLQ))
+    status = s->spin
+        ? LOCAL_VECTOR(LSLocalQ_fsz, s->spin, &ls->scratch.fsz)
+        : LOCAL_VECTOR(LSLocalQBF, s->bf, &ls->scratch.bf);
+#undef LOCAL_VECTOR
+  }
+  StopTimer(43);
+  int rejection = 0;
+  if (status == LSLANCZOS_NUMERIC_REJECT) {
+    rejection = 1;
+  } else if (status != LSLANCZOS_OK) {
+    fprintf(stderr, "Error: %s Lanczos state or contract failure rank:%d "
+            "sample:%d status:%d.\n", ls->label, batch->rank, sample, status);
+    MPI_Abort(parent, EXIT_FAILURE);
+  } else {
+    if (sample == ls->inject) {
+      if (real) LSLQ_real[3] = NAN;
+      else LSLQ[3] = NAN;
+    }
+    for (int i = 0; i < NLSHam * NLSHam; ++i) {
+      const double complex x = real ? LSLQ_real[i] : LSLQ[i];
+      if (!finite_complex(x)) {
+        rejection = 2;
+        break;
+      }
+    }
+  }
+  if (rejection) {
+    ++ls->rejected;
+    if (!s->spin) SamplerRepairMeasureLanczosReject(sample, w, creal(e), rejection);
+    if (ls->warnings < 3) {
+      fprintf(stderr, "warning: %s Lanczos rejected %s rank:%d sample:%d.\n",
+              ls->label, rejection == 1 ? "numerical candidate rebuild"
+                                        : "non-finite local vector",
+              batch->rank, sample);
+      ++ls->warnings;
+    }
+    return 0;
+  }
+  RecordPowerLanczosSupportLSLQSample(LSLQ_real, LSLQ, w, batch->parentRank, sample, parent);
+  dumpLocalVector(ls->dump, sample, s->num, w, 0.0, 0);
+  return 1;
+}
+
+static void finishLocalVectors(LanczosMeasurement *ls, const MeasurementBatch *batch,
+                               MPI_Comm parent) {
+  if (!ls->label) return;
+  const char *label = iFlgOrbitalGeneral ? "FSZ" : "BackFlow";
+  long long local[2] = {ls->checked, ls->rejected}, total[2];
+  MPI_Allreduce(local, total, 2, MPI_LONG_LONG, MPI_SUM, parent);
+  if (total[0] <= 0) {
+    if (batch->parentRank == 0)
+      fprintf(stderr, "Error: %s Lanczos checked zero samples.\n", label);
+    BFAbortAfterDiagnostic(parent);
+  }
+  if (total[1] > total[0] / 100) {
+    if (batch->parentRank == 0)
+      fprintf(stderr, "Error: %s Lanczos rejected %lld/%lld samples (>1%%); "
+              "biased output will not be written.\n", label, total[1], total[0]);
+    BFAbortAfterDiagnostic(parent);
+  }
+  if (total[1] > 0 && batch->parentRank == 0)
+    fprintf(stderr, "warning: %s Lanczos rejected %lld/%lld samples due to "
+            "non-finite local vectors or numerical candidate rebuild failures.\n",
+            label, total[1], total[0]);
+  if (ls->dump) fclose(ls->dump);
+  if (!iFlgOrbitalGeneral) LSLanczosBFScratchFree(&ls->scratch.bf);
+  else if (NProjBF) LSLanczosBFFSZScratchFree(&ls->scratch.bfFsz);
+  else LSLanczosFSZScratchFree(&ls->scratch.fsz);
 }
 
 typedef struct {
@@ -250,28 +729,14 @@ static void Lanczos2StateSnapshotFree(Lanczos2StateSnapshot *snapshot) {
 }
 
 void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
-  int *eleIdx,*eleCfg,*eleNum,*eleProjCnt;
   double complex e,ip;
   double x,w;
-  double sqrtw;
-  double complex we;
   double guideRatio = 0.0;
   int guideFloored = 0;
 
   const int qpStart=0;
   const int qpEnd=NQPFull;
-  int sample,sampleStart,sampleEnd,sampleSize;
-  int i,info,tmp_i;
-
-  /* optimazation for Kei */
-  const int nProj=NProj;
-  double complex *srOptO = SROptO;
-  double         *srOptO_real = SROptO_real;
-
-  double complex *rbmCnt;
-  const int nSizeRBM=NRBM_PhysLayerIdx + Nneuron;
-
-  int rank,size,parentRank,parentSize,int_i;
+  int i, sample;
   FILE *lanczosOracleDump = NULL;
   Lanczos2StateSnapshot lanczos2StateSnapshot;
   Lanczos2HeisenbergScratch lanczos2HeisenbergScratch;
@@ -279,19 +744,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   int lanczos2InjectNonfinite = 0;
   int lanczos2CalHCAGuardAudit = 0;
 #endif
-  MPI_Comm_size(comm,&size);
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm_parent,&parentSize);
-  MPI_Comm_rank(comm_parent,&parentRank);
-#ifdef _DEBUG_VMCCAL
-  printf("  Debug: SplitLoop\n");
-#endif
-  SplitLoop(&sampleStart,&sampleEnd,NVMCSample,rank,size);
-
-  /* initialization */
-  StartTimer(24);
-  clearPhysQuantity();
-  StopTimer(24);
+  MeasurementBatch batch = beginMeasurement(comm_parent, comm, NULL);
+  const int rank = batch.rank;
 
   memset(&lanczos2StateSnapshot, 0, sizeof(lanczos2StateSnapshot));
   memset(&lanczos2HeisenbergScratch, 0, sizeof(lanczos2HeisenbergScratch));
@@ -314,7 +768,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         auditValue != NULL && auditValue[0] != '\0' &&
         strcmp(auditValue, "0") != 0;
     if(lanczos2CalHCAGuardAudit &&
-       (parentSize != 1 || NVMCCalMode != 1 || NLanczosMode <= 0 ||
+       (batch.parentSize != 1 || NVMCCalMode != 1 || NLanczosMode <= 0 ||
         NLanczosStep != 2 || NQPFull <= 1)) {
       fprintf(stderr,
               "Error: Lanczos2 calHCA guard audit requires single-rank "
@@ -333,7 +787,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
      Lanczos2StateSnapshotInit(&lanczos2StateSnapshot) != 0) {
     fprintf(stderr,
             "Error: failed to allocate Lanczos2 state snapshot on rank %d.\n",
-            parentRank);
+            batch.parentRank);
     MPI_Abort(comm_parent, EXIT_FAILURE);
   }
   if(NVMCCalMode == 1 && NLanczosMode > 0 && NLanczosStep == 2 &&
@@ -343,12 +797,12 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     fprintf(stderr,
             "Error: failed to allocate Lanczos2 Heisenberg scratch "
             "on rank %d.\n",
-            parentRank);
+            batch.parentRank);
     MPI_Abort(comm_parent, EXIT_FAILURE);
   }
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if(lanczos2HeisenbergScratch.auditEnabled) {
-    if(parentSize != 1 || NVMCCalMode != 1 || NLanczosMode != 1 ||
+    if(batch.parentSize != 1 || NVMCCalMode != 1 || NLanczosMode != 1 ||
        NLanczosStep != 2 || NExUpdatePath != 2 || NQPFull != 1 ||
        NExchangeCoupling <= 0) {
       fprintf(stderr,
@@ -365,84 +819,21 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   }
 #endif
 
-  if(NVMCCalMode == 1 && NLanczosMode > 0) {
-    const char *dumpValue = getenv("MVMC_LANCZOS_ORACLE_DUMP");
-    if(dumpValue != NULL && dumpValue[0] != '\0' && strcmp(dumpValue, "0") != 0) {
-      char dumpPath[1024];
-      int pathLength;
-      const char *basePath = strcmp(dumpValue, "1") == 0
-                           ? "lanczos_oracle_nonfsz.dat" : dumpValue;
-      if(parentSize > 1) {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s.rank%04d",
-                              basePath, parentRank);
-      } else {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s", basePath);
-      }
-      if(pathLength < 0 || (size_t)pathLength >= sizeof(dumpPath)) {
-        fprintf(stderr,
-                "Error: non-FSZ Lanczos oracle dump path is too long on rank %d.\n",
-                parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-      lanczosOracleDump = fopen(dumpPath, "w");
-      if(lanczosOracleDump == NULL) {
-        fprintf(stderr,
-                "Error: failed to open non-FSZ Lanczos oracle dump '%s' on rank %d.\n",
-                dumpPath, parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-    }
-  }
+  if (NVMCCalMode == 1 && NLanczosMode > 0)
+    lanczosOracleDump = openLanczosDump(&batch, comm_parent, "non-FSZ",
+                                        "lanczos_oracle_nonfsz.dat");
 
-  if(NVMCCalMode==0 && NStoreO!=0 && NSRCG==0) {
-    clearStoredOSampleRange(sampleStart, sampleEnd);
-  }
-
-  for(sample=sampleStart;sample<sampleEnd;sample++) {
-
-    eleIdx = EleIdx + sample*Nsize;
-    eleCfg = EleCfg + sample*Nsite2;
-    eleNum = EleNum + sample*Nsite2;
-    eleProjCnt = NProj > 0 ? EleProjCnt + sample*NProj : NULL;
-    rbmCnt = FlagRBM ? RBMCnt + sample*nSizeRBM : NULL;
-
+  for (sample = batch.start; sample < batch.end; ++sample) {
+    MeasurementSample s = measurementSample(sample);
     if(FlagLanczosGuide) NearZeroGuideStat[NZG_SAMPLES] += 1.0;
 
     StartTimer(40);
-#ifdef _DEBUG_VMCCAL
-    printf("  Debug: sample=%d: CalculateMAll \n",sample);
-#endif
-    if(AllComplexFlag==0){
-      info = CalculateMAll_real(eleIdx,qpStart,qpEnd); // InvM_real,PfM_real will change
-#pragma omp parallel for default(shared) private(tmp_i)
-      for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)  InvM[tmp_i]= InvM_real[tmp_i]; // InvM will be used in  SlaterElmDiff_fcmp
-    }else{
-      info = CalculateMAll_fcmp(eleIdx,qpStart,qpEnd); // InvM,PfM will change
-    }
-    StopTimer(40);
-
-    if(info!=0) {
-      if(FlagLanczosGuide) {
-        NearZeroGuideStat[NZG_NUMERIC_SKIPPED] += 1.0;
-      } else {
-        SamplerRepairMeasureFactorFailure(sample, info);
-        if (!Sr.logging) fprintf(stderr,"warning: VMCMainCal rank:%d sample:%d info:%d (CalculateMAll)\n",rank,sample,info);
-      }
-      continue;
-    }
-#ifdef _DEBUG_VMCCAL
-    printf("  Debug: sample=%d: CalculateIP \n",sample);
-#endif
-    if(AllComplexFlag==0){
-      ip = CalculateIP_real(PfM_real,qpStart,qpEnd,MPI_COMM_SELF);
-    }else{
-      ip = CalculateIP_fcmp(PfM,qpStart,qpEnd,MPI_COMM_SELF);
-    }
+    if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
 
 #ifdef _DEBUG_VMCCAL
     printf("  Debug: sample=%d: LogProjVal \n",sample);
 #endif
-    x = LogProjVal(eleProjCnt);
+    x = LogProjVal(s.proj);
     if (Sr.logging)
       SamplerRepairMeasure(log(cabs(ip)), x, logSqPfFullSlater[sample]);
     /* calculate reweight */
@@ -465,14 +856,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
                               logSqPfFullSlater[sample]);
       guideRatio = guide.abs_sum / guide.abs_ip;
       guideFloored = guide.floored;
-    } else if (reweight==1){
-       w = 2.0*(log(cabs(ip))+x);
-       if (FlagRBM) {
-         w += 2.0*creal(LogWeightRBM(rbmCnt));
-       }
-       w = exp(w - logSqPfFullSlater[sample]);
-    }else{
-       w =1.0;
+    } else {
+      w = measurementWeight(sample, ip, x, s.rbm);
     }
 
 #ifdef _DEBUG_VMCCAL
@@ -505,12 +890,12 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #ifdef _DEBUG_VMCCAL
       printf("  Debug: sample=%d: calculateHam_real \n",sample);
 #endif
-      e = CalculateHamiltonian_real(creal(ip),eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt);
+      e = CalculateHamiltonian_real(creal(ip),s.idx,s.cfg,s.num,s.proj,s.rbm);
     }else{
 #ifdef _DEBUG_VMCCAL
       printf("  Debug: sample=%d: calculateHam_cmp \n",sample);
 #endif
-      e = CalculateHamiltonian(ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt);
+      e = CalculateHamiltonian(ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
     }
     //printf("MDEBUG: %lf %lf \n",creal(e),cimag(e));
     StopTimer(41);
@@ -518,7 +903,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #ifdef _DEBUG_VMCCAL
     printf("  Debug: sample=%d: e = %lf %lf \n",sample, creal(e), cimag(e));
 #endif
-    if( !isfinite(creal(e) + cimag(e)) ) {
+    if( !finite_complex(e) ) {
       if(FlagLanczosGuide) {
         NearZeroGuideStat[NZG_NUMERIC_SKIPPED] += 1.0;
       } else {
@@ -529,79 +914,14 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     }
 
     SamplerRepairMeasureFinish(sample, w, creal(e), 0);
-    Wc += w;
-    Etot  += w * e;
-    Etot2 += w * conj(e) * e;
-#ifdef _DEBUG_VMCCAL
-    printf("  Debug: sample=%d: calculateOpt \n",sample);
-#endif
-    if(NVMCCalMode==0) {
-      /* Calculate O for correlation fauctors */
-      srOptO[0] = 1.0+0.0*I;//   real
-      srOptO[1] = 0.0+0.0*I;//   real
-#pragma loop noalias
-      for(i=0;i<nProj;i++){
-        srOptO[(i+1)*2]     = (double)(eleProjCnt[i]); // even real
-        srOptO[(i+1)*2+1]   = 0.0+0.0*I;               // odd  comp
-      }
-
-      if (FlagRBM) {
-        RBMDiff(SROptO+2*NProj+2,rbmCnt,eleNum);
-      }
-
-      StartTimer(42);
-      /* SlaterElmDiff */
-      SlaterElmDiff_fcmp(SROptO+2*NProj+2*NRBM+2,ip,eleIdx); //TBC: using InvM not InvM_real
-      StopTimer(42);
-
-      if(FlagOptTrans>0) { // this part will be not used
-        calculateOptTransDiff(SROptO+2*NProj+2*FlagRBM*NRBM+2*NSlater+2, ip); //TBC
-      }
-      //[s] this part will be used for real varaibles
-      if(AllComplexFlag==0){
-#pragma loop noalias
-        for(i=0;i<SROptSize;i++){
-          srOptO_real[i] = creal(srOptO[2*i]);
-        }
-      }
-      //[e]
-
-      StartTimer(43);
-      /* Calculate OO and HO */
-      if(NSRCG==0 && NStoreO==0){
-        if(AllComplexFlag==0){
-          calculateOO_real(SROptOO_real,SROptHO_real,SROptO_real,w,creal(e),SROptSize);
-        }else{
-          calculateOO(SROptOO,SROptHO,SROptO,w,e,SROptSize);
-        }
-      }else{
-        we    = w*e;
-        sqrtw = sqrt(w);
-        if(AllComplexFlag==0){
-          #pragma omp parallel for default(shared) private(int_i)
-          for(int_i=0;int_i<SROptSize;int_i++){
-            // SROptO_Store for fortran
-            SROptO_Store_real[int_i+sample*SROptSize]  = sqrtw*SROptO_real[int_i];
-            SROptHO_real[int_i]                       += creal(we)*SROptO_real[int_i];
-          }
-        }else{
-          #pragma omp parallel for default(shared) private(int_i)
-          for(int_i=0;int_i<SROptSize*2;int_i++){
-            // SROptO_Store for fortran
-            SROptO_Store[int_i+sample*(2*SROptSize)]  = sqrtw*SROptO[int_i];
-            SROptHO[int_i]                           += we*SROptO[int_i];
-          }
-        }
-      }
-      StopTimer(43);
-
-    } else if(NVMCCalMode==1) {
+    accumulateMeasurement(&batch, sample, &s, ip, w, e);
+    if (NVMCCalMode == 1) {
       StartTimer(42);
       /* Calculate Green Function */
 #ifdef _DEBUG_VMCCAL
       fprintf(stdout, "Debug: Start: CalcGreenFunc\n");
 #endif
-      CalculateGreenFunc(w,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt);
+      CalculateGreenFunc(w,ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
       StopTimer(42);
 
       if(NLanczosMode>0){
@@ -613,7 +933,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         /* Calculate local QQQQ */
         StartTimer(43);
         if(AllComplexFlag==0) {
-          LSLocalQ_real(creal(e),creal(ip),eleIdx,eleCfg,eleNum,eleProjCnt, LSLQ_real);
+          LSLocalQ_real(creal(e),creal(ip),s.idx,s.cfg,s.num,s.proj, LSLQ_real);
           if(FlagLanczosGuide) {
             int guideLslqFinite = 1;
             for(i=0; i<NLSHam*NLSHam; i++) {
@@ -628,151 +948,81 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
               continue;
             }
           }
-          RecordPowerLanczosSupportLSLQSample(
-              LSLQ_real,NULL,w,parentRank,sample,comm_parent);
-          calculateQQQQ_real(QQQQ_real,LSLQ_real,w,NLSHam);
-        }else{
-          LSLocalQ(e,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt, LSLQ);
-          RecordPowerLanczosSupportLSLQSample(
-              NULL,LSLQ,w,parentRank,sample,comm_parent);
-          calculateQQQQ(QQQQ,LSLQ,w,NLSHam);
+        } else {
+          LSLocalQ(e, ip, s.idx, s.cfg, s.num, s.proj, s.rbm, LSLQ);
         }
-        if(lanczosOracleDump != NULL) {
-          fprintf(lanczosOracleDump, "sample %d occ", sample);
-          for(i=0; i<Nsite2; i++) fprintf(lanczosOracleDump, " %d", eleNum[i]);
-          fprintf(lanczosOracleDump, " lslq");
-          if(AllComplexFlag == 0) {
-            for(i=0; i<NLSHam*NLSHam; i++) {
-              fprintf(lanczosOracleDump, " %.17e %.17e", LSLQ_real[i], 0.0);
-            }
-          } else {
-            for(i=0; i<NLSHam*NLSHam; i++) {
-              fprintf(lanczosOracleDump, " %.17e %.17e",
-                      creal(LSLQ[i]), cimag(LSLQ[i]));
-            }
-          }
-          if(FlagLanczosGuide) {
-            fprintf(lanczosOracleDump, " guide %.17e %.17e %d",
-                    w, guideRatio, guideFloored);
-          }
-          fprintf(lanczosOracleDump, "\n");
-        }
+        RecordPowerLanczosSupportLSLQSample(
+            LSLQ_real, LSLQ, w, batch.parentRank, sample, comm_parent);
+        accumulateLocalVector(w);
+        dumpLocalVector(lanczosOracleDump, sample, s.num, w, guideRatio, guideFloored);
         StopTimer(43);
 
         // LanczosGreen
         if(NLanczosMode>1){
           // Calculate local QcisAjsQ
           StartTimer(44);
-          if(AllComplexFlag==0) {
-
-            LSLocalCisAjs_real(creal(e),creal(ip),eleIdx,eleCfg,eleNum,eleProjCnt);
-            calculateQCAQ_real(QCisAjsQ_real,LSLCisAjs_real,LSLQ_real,w,NLSHam,NCisAjs);
-            calculateQCACAQ_real(QCisAjsCktAltQ_real,LSLCisAjs_real,w,NLSHam,NCisAjs,
-                                 NCisAjsCktAlt, CisAjsCktAltIdx);
-            calculateQCACAQDC_real(QCisAjsCktAltQDC_real,LSLQ_real,w,NLSHam,NCisAjs,
-                                   NCisAjsCktAltDC,eleIdx,eleCfg,eleNum,eleProjCnt,creal(e),creal(ip));
-
-          }
-          else{
-            LSLocalCisAjs(e,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt);
-            calculateQCAQ(QCisAjsQ,LSLCisAjs,LSLQ,w,NLSHam,NCisAjs);
-            calculateQCACAQ(QCisAjsCktAltQ,LSLCisAjs,w,NLSHam,NCisAjs,
-                            NCisAjsCktAlt,CisAjsCktAltIdx);
-            calculateQCACAQDC(QCisAjsCktAltQDC,LSLQ,w,NLSHam,NCisAjs,
-                              NCisAjsCktAltDC,eleIdx,eleCfg,eleNum,eleProjCnt,e,ip,rbmCnt);
-          }
+          accumulateLanczosGreen(&s, w, e, ip);
           StopTimer(44);
         }
         }else{
           Lanczos2SolveStatus lanczos2Status;
           StartTimer(95);
           Lanczos2StateSnapshotCapture(
-              &lanczos2StateSnapshot,eleIdx,eleCfg,eleNum,eleProjCnt);
-          if(AllComplexFlag==0) {
-            if(NExUpdatePath == 2) {
-              lanczos2Status =
-                  CalculateLS2HeisenbergLocalPowerReal(
-                      creal(e),creal(ip),eleIdx,eleCfg,eleNum,eleProjCnt,
-                      &lanczos2HeisenbergScratch,LS2LocalPower_real) == 0
-                      ? LANCZOS2_SOLVE_OK
-                      : LANCZOS2_SOLVE_INVALID_ARGUMENT;
-            }else{
-              CalculateLS2LocalPower_real(
-                  creal(e),creal(ip),eleIdx,eleCfg,eleNum,eleProjCnt,
-                  LS2LocalPower_real);
-              lanczos2Status = LANCZOS2_SOLVE_OK;
-            }
+              &lanczos2StateSnapshot,s.idx,s.cfg,s.num,s.proj);
+          const int real = AllComplexFlag == 0;
+          lanczos2Status = LANCZOS2_SOLVE_OK;
+          if (NExUpdatePath == 2) {
+            int info = real
+                ? CalculateLS2HeisenbergLocalPowerReal(
+                      creal(e), creal(ip), s.idx, s.cfg, s.num, s.proj,
+                      &lanczos2HeisenbergScratch, LS2LocalPower_real)
+                : CalculateLS2HeisenbergLocalPowerComplex(
+                      e, ip, s.idx, s.cfg, s.num, s.proj, s.rbm,
+                      &lanczos2HeisenbergScratch, LS2LocalPower);
+            if (info != 0) lanczos2Status = LANCZOS2_SOLVE_INVALID_ARGUMENT;
+          } else if (real) {
+            CalculateLS2LocalPower_real(creal(e), creal(ip), s.idx, s.cfg,
+                                        s.num, s.proj, LS2LocalPower_real);
+          } else {
+            CalculateLS2LocalPower(e, ip, s.idx, s.cfg, s.num, s.proj, s.rbm, LS2LocalPower);
+          }
 #ifdef MVMC_ENABLE_FAULT_INJECTION
-            if(lanczos2InjectNonfinite && parentRank == 0 &&
-               sample == sampleStart) {
-              LS2LocalPower_real[LANCZOS2_POWER_COUNT-1] = NAN;
-            }
+          if (lanczos2InjectNonfinite && batch.parentRank == 0 && sample == batch.start) {
+            if (real) LS2LocalPower_real[LANCZOS2_POWER_COUNT-1] = NAN;
+            else LS2LocalPower[LANCZOS2_POWER_COUNT-1] = NAN;
+          }
 #endif
-            for(i=0;
-                lanczos2Status == LANCZOS2_SOLVE_OK &&
-                i<LANCZOS2_POWER_COUNT;
-                i++) {
-              if(!isfinite(LS2LocalPower_real[i])) {
+          if (lanczos2Status == LANCZOS2_SOLVE_OK) {
+            for (i = 0; i < LANCZOS2_POWER_COUNT; ++i) {
+              const double complex value = real ? LS2LocalPower_real[i] : LS2LocalPower[i];
+              if (!finite_complex(value)) {
                 lanczos2Status = LANCZOS2_SOLVE_NONFINITE_MOMENT;
                 break;
               }
-            }
-            if(lanczos2Status == LANCZOS2_SOLVE_OK) {
-              memcpy(LS2SamplePower_real +
-                         (size_t)sample * LANCZOS2_POWER_COUNT,
-                     LS2LocalPower_real,
-                     LANCZOS2_POWER_COUNT * sizeof(double));
-            }
-          }else{
-            if(NExUpdatePath == 2) {
-              lanczos2Status =
-                  CalculateLS2HeisenbergLocalPowerComplex(
-                      e,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt,
-                      &lanczos2HeisenbergScratch,LS2LocalPower) == 0
-                      ? LANCZOS2_SOLVE_OK
-                      : LANCZOS2_SOLVE_INVALID_ARGUMENT;
-            }else{
-              CalculateLS2LocalPower(
-                  e,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt,
-                  LS2LocalPower);
-              lanczos2Status = LANCZOS2_SOLVE_OK;
-            }
-#ifdef MVMC_ENABLE_FAULT_INJECTION
-            if(lanczos2InjectNonfinite && parentRank == 0 &&
-               sample == sampleStart) {
-              LS2LocalPower[LANCZOS2_POWER_COUNT-1] = NAN + 0.0*I;
-            }
-#endif
-            for(i=0;
-                lanczos2Status == LANCZOS2_SOLVE_OK &&
-                i<LANCZOS2_POWER_COUNT;
-                i++) {
-              if(!isfinite(creal(LS2LocalPower[i])) ||
-                 !isfinite(cimag(LS2LocalPower[i]))) {
-                lanczos2Status = LANCZOS2_SOLVE_NONFINITE_MOMENT;
-                break;
-              }
-            }
-            if(lanczos2Status == LANCZOS2_SOLVE_OK) {
-              memcpy(LS2SamplePower +
-                         (size_t)sample * LANCZOS2_POWER_COUNT,
-                     LS2LocalPower,
-                     LANCZOS2_POWER_COUNT * sizeof(double complex));
             }
           }
+          if (lanczos2Status == LANCZOS2_SOLVE_OK) {
+            const size_t offset = (size_t)sample * LANCZOS2_POWER_COUNT;
+            if (real)
+              memcpy(LS2SamplePower_real + offset, LS2LocalPower_real,
+                     LANCZOS2_POWER_COUNT * sizeof(double));
+            else
+              memcpy(LS2SamplePower + offset, LS2LocalPower,
+                     LANCZOS2_POWER_COUNT * sizeof(double complex));
+          }
           if(!Lanczos2StateSnapshotMatches(
-                 &lanczos2StateSnapshot,eleIdx,eleCfg,eleNum,eleProjCnt)) {
+                 &lanczos2StateSnapshot,s.idx,s.cfg,s.num,s.proj)) {
             fprintf(stderr,
                     "Error: Lanczos2 state restoration failure on rank %d, "
                     "sample %d.\n",
-                    parentRank,sample);
+                    batch.parentRank,sample);
             MPI_Abort(comm_parent,EXIT_FAILURE);
           }
           if(lanczos2Status != LANCZOS2_SOLVE_OK) {
             fprintf(stderr,
                     "Error: Lanczos2 local power failure on rank %d, "
                     "sample %d, stage accumulation: %s.\n",
-                    parentRank,sample,Lanczos2SolveError(lanczos2Status));
+                    batch.parentRank,sample,Lanczos2SolveError(lanczos2Status));
             MPI_Abort(comm_parent,EXIT_FAILURE);
           }
           LS2SampleWeight[sample] = w;
@@ -794,13 +1044,13 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
             fprintf(stderr,
                     "Error: power-Lanczos support sample failure on rank %d, "
                     "sample %d: %s.\n",
-                    parentRank,sample,Lanczos2SolveError(lanczos2Status));
+                    batch.parentRank,sample,Lanczos2SolveError(lanczos2Status));
             MPI_Abort(comm_parent,EXIT_FAILURE);
           }
           if(lanczosOracleDump != NULL) {
             fprintf(lanczosOracleDump, "sample %d occ", sample);
             for(i=0; i<Nsite2; i++) {
-              fprintf(lanczosOracleDump, " %d", eleNum[i]);
+              fprintf(lanczosOracleDump, " %d", s.num[i]);
             }
             fprintf(lanczosOracleDump, " ls2power");
             if(AllComplexFlag == 0) {
@@ -878,32 +1128,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   Lanczos2StateSnapshotFree(&lanczos2StateSnapshot);
   Lanczos2HeisenbergScratchFree(&lanczos2HeisenbergScratch);
 
-// calculate OO and HO at NVMCCalMode==0
-  if(NVMCCalMode==0){
-    if(NSRCG!=0 || NStoreO!=0){
-      sampleSize=sampleEnd-sampleStart;
-      if(NSRCG!=0 || sampleSize>0){
-        if(AllComplexFlag==0){
-          double *srOptO_Store_ptr = SROptO_Store_real;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (size_t)SROptSize;
-          }
-          StartTimer(45);
-          calculateOO_Store_real(SROptOO_real,SROptHO_real,srOptO_Store_ptr,creal(w),creal(e),SROptSize,sampleSize);
-          StopTimer(45);
-        }else{
-          double complex *srOptO_Store_ptr = SROptO_Store;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (2 * (size_t)SROptSize);
-          }
-          StartTimer(45);
-          calculateOO_Store(SROptOO,SROptHO,srOptO_Store_ptr,w,e,2*SROptSize,sampleSize);
-          StopTimer(45);
-        }
-      }
-    }
-  }
-
+  finishMeasurement(&batch, comm_parent);
   return;
 }
 
@@ -1039,149 +1264,48 @@ void calculateOptTransDiff(double complex *srOptO, const double complex ipAll) {
   return;
 }
 
-void calculateOO_Store_real(double *srOptOO_real, double *srOptHO_real, double *srOptO_Store_real,
-                 const double w, const double e, int srOptSize, int sampleSize) {
-
-  int i,j;
-  char jobz, uplo;
-  double alpha,beta,o;
-
-  alpha = 1.0;
-  beta  = 0.0;
-
-  jobz = 'N';
-  uplo = 'T';
-  if(NSRCG==0){
-    M_DGEMM(&jobz,&uplo,&srOptSize,&srOptSize,&sampleSize,&alpha,srOptO_Store_real,&srOptSize,srOptO_Store_real,&srOptSize,&beta,srOptOO_real,&srOptSize);
-  }else{
-#pragma omp parallel for default(shared) private(i)
-#pragma loop noalias
-    for(i=0; i<srOptSize; ++i){
-      srOptOO_real[i] = 0.0;
-      srOptOO_real[i+srOptSize] = 0.0;
+/* The leading row is sqrt(w) because O_0 = 1. For CG it supplies the
+ * second factor needed for the mean, while the diagonal already uses
+ * the square of the stored column. Keep sample order in both reductions. */
+static void calculateStoredOO(int start, int count) {
+  const int real = AllComplexFlag == 0;
+  const int rows = real ? SROptSize : 2 * SROptSize;
+  const size_t offset = (size_t)start * rows;
+  if (NSRCG == 0) {
+    char normal = 'N';
+    if (real) {
+      char trans = 'T';
+      double one = 1.0, zero = 0.0;
+      double *o = SROptO_Store_real + offset;
+      M_DGEMM(&normal, &trans, &rows, &rows, &count, &one, o, &rows,
+              o, &rows, &zero, SROptOO_real, &rows);
+    } else {
+      char adjoint = 'C';
+      double complex one = 1.0, zero = 0.0;
+      double complex *o = SROptO_Store + offset;
+      M_ZGEMM(&normal, &adjoint, &rows, &rows, &count, &one, o, &rows,
+              o, &rows, &zero, SROptOO, &rows);
     }
-    if(reweight==1){
-    for(j=0; j<sampleSize; ++j){
-      /* Store holds sqrt(w_j)*O; row 0 (O_0 = 1) gives sqrt(w_j),
-         so multiplying once more by it makes <O> w-weighted,
-         consistent with the dposv/GEMM paths. With reweight off
-         (w_j = 1) the original loop below is kept bit-identical. */
-      const double sqrtw = srOptO_Store_real[j*srOptSize];
-#pragma omp parallel for default(shared) private(i,o)
-#pragma loop noalias
-    for(i=0; i<srOptSize; ++i){
-      o = srOptO_Store_real[i+j*srOptSize];
-      srOptOO_real[i] += sqrtw*o;
-      srOptOO_real[i+srOptSize] += o*o;
-    }}
-    }else{
-    for(j=0; j<sampleSize; ++j){
-#pragma omp parallel for default(shared) private(i,o)
-#pragma loop noalias
-    for(i=0; i<srOptSize; ++i){
-      o = srOptO_Store_real[i+j*srOptSize];
-      srOptOO_real[i] += o;
-      srOptOO_real[i+srOptSize] += o*o;
-    }}
+    return;
+  }
+  /* clearPhysQuantity has already reset the means and diagonal. */
+  for (int j = 0; j < count; ++j) {
+    const size_t column = offset + (size_t)j * rows;
+    const double sqrtw = real ? SROptO_Store_real[column]
+                              : creal(SROptO_Store[column]);
+#pragma omp parallel for
+    for (int i = 0; i < rows; ++i) {
+      if (real) {
+        const double o = SROptO_Store_real[column+i];
+        SROptOO_real[i] += reweight == 1 ? sqrtw * o : o;
+        SROptOO_real[rows+i] += o * o;
+      } else {
+        const double complex o = SROptO_Store[column+i];
+        SROptOO[i] += reweight == 1 ? sqrtw * o : o;
+        SROptOO[rows+i] += creal(o) * creal(o) + cimag(o) * cimag(o);
+      }
     }
   }
-
-  return;
-}
-
-
-
-void calculateOO_Store(double complex *srOptOO, double complex *srOptHO, double complex *srOptO_Store,
-                 const double w, const double complex e, int srOptSize, int sampleSize) {
-
-  int i,j;
-  char jobz, uplo;
-  double complex alpha,beta,o;
-
-  alpha = 1.0;
-  beta  = 0.0;
-
-  jobz = 'N';
-  uplo = 'C';
-  if(NSRCG==0){
-    M_ZGEMM(&jobz,&uplo,&srOptSize,&srOptSize,&sampleSize,&alpha,srOptO_Store,&srOptSize,srOptO_Store,&srOptSize,&beta,srOptOO,&srOptSize);
-  }else{
-#pragma omp parallel for default(shared) private(i)
-#pragma loop noalias
-    for(i=0; i<srOptSize; ++i){
-      srOptOO[i] = 0.0;
-      srOptOO[i+srOptSize] = 0.0;
-    }
-    if(reweight==1){
-    for(j=0; j<sampleSize; ++j){
-      /* Store holds sqrt(w_j)*O; row 0 (O_0 = 1) gives sqrt(w_j),
-         so multiplying once more by it makes <O> w-weighted,
-         consistent with the dposv/GEMM paths. With reweight off
-         (w_j = 1) the original loop below is kept bit-identical. */
-      const double sqrtw = creal(srOptO_Store[j*srOptSize]);
-#pragma omp parallel for default(shared) private(i,o)
-#pragma loop noalias
-    for(i=0; i<srOptSize; ++i){
-      o = srOptO_Store[i+j*srOptSize];
-      srOptOO[i] += sqrtw*o;
-      srOptOO[i+srOptSize] += creal(o)*creal(o)+cimag(o)*cimag(o);
-    } }
-    }else{
-    for(j=0; j<sampleSize; ++j){
-#pragma omp parallel for default(shared) private(i,o)
-#pragma loop noalias
-    for(i=0; i<srOptSize; ++i){
-      o = srOptO_Store[i+j*srOptSize];
-      srOptOO[i] += o;
-      srOptOO[i+srOptSize] += creal(o)*creal(o)+cimag(o)*cimag(o);
-    } }
-    }
-  }
-
-  return;
-}
-
-
-
-
-//void calculateOO(double complex *srOptOO, double complex *srOptHO, const double complex *srOptO,
-//                 const double w, const double complex e, const int srOptSize) {
-//  double we=w*e;
-//
-//  #define M_DAXPY daxpy_
-//  #define M_DGER dger_
-//
-//  extern int M_DAXPY(const int *n, const double *alpha, const double *x, const int *incx,
-//                     double *y, const int *incy);
-//  extern int M_DGER(const int *m, const int *n, const double *alpha,
-//                    const double *x, const int *incx, const double *y, const int *incy,
-//                    double *a, const int *lda);
-//  int m,n,incx,incy,lda;
-//  m=n=lda=srOptSize;
-//  incx=incy=1;
-//
-//  /* OO[i][j] += w*O[i]*O[j] */
-//  M_DGER(&m, &n, &w, srOptO, &incx, srOptO, &incy, srOptOO, &lda);
-//
-//  /* HO[i] += w*e*O[i] */
-//  M_DAXPY(&n, &we, srOptO, &incx, srOptHO, &incy);
-//
-//  return;
-//}
-
-void calculateOO_matvec(double complex *srOptOO, double complex *srOptHO, const double complex *srOptO,
-                 const double complex w, const double complex e, const int srOptSize) {
-  double complex we=w*e;
-
-  int m,n,incx,incy,lda;
-  m=n=lda=2*srOptSize;
-  incx=incy=1;
-
-//   OO[i][j] += w*O[i]*O[j]
-  M_ZGERC(&m, &n, &w, srOptO, &incx, srOptO, &incy, srOptOO, &lda);
-//   HO[i] += w*e*O[i]
-  M_ZAXPY(&n, &we, srOptO, &incx, srOptHO, &incy);
-  return;
 }
 
 void calculateOO(double complex *srOptOO, double complex *srOptHO, const double complex *srOptO,
@@ -1262,161 +1386,6 @@ void calculateQQQQ(double complex *qqqq, const double complex*lslq, const double
 
     qqqq[i] += w * conj(lslq[rq*nLSHam+ri]) * lslq[rp*nLSHam+rj];
    //fprintf(stdout, "Debug: qqqq[%d]= %lf, %lf \n", i, creal(qqqq[i]),cimag(qqqq[i]));
-  }
-
-  return;
-}
-
-void calculateQCAQ(double complex*qcaq, const double complex*lslca, const double complex*lslq,
-                   const double w, const int nLSHam, const int nCA) {
-  const int n=nLSHam*nLSHam*nCA;
-  int rq,rp,idx;
-  int i,tmp;
-
-  /* QCisAjsQ[rq][rp][idx] += w * LSLCisAjs[rq][idx] * LSLQ[rp][0] */
-# pragma omp parallel for default(shared) private(i,tmp,idx,rp,rq)
-  for(i=0;i<n;++i) {
-    idx = i%nCA;     tmp = i/nCA;
-    rp = tmp%nLSHam; tmp = tmp/nLSHam;
-    rq = tmp%nLSHam;
-
-    qcaq[i] += w * conj(lslca[rq*nCA+idx]) * lslq[rp*nLSHam];
-  }
-
-  return;
-}
-
-void calculateQCACAQ(double complex *qcacaq, const double complex *lslca, const double w,
-                     const int nLSHam, const int nCA, const int nCACA,
-                     int **cacaIdx) {
-  const int n=nLSHam*nLSHam*nCACA;
-  int rq,rp,ri,rj,idx;
-  int i,tmp;
-
-  /* QCisAjsCktAltQ[rq][rp][idx] += w * LSLCisAjs[rq][ri] * LSLCisAjs[rp][rj] */
-# pragma omp parallel for default(shared) private(i,tmp,idx,rp,rq,ri,rj)
-  for(i=0;i<n;++i) {
-    idx = i%nCACA;   tmp = i/nCACA;
-    rp = tmp%nLSHam; tmp = tmp/nLSHam;
-    rq = tmp%nLSHam;
-
-    ri = cacaIdx[idx][0];
-    rj = cacaIdx[idx][1];
-    //fprintf(stdout, "Debug: ri= %d, rj=%d, rp=%d, rq=%d \n", ri, rj, rp, rq);
-
-    qcacaq[i] += w * conj(lslca[rq*nCA+ri]) * lslca[rp*nCA+rj];
-  }
-
-  return;
-}
-
-void calculateQCAQ_real(double *qcaq, const double *lslca, const double *lslq,
-                   const double w, const int nLSHam, const int nCA) {
-  const int n=nLSHam*nLSHam*nCA;
-  int rq,rp,idx;
-  int i,tmp;
-
-  /* QCisAjsQ[rq][rp][idx] += w * LSLCisAjs[rq][idx] * LSLQ[rp][0] */
-# pragma omp parallel for default(shared) private(i,tmp,idx,rp,rq)
-  for(i=0;i<n;++i) {
-    idx = i%nCA;     tmp = i/nCA;
-    rp = tmp%nLSHam; tmp = tmp/nLSHam;
-    rq = tmp%nLSHam;
-
-    qcaq[i] += w * lslca[rq*nCA+idx] * lslq[rp*nLSHam];
-    //fprintf(stdout, "Debug: qcaq[%d]= %lf, %lf \n", i, creal(qcaq[i]),cimag(qcaq[i]));
-
-  }
-
-  return;
-}
-
-void calculateQCACAQ_real(double *qcacaq, const double *lslca, const double w,
-                     const int nLSHam, const int nCA, const int nCACA,
-                     int **cacaIdx) {
-  const int n=nLSHam*nLSHam*nCACA;
-  int rq,rp,ri,rj,idx;
-  int i,tmp;
-
-
-  /* QCisAjsCktAltQ[rq][rp][idx] += w * LSLCisAjs[rq][ri] * LSLCisAjs[rp][rj] */
-# pragma omp parallel for default(shared) private(i,tmp,idx,rp,rq,ri,rj)
-  for(i=0;i<n;++i) {
-    idx = i%nCACA;   tmp = i/nCACA;
-    rp = tmp%nLSHam; tmp = tmp/nLSHam;
-    rq = tmp%nLSHam;
-
-    ri = cacaIdx[idx][0];
-    rj = cacaIdx[idx][1];
-    qcacaq[i] += w * lslca[rq*nCA+ri] * lslca[rp*nCA+rj];
-
-  }
-  /*
-  for(i=0;i<n;++i) {
-    fprintf(stdout, "Debug: qcacaq[%d]= %lf, %lf \n", i, creal(qcacaq[i]),cimag(qcacaq[i]));
-    //fprintf(stdout, "Debug: lslca[%d]= %lf, %lf \n", i, creal(lslca[i]),cimag(lslca[i]));
-  }
-  */
-
-  return;
-
-}
-
-void calculateQCACAQDC_real(double *qcacaq, const double *lslq, const double w,
-                            const int nLSHam, const int nCA, const int nCACA,
-                            int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,
-                            const double h1, const double ip) {
-  const int n=nLSHam*nLSHam*nCACA;
-  int rq,rp,ri,rj,rk,rl,s,t,idx;
-  int i,tmp;
-
-  for(i=0;i<n;++i) {
-    idx = i%nCACA;   tmp = i/nCACA;
-    rp = tmp%nLSHam; tmp = tmp/nLSHam;
-    rq = tmp%nLSHam;
-
-    if (rq) {
-      // Calls 2-body routines to evaluate HCACA.
-      ri = CisAjsCktAltDCIdx[idx][0];
-      rj = CisAjsCktAltDCIdx[idx][2];
-      s  = CisAjsCktAltDCIdx[idx][1];
-      rk = CisAjsCktAltDCIdx[idx][4];
-      rl = CisAjsCktAltDCIdx[idx][6];
-      t  = CisAjsCktAltDCIdx[idx][5];
-      qcacaq[i] += w * lslq[rp*nLSHam] * calHCACA_real(ri,rj,rk,rl,s,t,h1,ip,
-                                                       eleIdx,eleCfg,eleNum,eleProjCnt);
-    } else
-      qcacaq[i] += w * lslq[rp*nLSHam] * LocalCisAjsCktAltDC[idx];
-  }
-
-  return;
-}
-
-void calculateQCACAQDC(double complex *qcacaq, const double complex *lslq, const double w,
-                       const int nLSHam, const int nCA, const int nCACA,
-                       int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,
-                       const double complex h1, const double complex ip,double complex *rbmCnt) {
-  const int n=nLSHam*nLSHam*nCACA;
-  int rq,rp,ri,rj,rk,rl,s,t,idx;
-  int i,tmp;
-
-  for(i=0;i<n;++i) {
-    idx = i%nCACA;   tmp = i/nCACA;
-    rp = tmp%nLSHam; tmp = tmp/nLSHam;
-    rq = tmp%nLSHam;
-
-    if (rq) {
-      // Calls 2-body routines to evaluate HCACA.
-      ri = CisAjsCktAltDCIdx[idx][0];
-      rj = CisAjsCktAltDCIdx[idx][2];
-      s  = CisAjsCktAltDCIdx[idx][1];
-      rk = CisAjsCktAltDCIdx[idx][4];
-      rl = CisAjsCktAltDCIdx[idx][6];
-      t  = CisAjsCktAltDCIdx[idx][5];
-      qcacaq[i] += w * lslq[rp*nLSHam] * calHCACA(ri,rj,rk,rl,s,t,h1,ip,
-                                                  eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt);
-    } else
-      qcacaq[i] += w * lslq[rp*nLSHam] * LocalCisAjsCktAltDC[idx];
   }
 
   return;

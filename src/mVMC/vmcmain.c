@@ -1399,12 +1399,7 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
 #ifdef _DEBUG_DETAIL
     printf("Debug: step %d, SROpt.\n", step);
 #endif
-    //if(AllComplexFlag==0 && iFlgOrbitalGeneral==0){ //real & sz =0
-    if(AllComplexFlag==0){ //real
-      WeightAverageSROpt_real(comm_parent);
-    }else{
-      WeightAverageSROpt(comm_parent);
-    }
+    WeightAverageSROpt(comm_parent);
     DumpGCSROpt(step, rank);
     StopTimer(25);
     ReduceCounter(comm_child2);

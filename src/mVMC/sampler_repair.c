@@ -434,7 +434,7 @@ static void SamplerRepairMeasureFinish(int sample, double weight, double energy,
 }
 
 /* BackFlow first-Lanczos rejects a sample after its energy is known. The
- * existing accounting in lsbfFinalizeAccounting is unchanged. kind 1 is a
+ * existing accounting in finishLocalVectors is unchanged. kind 1 is a
  * failed numerical candidate rebuild, kind 2 a non-finite local vector. */
 static void SamplerRepairMeasureLanczosReject(int sample, double weight, double energy, int kind) {
   if (!Sr.logging) return;

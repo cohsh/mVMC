@@ -10,7 +10,8 @@ NSRCG==1 (Julia-mVMC #56); this test pins the accepted combinations:
   NSRCG=1 NStore=0  ==  NSRCG=1 NStore=1
   NSRCG=2 NStore=0  ==  NSRCG=2 NStore=1   (and the DiagScale remark is printed)
 
-Set MVMC_MPI_PROCS to run every case through mpirun.
+Use --invalid to check collective error handling before the SR solve.
+Set MVMC_MPI_PROCS to run every case through MPI.
 """
 
 import math
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 
+from regression import prepare_expert
 
 COMMON_MODPARA_UPDATES = {
     "NSROptItrStep": 6,
@@ -32,30 +34,6 @@ COMMON_MODPARA_UPDATES = {
 DIAGSCALE_REMARK = "remark: use preconditioned CG (Diag Scale)"
 
 
-def copy_defs(src, dst):
-    for fn in os.listdir(src):
-        if fn.endswith(".def"):
-            shutil.copy(os.path.join(src, fn), os.path.join(dst, fn))
-
-
-def update_modpara(filename, updates):
-    found = set()
-    lines = []
-    with open(filename) as f:
-        for line in f:
-            words = line.split()
-            if words and words[0] in updates:
-                lines.append("{:<15} {}\n".format(words[0], updates[words[0]]))
-                found.add(words[0])
-            else:
-                lines.append(line)
-    for key, value in updates.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-    with open(filename, "w") as f:
-        f.writelines(lines)
-
-
 def read_opt(path):
     with open(path) as f:
         values = [float(x) for x in f.read().split()]
@@ -64,29 +42,68 @@ def read_opt(path):
     return values
 
 
-def run_case(rootdir, refdir, workroot, name, updates):
+def run_case(rootdir, refdir, workroot, name, updates, fault=None, expected=None):
     workdir = os.path.join(workroot, name)
-    if os.path.exists(workdir):
-        shutil.rmtree(workdir)
-    os.makedirs(workdir)
-    copy_defs(refdir, workdir)
-    update_modpara(os.path.join(workdir, "modpara.def"), updates)
-
-    bin_to_test = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    cmd = [bin_to_test, "-e", "namelist.def"]
-    if os.path.exists(os.path.join(workdir, "initial.def")):
-        cmd.append("initial.def")
-    mpi_procs = os.environ.get("MVMC_MPI_PROCS")
-    if mpi_procs:
-        cmd = ["mpirun", "-np", mpi_procs] + cmd
+    cmd = prepare_expert(refdir, workdir, updates, os.environ.get("MVMC_MPI_PROCS"))
+    env = os.environ.copy()
+    if fault:
+        env["MVMC_MEASUREMENT_FAULT"] = fault
     proc = subprocess.run(cmd, cwd=workdir, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True)
+                          stderr=subprocess.STDOUT, text=True, env=env)
     with open(os.path.join(workdir, "run.log"), "w") as f:
         f.write(proc.stdout)
+    output = os.path.join(workdir, "output", "zqp_opt.dat")
+    if expected:
+        if (proc.returncode == 0 or expected not in proc.stdout or
+                "Finish calculation." in proc.stdout or os.path.exists(output)):
+            raise AssertionError("{} did not reject {} before output:\n{}".format(
+                name, fault, proc.stdout))
+        return
     if proc.returncode != 0:
         print(proc.stdout)
         raise RuntimeError("{} failed with exit code {}".format(name, proc.returncode))
-    return read_opt(os.path.join(workdir, "output", "zqp_opt.dat")), proc.stdout
+    return read_opt(output), proc.stdout
+
+
+def invalid_measurements(rootdir, refdir, workroot):
+    """One broken rank must invalidate the step before OO or the SR solve."""
+    rank = int(os.environ.get("MVMC_MPI_PROCS", 1)) - 1
+    fsz = os.path.join(rootdir, "data", "HubbardChain_fsz_SpinJastrow")
+    run_case(rootdir, refdir, workroot, "physical", dict(COMMON_MODPARA_UPDATES,
+             NVMCCalMode=1, NDataQtySmp=1), "rebuild:0:{}:3".format(rank),
+             "invalid observable measurement on parent rank {} at sample 3".format(rank))
+    cases = (
+        # No previous O column on step zero. On step one the old column
+        # is finite, so a check for nonfinite values alone cannot suffice.
+        ("first", refdir, 1, 0, "rebuild", 0, 0),
+        ("stale", refdir, 2, 1, "skip", 1, 50),
+        ("last_complex", fsz, 1, 1, "rebuild", 0, 99),
+        ("nonfinite", fsz, 2, 0, "derivative", 0, 7),
+        ("direct", refdir, 0, 1, "skip", 0, 2),
+        ("direct_stream", refdir, 0, 0, "skip", 0, 2),
+        ("zero_total", refdir, 1, 0, "zero_total", 0, -1),
+    )
+    if rank > 0:
+        # The second rank has no assigned samples. It must participate in
+        # the complete batch check and reach the global weight check.
+        cases += (("empty_rank", refdir, 0, 1, "zero_total", 0, -1),)
+    for name, data, cg, store, kind, step, sample in cases:
+        updates = dict(COMMON_MODPARA_UPDATES, NSRCG=cg, NStore=store)
+        if data == fsz:
+            updates["NSPGaussLeg"] = 1
+        if name == "empty_rank":
+            updates.update(NSplitSize=2, NVMCSample=1)
+        target_rank = -1 if kind == "zero_total" else rank
+        fault = "{}:{}:{}:{}".format(kind, step, target_rank, sample)
+        if kind == "zero_total":
+            expected = "invalid total measurement weight"
+        else:
+            reason = {"derivative": "nonfinite logarithmic derivative",
+                      "rebuild": "matrix rebuild failed",
+                      "skip": "missing contribution"}[kind]
+            expected = "invalid SR measurement on parent rank {} at sample {}: {}".format(
+                rank, sample, reason)
+        run_case(rootdir, data, workroot, name, updates, fault, expected)
 
 
 def compare(label, left, right, tol):
@@ -107,19 +124,25 @@ def compare(label, left, right, tol):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: {} <model name>".format(sys.argv[0]))
+    invalid = sys.argv[2:] == ["--invalid"]
+    if len(sys.argv) != 2 and not invalid:
+        print("usage: {} <model name> [--invalid]".format(sys.argv[0]))
         return -1
 
     model = sys.argv[1]
     rootdir = os.getcwd()
     refdir = os.path.join(rootdir, "data", model)
     suffix = "_mpi" if os.environ.get("MVMC_MPI_PROCS") else ""
+    if invalid:
+        suffix += "_invalid"
     workroot = os.path.join(rootdir, "work",
                             "{}_nsrcg_nstore{}".format(model, suffix))
     if os.path.exists(workroot):
         shutil.rmtree(workroot)
     os.makedirs(workroot)
+    if invalid:
+        invalid_measurements(rootdir, refdir, workroot)
+        return 0
 
     cases = {}
     for nsrcg in (1, 2):

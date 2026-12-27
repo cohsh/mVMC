@@ -2789,15 +2789,21 @@ add_input_acceptance_invalid(NSRCG_Invalid_Three HubbardChain_SpinJastrow
 add_input_acceptance_invalid(NSRCG_Invalid_Negative HubbardChain_SpinJastrow
     "NSRCG (= -1) must be 0 (direct SR), 1 (SR-CG), or 2" NSRCG=-1 NStore=0)
 # Accepted neighbours: NStore=0/1 give identical SR-CG results for NSRCG=1 and 2.
-add_test(NAME NSRCG_NStore_Compare
-         COMMAND ${PYTHON_EXECUTABLE} runtest_nsrcg_nstore.py HubbardChain_SpinJastrow)
-set_tests_properties(NSRCG_NStore_Compare PROPERTIES
-    ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1")
-add_test(NAME NSRCG_NStore_Compare_mpi
-         COMMAND ${PYTHON_EXECUTABLE} runtest_nsrcg_nstore.py HubbardChain_SpinJastrow)
-set_tests_properties(NSRCG_NStore_Compare_mpi PROPERTIES
-    ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_MPI_PROCS=2"
-    LABELS requires_mpi)
+function(add_sr_measurement_test name)
+    foreach(suffix "" "_mpi")
+        set(environment "OMP_NUM_THREADS=1")
+        if(suffix)
+            list(APPEND environment "MVMC_MPI_PROCS=2"
+                 "MVMC_MPIEXEC=${MPIEXEC_EXECUTABLE}" "MVMC_MPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}")
+        endif()
+        add_test(NAME ${name}${suffix} COMMAND ${PYTHON_EXECUTABLE}
+                 runtest_nsrcg_nstore.py HubbardChain_SpinJastrow ${ARGN})
+        set_tests_properties(${name}${suffix} PROPERTIES ENVIRONMENT "${environment}")
+    endforeach()
+    set_tests_properties(${name}_mpi PROPERTIES PROCESSORS 2 LABELS requires_mpi)
+endfunction()
+add_sr_measurement_test(NSRCG_NStore_Compare)
+add_sr_measurement_test(SR_InvalidMeasurement --invalid)
 
 # #57: canonical Ne<=0 reached SKTRF with LDA=0 and gen_rand32()%Ne.
 add_input_acceptance_invalid(Ne_Zero_Ncond_Invalid HubbardChain_SpinJastrow

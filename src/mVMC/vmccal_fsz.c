@@ -51,33 +51,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "sector_projection.h"
 #include "slater.h"
 
-static int isFiniteLSLQFSZComplex(const double complex *lslq) {
-  int i;
-  for(i=0; i<NLSHam*NLSHam; i++) {
-    if(!isfinite(creal(lslq[i])) || !isfinite(cimag(lslq[i]))) return 0;
-  }
-  return 1;
-}
-
-static int isFiniteLSLQFSZReal(const double *lslq) {
-  int i;
-  for(i=0; i<NLSHam*NLSHam; i++) {
-    if(!isfinite(lslq[i])) return 0;
-  }
-  return 1;
-}
-
-static long getLanczosNonfiniteInjectionSample(void) {
-  const char *value = getenv("MVMC_LANCZOS_TEST_NONFINITE_SAMPLE");
-  char *end = NULL;
-  long sample;
-  if(value == NULL || value[0] == '\0') return -1;
-  errno = 0;
-  sample = strtol(value, &end, 10);
-  if(errno != 0 || end == value || *end != '\0' || sample < 0) return -2;
-  return sample;
-}
-
 typedef struct {
   BFNBodyScratchSizes sizes;
   BFNBodyScratch scratch;
@@ -780,56 +753,6 @@ cleanup:
   return status;
 }
 
-static void finalizeLanczosFSZAccounting(MPI_Comm comm, int rank,
-                                         long long checkedLocal,
-                                         long long rejectedLocal) {
-  long long local[2] = {checkedLocal, rejectedLocal};
-  long long global[2] = {checkedLocal, rejectedLocal};
-#ifdef _mpi_use
-  MPI_Allreduce(local, global, 2, MPI_LONG_LONG, MPI_SUM, comm);
-#endif
-  if(global[0] <= 0) {
-    if(rank == 0) {
-      fprintf(stderr, "Error: FSZ Lanczos checked zero samples.\n");
-    }
-    BFAbortAfterDiagnostic(comm);
-  }
-  if(global[1] > 0 && global[1]*100 <= global[0]) {
-    if(rank == 0) {
-      fprintf(stderr,
-              "warning: FSZ Lanczos rejected %lld/%lld samples due to "
-              "non-finite local vectors or numerical candidate rebuild failures.\n",
-              global[1], global[0]);
-    }
-  } else if(global[1]*100 > global[0]) {
-    if(rank == 0) {
-      fprintf(stderr,
-              "Error: FSZ Lanczos rejected %lld/%lld samples (>1%%); biased output will not be written.\n",
-              global[1], global[0]);
-    }
-    BFAbortAfterDiagnostic(comm);
-  }
-}
-
-static void clearStoredOSampleRange_fsz(const int sampleStart, const int sampleEnd) {
-  const int sampleSize = sampleEnd - sampleStart;
-
-  if(sampleSize <= 0) return;
-
-  if(AllComplexFlag == 0) {
-    const size_t offset = (size_t)sampleStart * (size_t)SROptSize;
-    const size_t nStore = (size_t)sampleSize * (size_t)SROptSize;
-    size_t i;
-    for(i=0; i<nStore; i++) SROptO_Store_real[offset+i] = 0.0;
-  } else {
-    const size_t stride = 2 * (size_t)SROptSize;
-    const size_t offset = (size_t)sampleStart * stride;
-    const size_t nStore = (size_t)sampleSize * stride;
-    size_t i;
-    for(i=0; i<nStore; i++) SROptO_Store[offset+i] = 0.0 + 0.0*I;
-  }
-}
-
 static int calculateBFFSZIPForFD(int *eleIdx, int *eleSpn, int *eleNum,
                                  const int *eleProjBFCnt,
                                  const int qpStart, const int qpEnd,
@@ -1238,763 +1161,92 @@ static void dumpBFFSZSRDiffCheck(const char *path, int *eleIdx, int *eleSpn,
   free(callerSlaterElmStore);
 }
 
+/* The two FSZ entry points differ only in the BackFlow kernels and their
+ * diagnostics. The measurement and SR contracts are shared. */
 void VMCMainCal_fsz(MPI_Comm comm_parent, MPI_Comm comm) {
-  int *eleIdx,*eleCfg,*eleNum,*eleProjCnt,*eleSpn; //fsz
-  double complex e,ip;
-  double w,x;
-  double sqrtw;
-  double complex we;
-  double Sz;
-
-  const int qpStart=0;
-  const int qpEnd=NQPFull;
-  int sample,sampleStart,sampleEnd,sampleSize;
-  int i,info;
-
-  /* optimazation for Kei */
-  const int nProj=NProj;
-  double complex *srOptO = SROptO;
-  double         *srOptO_real = SROptO_real;
-  int tmp_i;
-
-  int rank,size,parentRank,parentSize,int_i;
-  LSLanczosFSZScratch lanczosScratch;
-  int lanczosScratchReady = 0;
-  int lanczosWarnings = 0;
-  long lanczosInjectSample = -1;
-  long lanczosInjectParentRank = -1;
-  long long lanczosCheckedSamples = 0;
-  long long lanczosRejectedSamples = 0;
-  FILE *lanczosOracleDump = NULL;
-  MPI_Comm_size(comm,&size);
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm_parent,&parentSize);
-  MPI_Comm_rank(comm_parent,&parentRank);
-#ifdef __DEBUG_DETAILDETAIL
-  printf("  Debug: SplitLoop\n");
-#endif
-  SplitLoop(&sampleStart,&sampleEnd,NVMCSample,rank,size);
-
-  /* initialization */
-  StartTimer(24);
-  clearPhysQuantity();
-  StopTimer(24);
-
-  memset(&lanczosScratch, 0, sizeof(lanczosScratch));
-  if(NVMCCalMode == 1 && NLanczosMode == 1) {
-    const char *dumpValue = getenv("MVMC_LANCZOS_ORACLE_DUMP");
-    lanczosInjectSample = getLanczosNonfiniteInjectionSample();
-    lanczosInjectParentRank = LSLanczosTestNonfiniteParentRank();
-    if(lanczosInjectSample == -2) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: MVMC_LANCZOS_TEST_NONFINITE_SAMPLE must be a non-negative integer.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    if(lanczosInjectParentRank == -2 ||
-       lanczosInjectParentRank >= parentSize) {
-      if(parentRank == 0) {
-        fprintf(stderr,
-                "Error: MVMC_LANCZOS_TEST_NONFINITE_PARENT_RANK must identify a parent communicator rank.\n");
-      }
-      MPI_Abort(comm_parent, EXIT_FAILURE);
-    }
-    if(lanczosInjectParentRank >= 0 &&
-       lanczosInjectParentRank != parentRank) {
-      lanczosInjectSample = -1;
-    }
-    if(LSLanczosFSZScratchInit(&lanczosScratch, AllComplexFlag == 0) != 0) {
-      if(rank == 0) {
-        fprintf(stderr, "Error: failed to allocate FSZ Lanczos scratch.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    lanczosScratchReady = 1;
-    if(dumpValue != NULL && dumpValue[0] != '\0' && strcmp(dumpValue, "0") != 0) {
-      char dumpPath[1024];
-      int pathLength;
-      const char *basePath = strcmp(dumpValue, "1") == 0
-                           ? "lanczos_oracle_fsz.dat" : dumpValue;
-      if(parentSize > 1) {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s.rank%04d",
-                              basePath, parentRank);
-      } else {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s", basePath);
-      }
-      if(pathLength < 0 || (size_t)pathLength >= sizeof(dumpPath)) {
-        fprintf(stderr,
-                "Error: FSZ Lanczos oracle dump path is too long on rank %d.\n",
-                parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-      lanczosOracleDump = fopen(dumpPath, "w");
-      if(lanczosOracleDump == NULL) {
-        fprintf(stderr,
-                "Error: failed to open FSZ Lanczos oracle dump '%s' on rank %d.\n",
-                dumpPath, parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-    }
-  }
-
-  if(NVMCCalMode==0 && NStoreO!=0 && NSRCG==0) {
-    clearStoredOSampleRange_fsz(sampleStart, sampleEnd);
-  }
-
-  for(sample=sampleStart;sample<sampleEnd;sample++) {
-    eleIdx = EleIdx + sample*Nsize;
-    eleCfg = EleCfg + sample*Nsite2;
-    eleNum = EleNum + sample*Nsite2;
-    eleProjCnt = EleProjCnt + sample*NProj;
-    eleSpn     = EleSpn + sample*Nsize; //fsz
-
+  const int backflow = NProjBF > 0;
+  const char *label = backflow ? "VMC_BF_MainCal_fsz" : "VMCMainCal";
+  const char *diffPath = getenv("MVMC_BF_FSZ_SR_DIFF_DUMP");
+  const char *dispatchPath = getenv("MVMC_BF_FSZ_NBODY_DISPATCH_DUMP");
+  int dispatched = 0;
+  BFNBodyOracle oracle;
+  MeasurementBatch batch = beginMeasurement(comm_parent, comm, backflow ? &oracle : NULL);
+  LanczosMeasurement ls = {0};
+  beginLocalVectors(&ls, &batch, comm_parent);
+  for (int sample = batch.start; sample < batch.end; ++sample) {
+    MeasurementSample s = measurementSample(sample);
+    double complex ip, e;
     StartTimer(40);
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: CalculateMAll \n",sample);
-#endif
-    //info = CalculateMAll_fsz(eleIdx,eleSpn,qpStart,qpEnd);//info = CalculateMAll_fcmp(eleIdx,qpStart,qpEnd); // InvM,PfM will change
-    if(AllComplexFlag==0){
-      info = CalculateMAll_fsz_real(eleIdx,eleSpn,qpStart,qpEnd); // InvM_real,PfM_real will change
-#pragma omp parallel for default(shared) private(tmp_i)
-      for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)  InvM[tmp_i]= InvM_real[tmp_i]; // InvM will be used in  SlaterElmDiff_fcmp
-    }else{
-      info = CalculateMAll_fsz(eleIdx,eleSpn,qpStart,qpEnd); // InvM,PfM will change
+    if (backflow) {
+      MakeSlaterElmBF_fsz(s.num, s.bf);
+      if (NVMCCalMode == 1 && batch.rank == 0 && sample == batch.start &&
+          diffPath && *diffPath)
+        dumpBFFSZSRDiffCheck(diffPath, s.idx, s.spin, s.num, s.bf, 0, NQPFull, sample);
     }
-    StopTimer(40);
-
-    if(info!=0) {
-      fprintf(stderr,"warning: VMCMainCal rank:%d sample:%d info:%d (CalculateMAll)\n",rank,sample,info);
+    if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
+    if (backflow) {
+      if (!finite_complex(ip)) {
+        fprintf(stderr, "warning: VMC_BF_MainCal_fsz rank:%d sample:%d ip=%e %e\n",
+                batch.rank, sample, creal(ip), cimag(ip));
+        continue;
+      }
+      if (oracle.enabled && cabs(ip) > 0.0 &&
+          BFNBodyOracleDumpSample(&oracle, sample, ip, s.idx, s.cfg, s.num,
+                                   s.proj, s.spin, s.bf) != 0) {
+        fprintf(stderr, "Error: BF-FSZ N-body configuration oracle failed on "
+                "parent rank %d sample %d.\n", batch.parentRank, sample);
+        MPI_Abort(comm_parent, EXIT_FAILURE);
+      }
+      if (batch.parentRank == 0 && !dispatched && dispatchPath && *dispatchPath) {
+        if (dumpBFFSZNBodyDispatchCheck(dispatchPath, ip, s.idx, s.cfg, s.num,
+                                        s.proj, s.spin, s.bf) != 0)
+          MPI_Abort(comm_parent, EXIT_FAILURE);
+        dispatched = 1;
+      }
+    }
+    const double w = measurementWeight(sample, ip, LogProjVal(s.proj), NULL);
+    if (!isfinite(w)) {
+      fprintf(stderr, "warning: %s rank:%d sample:%d w=%e\n", label, batch.rank, sample, w);
       continue;
     }
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: CalculateIP \n",sample);
-#endif
-    //ip = CalculateIP_fcmp(PfM,qpStart,qpEnd,MPI_COMM_SELF);
-    if(AllComplexFlag==0){
-      ip = CalculateIP_real(PfM_real,qpStart,qpEnd,MPI_COMM_SELF);
-    }else{
-      ip = CalculateIP_fcmp(PfM,qpStart,qpEnd,MPI_COMM_SELF);
-    } 
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: LogProjVal \n",sample);
-#endif
-    /* calculate reweight */
-    x = LogProjVal(eleProjCnt);
-    if (reweight==1){
-       w = exp(2.0*(log(cabs(ip))+x) - logSqPfFullSlater[sample]);
-    }else{
-       w =1.0;
-    }
-    //LogProjVal(eleProjCnt);
-    //w =1.0;
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: isfinite \n",sample);
-#endif
-    if( !isfinite(w) ) {
-      fprintf(stderr,"warning: VMCMainCal rank:%d sample:%d w=%e\n",rank,sample,w);
-      continue;
-    }
-
     StartTimer(41);
-    /* calculate energy */
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: calculateHam \n",sample);
-#endif
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: calculateHam_cmp \n",sample);
-#endif
-    //e  = CalculateHamiltonian_fsz(ip,eleIdx,eleCfg,eleNum,eleProjCnt,eleSpn);//fsz
-    if(AllComplexFlag==0){
-#ifdef _DEBUG_VMCCAL
-      printf("  Debug: sample=%d: calculateHam_real \n",sample);
-#endif
-      e = CalculateHamiltonian_fsz_real(creal(ip),eleIdx,eleCfg,eleNum,eleProjCnt,eleSpn);
-    }else{
-#ifdef _DEBUG_VMCCAL
-      printf("  Debug: sample=%d: calculateHam_cmp \n",sample);
-#endif
-      e = CalculateHamiltonian_fsz(ip,eleIdx,eleCfg,eleNum,eleProjCnt,eleSpn);
-    }
-    Sz = CalculateSz_fsz(ip,eleIdx,eleCfg,eleNum,eleProjCnt,eleSpn);//fsz
-    //printf("MDEBUG: Sz=%lf \n",Sz);
-    //printf("MDEBUG: e= %lf %lf ip= %lf %lf \n",creal(e),cimag(e),creal(ip),cimag(ip));
+    if (backflow)
+      e = CalculateHamiltonianBF_fsz(ip, s.idx, s.cfg, s.num, s.proj, s.spin, s.bf);
+    else if (AllComplexFlag == 0)
+      e = CalculateHamiltonian_fsz_real(creal(ip), s.idx, s.cfg, s.num, s.proj, s.spin);
+    else
+      e = CalculateHamiltonian_fsz(ip, s.idx, s.cfg, s.num, s.proj, s.spin);
+    const int profile = backflow && BFFSZC2DetailProfileEnabled;
+    const double start = profile ? BFFSZC2DetailMonotonicSeconds() : 0.0;
+    const double sz = CalculateSz_fsz(ip, s.idx, s.cfg, s.num, s.proj, s.spin);
+    if (profile) BFFSZC2DetailSzSecondsRank0 += BFFSZC2DetailMonotonicSeconds() - start;
     StopTimer(41);
-    if( !isfinite(creal(e) + cimag(e)) ) {
-      fprintf(stderr,"warning: VMCMainCal rank:%d sample:%d e=%e\n",rank,sample,creal(e)); //TBC
+    if (!finite_complex(e)) {
+      fprintf(stderr, "warning: %s rank:%d sample:%d e=%e\n",
+              label, batch.rank, sample, creal(e));
       continue;
     }
-
-    if(NVMCCalMode == 1 && NLanczosMode == 1) {
-      int lanczosInfo;
-      int lanczosFinite;
-      lanczosCheckedSamples++;
-      StartTimer(43);
-      if(AllComplexFlag == 0) {
-        lanczosInfo = LSLocalQ_fsz_real(creal(e), creal(ip), eleIdx,
-                                        eleCfg, eleNum, eleProjCnt, eleSpn,
-                                        &lanczosScratch, LSLQ_real);
-      } else {
-        lanczosInfo = LSLocalQ_fsz(e, ip, eleIdx, eleCfg, eleNum,
-                                   eleProjCnt, eleSpn, &lanczosScratch,
-                                   LSLQ);
-      }
-      StopTimer(43);
-      if(lanczosInfo == LSLANCZOS_NUMERIC_REJECT) {
-        lanczosRejectedSamples++;
-        if(lanczosWarnings < 3) {
-          fprintf(stderr,
-                  "warning: FSZ Lanczos rejected numerical candidate "
-                  "rebuild rank:%d sample:%d.\n", rank, sample);
-          lanczosWarnings++;
-        }
-        continue;
-      }
-      if(lanczosInfo != LSLANCZOS_OK) {
-        fprintf(stderr,
-                "Error: FSZ Lanczos state or contract failure rank:%d "
-                "sample:%d status:%d.\n", rank, sample, lanczosInfo);
-        MPI_Abort(comm, EXIT_FAILURE);
-      }
-      if(AllComplexFlag == 0) {
-        if((long)sample == lanczosInjectSample) LSLQ_real[3] = NAN;
-        lanczosFinite = isFiniteLSLQFSZReal(LSLQ_real);
-      } else {
-        if((long)sample == lanczosInjectSample) LSLQ[3] = NAN + 0.0*I;
-        lanczosFinite = isFiniteLSLQFSZComplex(LSLQ);
-      }
-      if(!lanczosFinite) {
-        lanczosRejectedSamples++;
-        if(lanczosWarnings < 3) {
-          fprintf(stderr,
-                  "warning: FSZ Lanczos rejected non-finite local vector rank:%d sample:%d.\n",
-                  rank, sample);
-          lanczosWarnings++;
-        }
-        continue;
-      }
-      RecordPowerLanczosSupportLSLQSample(
-          LSLQ_real,LSLQ,w,parentRank,sample,comm_parent);
-      if(lanczosOracleDump != NULL) {
-        fprintf(lanczosOracleDump, "sample %d occ", sample);
-        for(i=0; i<Nsite2; i++) fprintf(lanczosOracleDump, " %d", eleNum[i]);
-        fprintf(lanczosOracleDump, " lslq");
-        if(AllComplexFlag == 0) {
-          for(i=0; i<NLSHam*NLSHam; i++) {
-            fprintf(lanczosOracleDump, " %.17e %.17e", LSLQ_real[i], 0.0);
-          }
-        } else {
-          for(i=0; i<NLSHam*NLSHam; i++) {
-            fprintf(lanczosOracleDump, " %.17e %.17e",
-                    creal(LSLQ[i]), cimag(LSLQ[i]));
-          }
-        }
-        fprintf(lanczosOracleDump, "\n");
-      }
-    }
-
-    Wc    += w;
-    Etot  += w * e;
-    Sztot += w * Sz;
-    Sztot2 += w * Sz*Sz;
-    Etot2 += w * conj(e) * e;
-#ifdef _DEBUG_DETAIL
-    printf("  Debug: sample=%d: calculateOpt \n",sample);
-#endif
-    if(NVMCCalMode==0) {
-      /* Calculate O for correlation fauctors */
-      srOptO[0] = 1.0+0.0*I;//   real 
-      srOptO[1] = 0.0+0.0*I;//   real 
-      #pragma loop noalias
-      for(i=0;i<nProj;i++){ 
-        srOptO[(i+1)*2]     = (double)(eleProjCnt[i]); // even real
-        srOptO[(i+1)*2+1]   = 0.0+0.0*I;               // odd  comp
-      }
-
+    if (!measureLocalVector(&ls, &batch, comm_parent, sample, &s, e, ip, w)) continue;
+    Sztot += w * sz;
+    Sztot2 += w * sz * sz;
+    accumulateMeasurement(&batch, sample, &s, ip, w, e);
+    if (NVMCCalMode == 1) {
       StartTimer(42);
-      /* SlaterElmDiff */
-      SlaterElmDiff_fsz(SROptO+2*NProj+2,ip,eleIdx,eleSpn) ;//SlaterElmDiff_fcmp(SROptO+2*NProj+2,ip,eleIdx); //TBC: using InvM not InvM_real
+      if (backflow)
+        CalculateGreenFuncBF_fsz(w, ip, s.idx, s.cfg, s.num, s.spin, s.proj, s.bf);
+      else
+        CalculateGreenFunc_fsz(w, ip, s.idx, s.cfg, s.num, s.spin, s.proj);
       StopTimer(42);
-      
-      if(FlagOptTrans>0) { // this part will be not used
-        calculateOptTransDiff(SROptO+2*NProj+2*NSlater+2, ip); //TBC
-      }
-      //[s] this part will be used for real varaibles
-      if(AllComplexFlag==0){
-#pragma loop noalias
-        for(i=0;i<SROptSize;i++){ 
-          srOptO_real[i] = creal(srOptO[2*i]);       
-        }
-      }
-      //[e]
-      
-      StartTimer(43);
-      /* Calculate OO and HO */
-      if(NSRCG==0 && NStoreO==0){
-        //calculateOO(SROptOO,SROptHO,SROptO,w,e,SROptSize);
-        if(AllComplexFlag==0){
-          calculateOO_real(SROptOO_real,SROptHO_real,SROptO_real,w,creal(e),SROptSize);
-        }else{
-          calculateOO(SROptOO,SROptHO,SROptO,w,e,SROptSize);
-        } 
-      }else{
-        we    = w*e;
-        sqrtw = sqrt(w); 
-        /*#pragma omp parallel for default(shared) private(int_i)
-        for(int_i=0;int_i<SROptSize*2;int_i++){
-        // SROptO_Store for fortran
-          SROptO_Store[int_i+sample*(2*SROptSize)]  = sqrtw*SROptO[int_i];
-          SROptHO[int_i]                           += we*SROptO[int_i]; 
-        }*/
-        if(AllComplexFlag==0){
-          #pragma omp parallel for default(shared) private(int_i)
-          for(int_i=0;int_i<SROptSize;int_i++){
-            // SROptO_Store for fortran
-            SROptO_Store_real[int_i+sample*SROptSize]  = sqrtw*SROptO_real[int_i];
-            SROptHO_real[int_i]                       += creal(we)*SROptO_real[int_i]; 
-          }
-        }else{
-          #pragma omp parallel for default(shared) private(int_i)
-          for(int_i=0;int_i<SROptSize*2;int_i++){
-            // SROptO_Store for fortran
-            SROptO_Store[int_i+sample*(2*SROptSize)]  = sqrtw*SROptO[int_i];
-            SROptHO[int_i]                           += we*SROptO[int_i]; 
-          }
-        }
-      } 
-      StopTimer(43);
-    } else if(NVMCCalMode==1) {
-      StartTimer(42);
-      /* Calculate Green Function */
-      CalculateGreenFunc_fsz(w,ip,eleIdx,eleCfg,eleNum,eleSpn,eleProjCnt);
-      StopTimer(42);
-
-      if(NLanczosMode>0){
-        if(AllComplexFlag == 0) {
-          calculateQQQQ_real(QQQQ_real, LSLQ_real, w, NLSHam);
-        } else {
-          calculateQQQQ(QQQQ, LSLQ, w, NLSHam);
-        }
-      }
-    }
-  } /* end of for(sample) */
-
-  if(NVMCCalMode == 1 && NLanczosMode == 1) {
-    finalizeLanczosFSZAccounting(comm_parent, parentRank, lanczosCheckedSamples,
-                                 lanczosRejectedSamples);
-  }
-  if(lanczosOracleDump != NULL) fclose(lanczosOracleDump);
-  if(lanczosScratchReady) LSLanczosFSZScratchFree(&lanczosScratch);
-
-// calculate OO and HO at NVMCCalMode==0
-  if(NVMCCalMode==0){
-    if(NStoreO!=0 || NSRCG!=0){
-      sampleSize=sampleEnd-sampleStart;
-      if(NSRCG!=0 || sampleSize>0){
-        /*StartTimer(45);
-        calculateOO_Store(SROptOO,SROptHO,SROptO_Store,w,e,2*SROptSize,sampleSize);
-        StopTimer(45);*/
-        if(AllComplexFlag==0){
-          double *srOptO_Store_ptr = SROptO_Store_real;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (size_t)SROptSize;
-          }
-          StartTimer(45);
-          calculateOO_Store_real(SROptOO_real,SROptHO_real,srOptO_Store_ptr,creal(w),creal(e),SROptSize,sampleSize);
-          StopTimer(45);
-        }else{
-          double complex *srOptO_Store_ptr = SROptO_Store;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (2 * (size_t)SROptSize);
-          }
-          StartTimer(45);
-          calculateOO_Store(SROptOO,SROptHO,srOptO_Store_ptr,w,e,2*SROptSize,sampleSize);
-          StopTimer(45);
-        }
-      }
+      if (NLanczosMode > 0) accumulateLocalVector(w);
     }
   }
-  return;
+  finishLocalVectors(&ls, &batch, comm_parent);
+  if (backflow) BFNBodyOracleClose(&oracle);
+  finishMeasurement(&batch, comm_parent);
 }
 
 void VMC_BF_MainCal_fsz(MPI_Comm comm_parent, MPI_Comm comm) {
-  int *eleIdx,*eleCfg,*eleNum,*eleProjCnt,*eleSpn,*eleProjBFCnt;
-  double complex e,ip;
-  double w,x;
-  double sqrtw;
-  double complex we;
-  double Sz;
-  double c2SzStart = 0.0;
-  const char *bfFSZSRDiffDumpPath = getenv("MVMC_BF_FSZ_SR_DIFF_DUMP");
-  const char *bfFSZNBodyDispatchDumpPath =
-      getenv("MVMC_BF_FSZ_NBODY_DISPATCH_DUMP");
-  int bfFSZNBodyDispatchDumped = 0;
-
-  const int qpStart=0;
-  const int qpEnd=NQPFull;
-  int sample,sampleStart,sampleEnd,sampleSize;
-  int i,info;
-  int int_i;
-  const int nProj=NProj;
-  double complex *srOptO = SROptO;
-  double         *srOptO_real = SROptO_real;
-
-  int rank,size,parentRank,parentSize;
-  LSLanczosBFFSZScratch lanczosScratch;
-  int lanczosScratchReady = 0;
-  int lanczosWarnings = 0;
-  long lanczosInjectSample = -1;
-  long lanczosInjectParentRank = -1;
-  long long lanczosCheckedSamples = 0;
-  long long lanczosRejectedSamples = 0;
-  FILE *lanczosOracleDump = NULL;
-  BFNBodyOracle nbodyOracle;
-  MPI_Comm_size(comm,&size);
-  MPI_Comm_rank(comm,&rank);
-  MPI_Comm_size(comm_parent,&parentSize);
-  MPI_Comm_rank(comm_parent,&parentRank);
-  if(BFNBodyOracleOpen(
-         &nbodyOracle, parentRank, parentSize, 1) != 0) {
-    fprintf(stderr,
-            "Error: failed to initialize BF-FSZ N-body configuration "
-            "oracle on parent rank %d.\n", parentRank);
-    MPI_Abort(comm_parent, EXIT_FAILURE);
-  }
-  SplitLoop(&sampleStart,&sampleEnd,NVMCSample,rank,size);
-
-  StartTimer(24);
-  clearPhysQuantity();
-  StopTimer(24);
-
-  memset(&lanczosScratch, 0, sizeof(lanczosScratch));
-  if(NVMCCalMode == 1 && NLanczosMode == 1) {
-    const char *dumpValue = getenv("MVMC_LANCZOS_ORACLE_DUMP");
-    lanczosInjectSample = getLanczosNonfiniteInjectionSample();
-    lanczosInjectParentRank = LSLanczosTestNonfiniteParentRank();
-    if(lanczosInjectSample == -2) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: MVMC_LANCZOS_TEST_NONFINITE_SAMPLE must be a non-negative integer.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    if(lanczosInjectParentRank == -2 ||
-       lanczosInjectParentRank >= parentSize) {
-      if(parentRank == 0) {
-        fprintf(stderr,
-                "Error: MVMC_LANCZOS_TEST_NONFINITE_PARENT_RANK must identify a parent communicator rank.\n");
-      }
-      MPI_Abort(comm_parent, EXIT_FAILURE);
-    }
-    if(lanczosInjectParentRank >= 0 &&
-       lanczosInjectParentRank != parentRank) {
-      lanczosInjectSample = -1;
-    }
-    if(LSLanczosBFFSZScratchInit(&lanczosScratch) != 0) {
-      if(rank == 0) {
-        fprintf(stderr, "Error: failed to allocate BF-FSZ Lanczos scratch.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    lanczosScratchReady = 1;
-    if(dumpValue != NULL && dumpValue[0] != '\0' &&
-       strcmp(dumpValue, "0") != 0) {
-      char dumpPath[1024];
-      int pathLength;
-      const char *basePath = strcmp(dumpValue, "1") == 0
-                           ? "lanczos_oracle_bf_fsz.dat" : dumpValue;
-      if(parentSize > 1) {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s.rank%04d",
-                              basePath, parentRank);
-      } else {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s", basePath);
-      }
-      if(pathLength < 0 || (size_t)pathLength >= sizeof(dumpPath)) {
-        fprintf(stderr,
-                "Error: BF-FSZ Lanczos oracle dump path is too long on rank %d.\n",
-                parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-      lanczosOracleDump = fopen(dumpPath, "w");
-      if(lanczosOracleDump == NULL) {
-        fprintf(stderr,
-                "Error: failed to open BF-FSZ Lanczos oracle dump '%s' on rank %d.\n",
-                dumpPath, parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-    }
-  }
-
-  if(NVMCCalMode==0 && NStoreO!=0 && NSRCG==0) {
-    clearStoredOSampleRange_fsz(sampleStart, sampleEnd);
-  }
-
-  for(sample=sampleStart;sample<sampleEnd;sample++) {
-    eleIdx = EleIdx + sample*Nsize;
-    eleCfg = EleCfg + sample*Nsite2;
-    eleNum = EleNum + sample*Nsite2;
-    eleProjCnt = EleProjCnt + sample*NProj;
-    eleProjBFCnt = EleProjBFCnt + sample*16*Nsite*Nrange;
-    eleSpn = EleSpn + sample*Nsize;
-
-    StartTimer(40);
-    MakeSlaterElmBF_fsz(eleNum,eleProjBFCnt);
-    if(NVMCCalMode == 1 && rank == 0 && sample == sampleStart &&
-        bfFSZSRDiffDumpPath != NULL && bfFSZSRDiffDumpPath[0] != '\0') {
-      dumpBFFSZSRDiffCheck(bfFSZSRDiffDumpPath, eleIdx, eleSpn, eleNum,
-                           eleProjBFCnt, qpStart, qpEnd, sample);
-    }
-    info = CalculateMAll_BF_fsz(eleIdx,eleSpn,qpStart,qpEnd);
-    StopTimer(40);
-
-    if(info!=0) {
-      fprintf(stderr,"warning: VMC_BF_MainCal_fsz rank:%d sample:%d info:%d (CalculateMAll)\n",rank,sample,info);
-      continue;
-    }
-
-    ip = CalculateIP_fcmp(PfM,qpStart,qpEnd,MPI_COMM_SELF);
-    if(!isfinite(creal(ip)) || !isfinite(cimag(ip))) {
-      fprintf(stderr,"warning: VMC_BF_MainCal_fsz rank:%d sample:%d ip=%e %e\n",
-              rank,sample,creal(ip),cimag(ip));
-      continue;
-    }
-
-    if(nbodyOracle.enabled && cabs(ip) > 0.0
-       && BFNBodyOracleDumpSample(
-              &nbodyOracle, sample, ip, eleIdx, eleCfg, eleNum,
-              eleProjCnt, eleSpn, eleProjBFCnt) != 0) {
-      fprintf(stderr,
-              "Error: BF-FSZ N-body configuration oracle failed on "
-              "parent rank %d sample %d.\n", parentRank, sample);
-      MPI_Abort(comm_parent, EXIT_FAILURE);
-    }
-
-    if(parentRank == 0 && !bfFSZNBodyDispatchDumped
-       && bfFSZNBodyDispatchDumpPath != NULL
-       && bfFSZNBodyDispatchDumpPath[0] != '\0') {
-      if(dumpBFFSZNBodyDispatchCheck(
-             bfFSZNBodyDispatchDumpPath, ip, eleIdx, eleCfg, eleNum,
-             eleProjCnt, eleSpn, eleProjBFCnt) != 0) {
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-      bfFSZNBodyDispatchDumped = 1;
-    }
-
-    x = LogProjVal(eleProjCnt);
-    if(reweight==1){
-      w = exp(2.0*(log(cabs(ip))+x) - logSqPfFullSlater[sample]);
-    }else{
-      w = 1.0;
-    }
-
-    if(!isfinite(w)) {
-      fprintf(stderr,"warning: VMC_BF_MainCal_fsz rank:%d sample:%d w=%e\n",rank,sample,w);
-      continue;
-    }
-
-    StartTimer(41);
-    e = CalculateHamiltonianBF_fsz(ip,eleIdx,eleCfg,eleNum,eleProjCnt,eleSpn,eleProjBFCnt);
-    if(BFFSZC2DetailProfileEnabled) {
-      c2SzStart = BFFSZC2DetailMonotonicSeconds();
-    }
-    Sz = CalculateSz_fsz(ip,eleIdx,eleCfg,eleNum,eleProjCnt,eleSpn);
-    if(BFFSZC2DetailProfileEnabled) {
-      BFFSZC2DetailSzSecondsRank0 += BFFSZC2DetailMonotonicSeconds()-c2SzStart;
-    }
-    StopTimer(41);
-
-    if(!isfinite(creal(e) + cimag(e))) {
-      fprintf(stderr,"warning: VMC_BF_MainCal_fsz rank:%d sample:%d e=%e\n",rank,sample,creal(e));
-      continue;
-    }
-
-    if(NVMCCalMode == 1 && NLanczosMode == 1) {
-      int lanczosInfo;
-      int lanczosFinite;
-      lanczosCheckedSamples++;
-      StartTimer(43);
-      if(AllComplexFlag == 0) {
-        lanczosInfo = LSLocalQBF_fsz_real(
-            e, ip, eleIdx, eleCfg, eleNum, eleProjCnt, eleSpn,
-            eleProjBFCnt, &lanczosScratch, LSLQ_real);
-      } else {
-        lanczosInfo = LSLocalQBF_fsz(
-            e, ip, eleIdx, eleCfg, eleNum, eleProjCnt, eleSpn,
-            eleProjBFCnt, &lanczosScratch, LSLQ);
-      }
-      StopTimer(43);
-      if(lanczosInfo == LSLANCZOS_REAL_GATE_FAILURE) {
-        fprintf(stderr,
-                "Error: BF-FSZ real Lanczos vector has a significant imaginary "
-                "component rank:%d sample:%d index:%d value:(%.17e,%.17e) "
-                "tolerance:%.17e.\n", rank, sample,
-                lanczosScratch.realGateIndex,
-                creal(lanczosScratch.realGateValue),
-                cimag(lanczosScratch.realGateValue),
-                lanczosScratch.realGateTolerance);
-        MPI_Abort(comm, EXIT_FAILURE);
-      }
-      if(lanczosInfo == LSLANCZOS_NUMERIC_REJECT) {
-        lanczosRejectedSamples++;
-        if(lanczosWarnings < 3) {
-          fprintf(stderr,
-                  "warning: BF-FSZ Lanczos rejected numerical candidate "
-                  "rebuild rank:%d sample:%d.\n", rank, sample);
-          lanczosWarnings++;
-        }
-        continue;
-      }
-      if(lanczosInfo != LSLANCZOS_OK) {
-        fprintf(stderr,
-                "Error: BF-FSZ Lanczos state or contract failure rank:%d "
-                "sample:%d status:%d.\n", rank, sample, lanczosInfo);
-        MPI_Abort(comm, EXIT_FAILURE);
-      }
-      if((long)sample == lanczosInjectSample) {
-        if(AllComplexFlag == 0) {
-          LSLQ_real[3] = NAN;
-        } else {
-          LSLQ[3] = NAN + 0.0*I;
-        }
-      }
-      lanczosFinite = AllComplexFlag == 0
-                    ? isFiniteLSLQFSZReal(LSLQ_real)
-                    : isFiniteLSLQFSZComplex(LSLQ);
-      if(!lanczosFinite) {
-        lanczosRejectedSamples++;
-        if(lanczosWarnings < 3) {
-          fprintf(stderr,
-                  "warning: BF-FSZ Lanczos rejected non-finite local vector "
-                  "rank:%d sample:%d.\n", rank, sample);
-          lanczosWarnings++;
-        }
-        continue;
-      }
-      RecordPowerLanczosSupportLSLQSample(
-          LSLQ_real,LSLQ,w,parentRank,sample,comm_parent);
-      if(lanczosOracleDump != NULL) {
-        fprintf(lanczosOracleDump, "sample %d occ", sample);
-        for(i=0; i<Nsite2; i++) fprintf(lanczosOracleDump, " %d", eleNum[i]);
-        fprintf(lanczosOracleDump, " lslq");
-        if(AllComplexFlag == 0) {
-          for(i=0; i<NLSHam*NLSHam; i++) {
-            fprintf(lanczosOracleDump, " %.17e %.17e", LSLQ_real[i], 0.0);
-          }
-        } else {
-          for(i=0; i<NLSHam*NLSHam; i++) {
-            fprintf(lanczosOracleDump, " %.17e %.17e",
-                    creal(LSLQ[i]), cimag(LSLQ[i]));
-          }
-        }
-        fprintf(lanczosOracleDump, "\n");
-      }
-    }
-
-    Wc    += w;
-    Etot  += w * e;
-    Sztot += w * Sz;
-    Sztot2 += w * Sz*Sz;
-    Etot2 += w * conj(e) * e;
-
-    if(NVMCCalMode==0) {
-      srOptO[0] = 1.0+0.0*I;
-      srOptO[1] = 0.0+0.0*I;
-#pragma loop noalias
-      for(i=0;i<nProj;i++){
-        srOptO[(i+1)*2]   = (double)(eleProjCnt[i]);
-        srOptO[(i+1)*2+1] = 0.0+0.0*I;
-      }
-
-      BackFlowDiff_fsz(SROptO+2*NProj+2,ip,eleIdx,eleSpn,eleNum,eleProjBFCnt);
-
-      StartTimer(42);
-      SlaterElmBFDiff_fsz(SROptO+2*NProj+2*NProjBF+2,ip,eleIdx,eleSpn,eleNum,eleProjBFCnt);
-      StopTimer(42);
-
-      if(FlagOptTrans>0) {
-        calculateOptTransDiff(SROptO+2*NProj+2*NProjBF+2*NSlater+2, ip);
-      }
-
-      if(AllComplexFlag==0){
-#pragma loop noalias
-        for(i=0;i<SROptSize;i++){
-          srOptO_real[i] = creal(srOptO[2*i]);
-        }
-      }
-
-      StartTimer(43);
-      if(NSRCG==0 && NStoreO==0){
-        if(AllComplexFlag==0){
-          calculateOO_real(SROptOO_real,SROptHO_real,SROptO_real,w,creal(e),SROptSize);
-        }else{
-          calculateOO(SROptOO,SROptHO,SROptO,w,e,SROptSize);
-        }
-      }else{
-        we    = w*e;
-        sqrtw = sqrt(w);
-        if(AllComplexFlag==0){
-#pragma omp parallel for default(shared) private(int_i)
-          for(int_i=0;int_i<SROptSize;int_i++){
-            SROptO_Store_real[int_i+sample*SROptSize] = sqrtw*SROptO_real[int_i];
-            SROptHO_real[int_i]                      += creal(we)*SROptO_real[int_i];
-          }
-        }else{
-#pragma omp parallel for default(shared) private(int_i)
-          for(int_i=0;int_i<SROptSize*2;int_i++){
-            SROptO_Store[int_i+sample*(2*SROptSize)] = sqrtw*SROptO[int_i];
-            SROptHO[int_i]                          += we*SROptO[int_i];
-          }
-        }
-      }
-      StopTimer(43);
-    } else if(NVMCCalMode==1) {
-      StartTimer(42);
-      CalculateGreenFuncBF_fsz(w,ip,eleIdx,eleCfg,eleNum,eleSpn,eleProjCnt,eleProjBFCnt);
-      StopTimer(42);
-
-      if(NLanczosMode>0) {
-        if(AllComplexFlag == 0) {
-          calculateQQQQ_real(QQQQ_real, LSLQ_real, w, NLSHam);
-        } else {
-          calculateQQQQ(QQQQ, LSLQ, w, NLSHam);
-        }
-      }
-    }
-  }
-
-  if(NVMCCalMode == 1 && NLanczosMode == 1) {
-    finalizeLanczosFSZAccounting(comm_parent, parentRank, lanczosCheckedSamples,
-                                 lanczosRejectedSamples);
-  }
-  if(lanczosOracleDump != NULL) fclose(lanczosOracleDump);
-  if(lanczosScratchReady) LSLanczosBFFSZScratchFree(&lanczosScratch);
-  BFNBodyOracleClose(&nbodyOracle);
-
-  if(NVMCCalMode==0){
-    if(NStoreO!=0 || NSRCG!=0){
-      sampleSize=sampleEnd-sampleStart;
-      if(NSRCG!=0 || sampleSize>0){
-        if(AllComplexFlag==0){
-          double *srOptO_Store_ptr = SROptO_Store_real;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (size_t)SROptSize;
-          }
-          StartTimer(45);
-          calculateOO_Store_real(SROptOO_real,SROptHO_real,srOptO_Store_ptr,creal(w),creal(e),SROptSize,sampleSize);
-          StopTimer(45);
-        }else{
-          double complex *srOptO_Store_ptr = SROptO_Store;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (2 * (size_t)SROptSize);
-          }
-          StartTimer(45);
-          calculateOO_Store(SROptOO,SROptHO,srOptO_Store_ptr,w,e,2*SROptSize,sampleSize);
-          StopTimer(45);
-        }
-      }
-    }
-  }
-  return;
+  VMCMainCal_fsz(comm_parent, comm);
 }
 
 #endif

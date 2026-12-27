@@ -39,10 +39,10 @@ static inline int LSLanczosTestProjectionBranchAuditEnabled(void) {
   return value != NULL && value[0] != '\0' && value[0] != '0';
 }
 
-/* Optional parent-communicator rank selector for non-finite injection.
+/* Optional sample or parent rank for nonfinite injection.
  * Returns -1 when unset and -2 for malformed input. */
-static inline long LSLanczosTestNonfiniteParentRank(void) {
-  const char *value = getenv("MVMC_LANCZOS_TEST_NONFINITE_PARENT_RANK");
+static inline long LSLanczosTestNonfiniteIndex(const char *key) {
+  const char *value = getenv(key);
   char *end = NULL;
   long rank;
   if(value == NULL || value[0] == '\0') return -1;

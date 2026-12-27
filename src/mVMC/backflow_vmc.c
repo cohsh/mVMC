@@ -725,61 +725,6 @@ static void bfMultiQPSampleAuditFinalize(BFMultiQPSampleAudit *audit,
   }
 }
 
-static int lsbfLocalVectorFinite(void) {
-  int idx;
-  if(AllComplexFlag == 0) {
-    for(idx=0; idx<NLSHam*NLSHam; idx++) {
-      if(!isfinite(LSLQ_real[idx])) return 0;
-    }
-  } else {
-    for(idx=0; idx<NLSHam*NLSHam; idx++) {
-      if(!isfinite(creal(LSLQ[idx])) || !isfinite(cimag(LSLQ[idx]))) return 0;
-    }
-  }
-  return 1;
-}
-
-static long lsbfNonfiniteInjectionSample(void) {
-  const char *value = getenv("MVMC_LANCZOS_TEST_NONFINITE_SAMPLE");
-  char *end = NULL;
-  long sample;
-  if(value == NULL || value[0] == '\0') return -1;
-  errno = 0;
-  sample = strtol(value, &end, 10);
-  if(errno != 0 || end == value || *end != '\0' || sample < 0) return -2;
-  return sample;
-}
-
-static void lsbfFinalizeAccounting(MPI_Comm comm, int rank,
-                                   long long checkedLocal,
-                                   long long rejectedLocal) {
-  long long local[2] = {checkedLocal, rejectedLocal};
-  long long global[2] = {checkedLocal, rejectedLocal};
-#ifdef _mpi_use
-  MPI_Allreduce(local, global, 2, MPI_LONG_LONG, MPI_SUM, comm);
-#endif
-  if(global[0] <= 0) {
-    if(rank == 0) fprintf(stderr, "Error: BackFlow Lanczos checked zero samples.\n");
-    MPI_Abort(comm, EXIT_FAILURE);
-  }
-  if(global[1] > 0 && global[1]*100 <= global[0]) {
-    if(rank == 0) {
-      fprintf(stderr,
-              "warning: BackFlow Lanczos rejected %lld/%lld samples due to "
-              "non-finite local vectors or numerical candidate rebuild failures.\n",
-              global[1], global[0]);
-    }
-  } else if(global[1]*100 > global[0]) {
-    if(rank == 0) {
-      fprintf(stderr,
-              "Error: BackFlow Lanczos rejected %lld/%lld samples (>1%%); biased output will not be written.\n",
-              global[1], global[0]);
-    }
-    MPI_Abort(comm, EXIT_FAILURE);
-  }
-}
-
-
 /* ------------------------------------------------------------------------
  * Opt-in sampler oracle: MVMC_BF_SAMPLER_REBUILD_CHECK=<dump path>
  * After every hopping proposal the incremental BackFlow state (SlaterElmBF,
@@ -2104,11 +2049,29 @@ static void dumpBFIdentityCheck(const char *path, const int *eleIdx,
   free(pfBF);
 }
 
-static void dumpBFSlaterDiffCheck(const char *path, int *eleIdx, int *eleNum,
-                                  int *eleCfg, int *eleProjCnt,
-                                  const int *eleProjBFCnt,
-                                  const int qpStart, const int qpEnd,
-                                  const int sample, const int append) {
+typedef struct {
+  const char *path;
+  const char *mode;
+  int sample;
+} BFDumpTarget;
+
+static FILE *openBFDump(const BFDumpTarget *target, const char *label) {
+  FILE *fp = fopen(target->path, target->mode);
+  if (fp)
+    fprintf(fp, "sample %d\n", target->sample);
+  else
+    fprintf(stderr, "Error: failed to open BackFlow %s dump file: %s\n", label, target->path);
+  return fp;
+}
+
+/* All sample diagnostics have the same call signature. The shared
+ * parameter list keeps the order of the four mutable arrays explicit. */
+#define BF_DUMP_PARAMETERS const BFDumpTarget *target, int *eleIdx, int *eleCfg, \
+                           int *eleNum, int *eleProjCnt, const int *eleProjBFCnt, \
+                           int qpStart, int qpEnd
+typedef void BFDumpCheck(BF_DUMP_PARAMETERS);
+
+static void dumpBFSlaterDiffCheck(BF_DUMP_PARAMETERS) {
   FILE *fp;
   double complex *diffNoBF;
   double complex *diffBF;
@@ -2126,7 +2089,6 @@ static void dumpBFSlaterDiffCheck(const char *path, int *eleIdx, int *eleNum,
   int infoBF;
   int i;
 
-  if (path == NULL || path[0] == '\0') return;
 
   diffNoBF = (double complex *)calloc((size_t)2 * (size_t)NSlater, sizeof(double complex));
   diffBF = (double complex *)calloc((size_t)2 * (size_t)NSlater, sizeof(double complex));
@@ -2172,11 +2134,8 @@ static void dumpBFSlaterDiffCheck(const char *path, int *eleIdx, int *eleNum,
     }
   }
 
-  fp = fopen(path, append ? "a" : "w");
-  if (fp == NULL) {
-    fprintf(stderr, "Error: failed to open BackFlow diff dump file: %s\n", path);
-  } else {
-    fprintf(fp, "sample %d\n", sample);
+  fp = openBFDump(target, "diff");
+  if (fp != NULL) {
     fprintf(fp, "info_no_bf %d\n", infoNoBF);
     fprintf(fp, "info_bf %d\n", infoBF);
     fprintf(fp, "nslater %d\n", NSlater);
@@ -2214,12 +2173,7 @@ static int calculateBFIPForFD(int *eleIdx, int *eleNum, const int *eleProjBFCnt,
   return info;
 }
 
-static void dumpBFProjBFFiniteDiffCheck(const char *path, int *eleIdx,
-                                        int *eleCfg, int *eleNum,
-                                        int *eleProjCnt,
-                                        const int *eleProjBFCnt,
-                                        const int qpStart, const int qpEnd,
-                                        const int sample, const int append) {
+static void dumpBFProjBFFiniteDiffCheck(BF_DUMP_PARAMETERS) {
   FILE *fp;
   double complex *analyticPacked;
   double complex *analyticProjBF;
@@ -2275,7 +2229,6 @@ static void dumpBFProjBFFiniteDiffCheck(const char *path, int *eleIdx,
   int infoMinus;
   int idx;
 
-  if (path == NULL || path[0] == '\0') return;
   if (NProjBF <= 0 || ProjBF == NULL) return;
 
   analyticPacked = (double complex *)calloc(
@@ -2459,11 +2412,8 @@ static void dumpBFProjBFFiniteDiffCheck(const char *path, int *eleIdx,
     if (eleProjBFCnt[idx] != 0) nonzeroThetaCount++;
   }
 
-  fp = fopen(path, append ? "a" : "w");
-  if (fp == NULL) {
-    fprintf(stderr, "Error: failed to open BackFlow finite-difference dump file: %s\n", path);
-  } else {
-    fprintf(fp, "sample %d\n", sample);
+  fp = openBFDump(target, "finite-difference");
+  if (fp != NULL) {
     fprintf(fp, "info_base %d\n", infoBase);
     fprintf(fp, "nprojbf %d\n", NProjBF);
     fprintf(fp, "nslater %d\n", NSlater);
@@ -2637,10 +2587,11 @@ static void dumpBFProjBFFiniteDiffCheck(const char *path, int *eleIdx,
   free(slaterStore);
 }
 
-static void copySlaterElmBFToReal(void) {
-  int idx;
-  const int n = NQPFull * Nsite2 * Nsite2;
-  for (idx = 0; idx < n; idx++) SlaterElmBF_real[idx] = creal(SlaterElmBF[idx]);
+static int rebuildDiagnosticOverlap(const int *idx, int start, int end,
+                                    double complex *ip) {
+  int info = rebuildBackFlow(idx, start, end);
+  if (!info) *ip = measuredOverlap(AllComplexFlag == 0, start, end);
+  return info;
 }
 
 static void copyIntArray(int *dst, const int *src, const int n) {
@@ -2659,291 +2610,23 @@ static void abortBFCanonicalGreenDiagnostic(const char *context,
   BFAbortAfterDiagnostic(MPI_COMM_SELF);
 }
 
-static void dumpBFGreen1BruteForceCheck(const char *path, int *eleIdx,
-                                        int *eleCfg, int *eleNum,
-                                        const int *eleProjCnt,
-                                        const int *eleProjBFCnt,
-                                        const int qpStart, const int qpEnd,
-                                        const int sample,
-                                        const int append) {
-  FILE *fp;
-  int *idxCopy = NULL;
-  int *cfgCopy = NULL;
-  int *numCopy = NULL;
-  int *projCntNew = NULL;
-  int *projBFCntNew = NULL;
-  double complex *buffer = NULL;
-  double complex *sltBFTmp = NULL;
-  double *bufferReal = NULL;
-  double *sltBFTmpReal = NULL;
-  double complex *globalSlaterBefore = NULL;
-  double *globalSlaterRealBefore = NULL;
-  double complex *globalInvBefore = NULL;
-  double *globalInvRealBefore = NULL;
-  double complex *globalPfBefore = NULL;
-  double *globalPfRealBefore = NULL;
-  double maxDiff = 0.0;
-  double maxBrute = 0.0;
-  double complex fastAtMax = 0.0 + 0.0 * I;
-  double complex bruteAtMax = 0.0 + 0.0 * I;
-  int maxRi = -1;
-  int maxRj = -1;
-  int maxSpin = -1;
-  int compared = 0;
-  int nonzeroBrute = 0;
-  int skipped = 0;
-  int infoFail = 0;
-  int nanCount = 0;
-  int stateChecks = 0;
-  int stateChanges = 0;
-  int greenStatus = BF_PF_OK;
-  int ri, rj, spin;
-  const int projSize = (NProj > 0) ? NProj : 1;
-  const int bfCntSize = 16 * Nsite * Nrange;
-  const int slaterSize = NQPFull * Nsite2 * Nsite2;
-  const int invSize = NQPFull * Nsize * Nsize;
+static void copyDiagnosticConfiguration(int *idx, int *cfg, int *num,
+                                        const int *eleIdx, const int *eleCfg,
+                                        const int *eleNum) {
+  copyIntArray(idx, eleIdx, Nsize);
+  copyIntArray(cfg, eleCfg, Nsite2);
+  copyIntArray(num, eleNum, Nsite2);
+}
 
-  if (path == NULL || path[0] == '\0') return;
-
-  idxCopy = (int *)malloc(sizeof(int) * (size_t)Nsize);
-  cfgCopy = (int *)malloc(sizeof(int) * (size_t)Nsite2);
-  numCopy = (int *)malloc(sizeof(int) * (size_t)Nsite2);
-  projCntNew = (int *)malloc(sizeof(int) * (size_t)projSize);
-  projBFCntNew = (int *)malloc(sizeof(int) * (size_t)bfCntSize);
-  buffer = (double complex *)malloc(
-      sizeof(double complex) * (size_t)(NQPFull + 2 * Nsize));
-  sltBFTmp = (double complex *)malloc(
-      sizeof(double complex) * (size_t)slaterSize);
-  bufferReal = (double *)malloc(
-      sizeof(double) * (size_t)(NQPFull + 2 * Nsize));
-  sltBFTmpReal = (double *)malloc(sizeof(double) * (size_t)slaterSize);
-  globalSlaterBefore = (double complex *)malloc(
-      sizeof(double complex) * (size_t)slaterSize);
-  globalSlaterRealBefore = AllComplexFlag == 0 ? (double *)malloc(
-      sizeof(double) * (size_t)slaterSize) : NULL;
-  globalInvBefore = (double complex *)malloc(
-      sizeof(double complex) * (size_t)invSize);
-  globalInvRealBefore = AllComplexFlag == 0 ? (double *)malloc(
-      sizeof(double) * (size_t)invSize) : NULL;
-  globalPfBefore = (double complex *)malloc(
-      sizeof(double complex) * (size_t)NQPFull);
-  globalPfRealBefore = AllComplexFlag == 0 ? (double *)malloc(
-      sizeof(double) * (size_t)NQPFull) : NULL;
-  if (idxCopy == NULL || cfgCopy == NULL || numCopy == NULL ||
-      projCntNew == NULL || projBFCntNew == NULL || buffer == NULL ||
-      sltBFTmp == NULL || bufferReal == NULL || sltBFTmpReal == NULL ||
-      globalSlaterBefore == NULL || globalInvBefore == NULL ||
-      globalPfBefore == NULL ||
-      (AllComplexFlag == 0 &&
-       (globalSlaterRealBefore == NULL || globalInvRealBefore == NULL ||
-        globalPfRealBefore == NULL))) {
-    fprintf(stderr,
-            "Error: memory allocation failed for BackFlow GreenFunc1 dump.\n");
-    infoFail++;
-    goto write_dump;
-  }
-
-  for (spin = 0; spin < 2; spin++) {
-    for (rj = 0; rj < Nsite; rj++) {
-      for (ri = 0; ri < Nsite; ri++) {
-        const int rsi = ri + spin * Nsite;
-        const int rsj = rj + spin * Nsite;
-        int mj, msj;
-        int info;
-        double projRatio;
-        double diff;
-        double bruteAbs;
-        double complex ip;
-        double complex fast;
-        double complex brute;
-
-        if (ri == rj || eleNum[rsi] != 0 || eleNum[rsj] != 1) {
-          skipped++;
-          continue;
-        }
-
-        copyIntArray(idxCopy, eleIdx, Nsize);
-        copyIntArray(cfgCopy, eleCfg, Nsite2);
-        copyIntArray(numCopy, eleNum, Nsite2);
-        MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
-        if (AllComplexFlag == 0) {
-          double ipReal;
-          copySlaterElmBFToReal();
-          info = CalculateMAll_BF_real(idxCopy, qpStart, qpEnd);
-          ipReal = CalculateIP_real(PfM_real, qpStart, qpEnd, MPI_COMM_SELF);
-          ip = ipReal + 0.0 * I;
-        } else {
-          info = CalculateMAll_BF_fcmp(idxCopy, qpStart, qpEnd);
-          ip = CalculateIP_fcmp(PfM, qpStart, qpEnd, MPI_COMM_SELF);
-        }
-        if (info != 0 || !isfinite(creal(ip)) || !isfinite(cimag(ip)) ||
-            cabs(ip) <= 0.0) {
-          infoFail++;
-          continue;
-        }
-
-        memcpy(globalSlaterBefore, SlaterElmBF,
-               sizeof(double complex) * (size_t)slaterSize);
-        if (AllComplexFlag == 0) {
-          memcpy(globalSlaterRealBefore, SlaterElmBF_real,
-                 sizeof(double) * (size_t)slaterSize);
-        }
-        memcpy(globalInvBefore, InvM,
-               sizeof(double complex) * (size_t)invSize);
-        if (AllComplexFlag == 0) {
-          memcpy(globalInvRealBefore, InvM_real,
-                 sizeof(double) * (size_t)invSize);
-        }
-        memcpy(globalPfBefore, PfM,
-               sizeof(double complex) * (size_t)NQPFull);
-        if (AllComplexFlag == 0) {
-          memcpy(globalPfRealBefore, PfM_real,
-                 sizeof(double) * (size_t)NQPFull);
-        }
-
-        if (AllComplexFlag == 0) {
-          StoreSlaterElmBF_real(sltBFTmpReal);
-          fast = GreenFunc1BF_real(
-              ri, rj, spin, creal(ip), sltBFTmpReal,
-              idxCopy, cfgCopy, numCopy, eleProjCnt,
-              projCntNew, eleProjBFCnt, projBFCntNew,
-              bufferReal, &greenStatus) + 0.0 * I;
-        } else {
-          StoreSlaterElmBF_fcmp(sltBFTmp);
-          fast = GreenFunc1BF(
-              ri, rj, spin, ip, sltBFTmp,
-              idxCopy, cfgCopy, numCopy, eleProjCnt,
-              projCntNew, eleProjBFCnt, projBFCntNew, buffer,
-              &greenStatus);
-        }
-        if(greenStatus != BF_PF_OK) {
-          abortBFCanonicalGreenDiagnostic("Green1 diagnostic", greenStatus);
-        }
-        stateChecks++;
-        if (memcmp(idxCopy, eleIdx, sizeof(int) * (size_t)Nsize) != 0 ||
-            memcmp(cfgCopy, eleCfg, sizeof(int) * (size_t)Nsite2) != 0 ||
-            memcmp(numCopy, eleNum, sizeof(int) * (size_t)Nsite2) != 0 ||
-            memcmp(globalSlaterBefore, SlaterElmBF,
-                   sizeof(double complex) * (size_t)slaterSize) != 0 ||
-            (AllComplexFlag == 0 &&
-             memcmp(globalSlaterRealBefore, SlaterElmBF_real,
-                    sizeof(double) * (size_t)slaterSize) != 0) ||
-            memcmp(globalInvBefore, InvM,
-                   sizeof(double complex) * (size_t)invSize) != 0 ||
-            (AllComplexFlag == 0 &&
-             memcmp(globalInvRealBefore, InvM_real,
-                    sizeof(double) * (size_t)invSize) != 0) ||
-            memcmp(globalPfBefore, PfM,
-                   sizeof(double complex) * (size_t)NQPFull) != 0 ||
-            (AllComplexFlag == 0 &&
-             memcmp(globalPfRealBefore, PfM_real,
-                    sizeof(double) * (size_t)NQPFull) != 0)) {
-          stateChanges++;
-        }
-
-        copyIntArray(idxCopy, eleIdx, Nsize);
-        copyIntArray(cfgCopy, eleCfg, Nsite2);
-        copyIntArray(numCopy, eleNum, Nsite2);
-        mj = cfgCopy[rsj];
-        if (mj < 0) {
-          infoFail++;
-          continue;
-        }
-        msj = mj + spin * Ne;
-        cfgCopy[rsj] = -1;
-        cfgCopy[rsi] = mj;
-        idxCopy[msj] = ri;
-        numCopy[rsj] = 0;
-        numCopy[rsi] = 1;
-        UpdateProjCnt(rj, ri, spin, projCntNew, eleProjCnt, numCopy);
-        projRatio = ProjRatio(projCntNew, eleProjCnt);
-        MakeProjBFCnt(projBFCntNew, numCopy);
-        MakeSlaterElmBF_fcmp(numCopy, projBFCntNew);
-        if (AllComplexFlag == 0) {
-          double ipNewReal;
-          copySlaterElmBFToReal();
-          info = CalculateMAll_BF_real(idxCopy, qpStart, qpEnd);
-          ipNewReal = CalculateIP_real(
-              PfM_real, qpStart, qpEnd, MPI_COMM_SELF);
-          brute = (projRatio * ipNewReal / creal(ip)) + 0.0 * I;
-        } else {
-          double complex ipNew;
-          info = CalculateMAll_BF_fcmp(idxCopy, qpStart, qpEnd);
-          ipNew = CalculateIP_fcmp(PfM, qpStart, qpEnd, MPI_COMM_SELF);
-          brute = conj((projRatio * ipNew) / ip);
-        }
-        if (info != 0) {
-          infoFail++;
-          continue;
-        }
-
-        diff = cabs(fast - brute);
-        bruteAbs = cabs(brute);
-        if (!isfinite(diff) || !isfinite(bruteAbs)) {
-          nanCount++;
-          continue;
-        }
-        compared++;
-        if (bruteAbs > 1.0e-12) nonzeroBrute++;
-        if (bruteAbs > maxBrute) maxBrute = bruteAbs;
-        if (diff > maxDiff) {
-          maxDiff = diff;
-          maxRi = ri;
-          maxRj = rj;
-          maxSpin = spin;
-          fastAtMax = fast;
-          bruteAtMax = brute;
-        }
-      }
-    }
-  }
-
-  MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
-  if (AllComplexFlag == 0) copySlaterElmBFToReal();
-
-write_dump:
-  fp = fopen(path, append ? "a" : "w");
-  if (fp == NULL) {
-    fprintf(stderr,
-            "Error: failed to open BackFlow GreenFunc1 dump file: %s\n", path);
-  } else {
-    fprintf(fp, "sample %d\n", sample);
-    fprintf(fp, "all_complex_flag %d\n", AllComplexFlag);
-    fprintf(fp, "compared_count %d\n", compared);
-    fprintf(fp, "nonzero_bruteforce_count %d\n", nonzeroBrute);
-    fprintf(fp, "skipped_count %d\n", skipped);
-    fprintf(fp, "info_fail_count %d\n", infoFail);
-    fprintf(fp, "nan_count %d\n", nanCount);
-    fprintf(fp, "state_check_count %d\n", stateChecks);
-    fprintf(fp, "state_change_count %d\n", stateChanges);
-    fprintf(fp, "max_abs_bruteforce %.17e\n", maxBrute);
-    fprintf(fp, "max_abs_green1_diff %.17e\n", maxDiff);
-    fprintf(fp, "max_ri %d\n", maxRi);
-    fprintf(fp, "max_rj %d\n", maxRj);
-    fprintf(fp, "max_spin %d\n", maxSpin);
-    fprintf(fp, "fast_at_max %.17e %.17e\n",
-            creal(fastAtMax), cimag(fastAtMax));
-    fprintf(fp, "bruteforce_at_max %.17e %.17e\n",
-            creal(bruteAtMax), cimag(bruteAtMax));
-    fprintf(fp, "\n");
-    fclose(fp);
-  }
-
-  free(idxCopy);
-  free(cfgCopy);
-  free(numCopy);
-  free(projCntNew);
-  free(projBFCntNew);
-  free(buffer);
-  free(sltBFTmp);
-  free(bufferReal);
-  free(sltBFTmpReal);
-  free(globalSlaterBefore);
-  free(globalSlaterRealBefore);
-  free(globalInvBefore);
-  free(globalInvRealBefore);
-  free(globalPfBefore);
-  free(globalPfRealBefore);
+static int diagnosticGreenRatio(int *idx, int *num, int *bf, int start, int end,
+                                double complex ip, double ratio, double complex *value) {
+  double complex proposed;
+  MakeSlaterElmBF_fcmp(num, bf);
+  int info = rebuildDiagnosticOverlap(idx, start, end, &proposed);
+  if (!info)
+    *value = AllComplexFlag == 0 ? ratio * creal(proposed) / creal(ip)
+                                 : conj((ratio * proposed) / ip);
+  return info;
 }
 
 static int isGreen2BFGeneralCase(const int ri, const int rj, const int rk,
@@ -2962,8 +2645,6 @@ static int setupGreen2BFGeneralHop(const int ri, const int rj, const int rk,
                                    int *projBFCntNew, double *projRatio) {
   int mj, msj, ml, mtl;
   int rsi, rsj, rtk, rtl;
-
-  if (!isGreen2BFGeneralCase(ri, rj, rk, rl, s, t)) return 0;
 
   rsi = ri + s * Nsite;
   rsj = rj + s * Nsite;
@@ -3002,34 +2683,33 @@ static int setupGreen2BFGeneralHop(const int ri, const int rj, const int rk,
   return 1;
 }
 
-static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
-                                        int *eleCfg, int *eleNum,
-                                        const int *eleProjCnt,
-                                        const int *eleProjBFCnt,
-                                        const int qpStart, const int qpEnd,
-                                        const int sample,
-                                        const int append) {
+/* Both diagnostics compare a production Green function against a full
+ * rebuild of the hopped configuration. Keep the reference update separate
+ * from the production kernel, including its state restoration check. */
+static void dumpBFGreenBruteForceCheck(BF_DUMP_PARAMETERS, int twoBody) {
   FILE *fp;
-  int *idxCopy;
-  int *cfgCopy;
-  int *numCopy;
-  int *projCntNew;
-  int *projBFCntNew;
-  double complex *buffer;
-  double complex *sltBFTmp;
-  double *bufferReal;
-  double *sltBFTmpReal;
-  double complex *globalSlaterBefore;
-  double *globalSlaterRealBefore;
-  double complex *globalInvBefore;
-  double *globalInvRealBefore;
-  double complex *globalPfBefore;
-  double *globalPfRealBefore;
+  int *idxCopy = NULL;
+  int *cfgCopy = NULL;
+  int *numCopy = NULL;
+  int *projCntNew = NULL;
+  int *projBFCntNew = NULL;
+  double complex *buffer = NULL;
+  double complex *sltBFTmp = NULL;
+  double *bufferReal = NULL;
+  double *sltBFTmpReal = NULL;
+  double complex *globalSlaterBefore = NULL;
+  double *globalSlaterRealBefore = NULL;
+  double complex *globalInvBefore = NULL;
+  double *globalInvRealBefore = NULL;
+  double complex *globalPfBefore = NULL;
+  double *globalPfRealBefore = NULL;
   double maxDiff = 0.0;
   double maxBrute = 0.0;
   double complex fastAtMax = 0.0 + 0.0 * I;
   double complex bruteAtMax = 0.0 + 0.0 * I;
-  int maxIdx = -1;
+  int maxRi = -1;
+  int maxRj = -1;
+  int maxSpin = -1;
   int compared = 0;
   int nonzeroBrute = 0;
   int skipped = 0;
@@ -3038,23 +2718,26 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
   int stateChecks = 0;
   int stateChanges = 0;
   int greenStatus = BF_PF_OK;
-  int idx;
+  int maxIdx = -1;
+  if (twoBody && NCisAjsCktAltDC <= 0) return;
+  const char *label = twoBody ? "GreenFunc2" : "GreenFunc1";
+  const size_t terms = twoBody ? (size_t)NCisAjsCktAltDC : (size_t)2 * Nsite * Nsite;
   const int projSize = (NProj > 0) ? NProj : 1;
-  const int bfCntSize = 16 * Nsite * Nrange;
-  const int slaterSize = NQPFull * Nsite2 * Nsite2;
-  const int invSize = NQPFull * Nsize * Nsize;
-
-  if (path == NULL || path[0] == '\0') return;
-  if (NCisAjsCktAltDC <= 0) return;
+  const size_t bfCntSize = (size_t)16 * Nsite * Nrange;
+  const size_t slaterSize = (size_t)NQPFull * Nsite2 * Nsite2;
+  const size_t invSize = (size_t)NQPFull * Nsize * Nsize;
 
   idxCopy = (int *)malloc(sizeof(int) * (size_t)Nsize);
   cfgCopy = (int *)malloc(sizeof(int) * (size_t)Nsite2);
   numCopy = (int *)malloc(sizeof(int) * (size_t)Nsite2);
   projCntNew = (int *)malloc(sizeof(int) * (size_t)projSize);
   projBFCntNew = (int *)malloc(sizeof(int) * (size_t)bfCntSize);
-  buffer = (double complex *)malloc(sizeof(double complex) * (size_t)(NQPFull + 2 * Nsize));
-  sltBFTmp = (double complex *)malloc(sizeof(double complex) * (size_t)slaterSize);
-  bufferReal = (double *)malloc(sizeof(double) * (size_t)(NQPFull + 2 * Nsize));
+  buffer = (double complex *)malloc(
+      sizeof(double complex) * ((size_t)NQPFull + 2u * (size_t)Nsize));
+  sltBFTmp = (double complex *)malloc(
+      sizeof(double complex) * (size_t)slaterSize);
+  bufferReal = (double *)malloc(
+      sizeof(double) * ((size_t)NQPFull + 2u * (size_t)Nsize));
   sltBFTmpReal = (double *)malloc(sizeof(double) * (size_t)slaterSize);
   globalSlaterBefore = (double complex *)malloc(
       sizeof(double complex) * (size_t)slaterSize);
@@ -3076,32 +2759,23 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
       (AllComplexFlag == 0 &&
        (globalSlaterRealBefore == NULL || globalInvRealBefore == NULL ||
         globalPfRealBefore == NULL))) {
-    fprintf(stderr, "Error: memory allocation failed for BackFlow GreenFunc2 dump.\n");
-    free(idxCopy);
-    free(cfgCopy);
-    free(numCopy);
-    free(projCntNew);
-    free(projBFCntNew);
-    free(buffer);
-    free(sltBFTmp);
-    free(bufferReal);
-    free(sltBFTmpReal);
-    free(globalSlaterBefore);
-    free(globalSlaterRealBefore);
-    free(globalInvBefore);
-    free(globalInvRealBefore);
-    free(globalPfBefore);
-    free(globalPfRealBefore);
-    return;
+    fprintf(stderr, "Error: memory allocation failed for BackFlow %s dump.\n", label);
+    if (twoBody) goto cleanup;
+    infoFail++;
+    goto write_dump;
   }
 
-  for (idx = 0; idx < NCisAjsCktAltDC; idx++) {
-    const int ri = CisAjsCktAltDCIdx[idx][0];
-    const int rj = CisAjsCktAltDCIdx[idx][2];
-    const int s  = CisAjsCktAltDCIdx[idx][1];
-    const int rk = CisAjsCktAltDCIdx[idx][4];
-    const int rl = CisAjsCktAltDCIdx[idx][6];
-    const int t  = CisAjsCktAltDCIdx[idx][5];
+  for (size_t idx = 0; idx < terms; ++idx) {
+    /* Enumerate one-body terms in the original spin, source, target order. */
+    const int *op = twoBody ? CisAjsCktAltDCIdx[idx] : NULL;
+    const int ri = twoBody ? op[0] : (int)(idx % Nsite);
+    const int rj = twoBody ? op[2] : (int)(idx / Nsite % Nsite);
+    const int spin = twoBody ? op[1] : (int)(idx / Nsite / Nsite);
+    const int rk = twoBody ? op[4] : 0;
+    const int rl = twoBody ? op[6] : 0;
+    const int t = twoBody ? op[5] : 0;
+    const int rsi = ri + spin * Nsite;
+    const int rsj = rj + spin * Nsite;
     double projRatio;
     double diff;
     double bruteAbs;
@@ -3110,26 +2784,16 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
     double complex fast;
     double complex brute;
 
-    if (!isGreen2BFGeneralCase(ri, rj, rk, rl, s, t)) {
+    if (twoBody ? !isGreen2BFGeneralCase(ri, rj, rk, rl, spin, t)
+                : (ri == rj || eleNum[rsi] != 0 || eleNum[rsj] != 1)) {
       skipped++;
       continue;
     }
 
-    copyIntArray(idxCopy, eleIdx, Nsize);
-    copyIntArray(cfgCopy, eleCfg, Nsite2);
-    copyIntArray(numCopy, eleNum, Nsite2);
+    copyDiagnosticConfiguration(idxCopy, cfgCopy, numCopy, eleIdx, eleCfg, eleNum);
     MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
-    if (AllComplexFlag == 0) {
-      double ipReal;
-      copySlaterElmBFToReal();
-      info = CalculateMAll_BF_real(idxCopy, qpStart, qpEnd);
-      ipReal = CalculateIP_real(PfM_real, qpStart, qpEnd, MPI_COMM_SELF);
-      ip = ipReal + 0.0 * I;
-    } else {
-      info = CalculateMAll_BF_fcmp(idxCopy, qpStart, qpEnd);
-      ip = CalculateIP_fcmp(PfM, qpStart, qpEnd, MPI_COMM_SELF);
-    }
-    if (info != 0 || !isfinite(creal(ip)) || !isfinite(cimag(ip)) || cabs(ip) <= 0.0) {
+    info = rebuildDiagnosticOverlap(idxCopy, qpStart, qpEnd, &ip);
+    if (info != 0 || !finite_complex(ip) || cabs(ip) <= 0.0) {
       infoFail++;
       continue;
     }
@@ -3153,20 +2817,26 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
     }
     if (AllComplexFlag == 0) {
       StoreSlaterElmBF_real(sltBFTmpReal);
-      fast = GreenFunc2BF_real(ri, rj, rk, rl, s, t, creal(ip), sltBFTmpReal,
-                               idxCopy, cfgCopy, numCopy, eleProjCnt,
-                               projCntNew, eleProjBFCnt, projBFCntNew,
-                               bufferReal, &greenStatus) + 0.0 * I;
+      fast = twoBody
+          ? GreenFunc2BF_real(ri, rj, rk, rl, spin, t, creal(ip), sltBFTmpReal,
+                              idxCopy, cfgCopy, numCopy, eleProjCnt, projCntNew,
+                              eleProjBFCnt, projBFCntNew, bufferReal, &greenStatus)
+          : GreenFunc1BF_real(ri, rj, spin, creal(ip), sltBFTmpReal,
+                              idxCopy, cfgCopy, numCopy, eleProjCnt, projCntNew,
+                              eleProjBFCnt, projBFCntNew, bufferReal, &greenStatus);
     } else {
       StoreSlaterElmBF_fcmp(sltBFTmp);
-      fast = GreenFunc2BF(ri, rj, rk, rl, s, t, ip, sltBFTmp,
-                          idxCopy, cfgCopy, numCopy, eleProjCnt,
-                          projCntNew, eleProjBFCnt, projBFCntNew, buffer,
-                          &greenStatus);
+      fast = twoBody
+          ? GreenFunc2BF(ri, rj, rk, rl, spin, t, ip, sltBFTmp,
+                         idxCopy, cfgCopy, numCopy, eleProjCnt, projCntNew,
+                         eleProjBFCnt, projBFCntNew, buffer, &greenStatus)
+          : GreenFunc1BF(ri, rj, spin, ip, sltBFTmp,
+                         idxCopy, cfgCopy, numCopy, eleProjCnt, projCntNew,
+                         eleProjBFCnt, projBFCntNew, buffer, &greenStatus);
     }
-    if(greenStatus != BF_PF_OK) {
-      abortBFCanonicalGreenDiagnostic("Green2 diagnostic", greenStatus);
-    }
+    if (greenStatus != BF_PF_OK)
+      abortBFCanonicalGreenDiagnostic(twoBody ? "Green2 diagnostic" : "Green1 diagnostic",
+                                      greenStatus);
     stateChecks++;
     if (memcmp(idxCopy, eleIdx, sizeof(int) * (size_t)Nsize) != 0 ||
         memcmp(cfgCopy, eleCfg, sizeof(int) * (size_t)Nsite2) != 0 ||
@@ -3189,29 +2859,31 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
       stateChanges++;
     }
 
-    copyIntArray(idxCopy, eleIdx, Nsize);
-    copyIntArray(cfgCopy, eleCfg, Nsite2);
-    copyIntArray(numCopy, eleNum, Nsite2);
-    if (!setupGreen2BFGeneralHop(ri, rj, rk, rl, s, t, idxCopy, cfgCopy,
-                                 numCopy, eleProjCnt, projCntNew,
-                                 projBFCntNew, &projRatio)) {
-      skipped++;
-      continue;
-    }
-
-    MakeSlaterElmBF_fcmp(numCopy, projBFCntNew);
-    if (AllComplexFlag == 0) {
-      double ipNewReal;
-      copySlaterElmBFToReal();
-      info = CalculateMAll_BF_real(idxCopy, qpStart, qpEnd);
-      ipNewReal = CalculateIP_real(PfM_real, qpStart, qpEnd, MPI_COMM_SELF);
-      brute = (projRatio * ipNewReal / creal(ip)) + 0.0 * I;
+    copyDiagnosticConfiguration(idxCopy, cfgCopy, numCopy, eleIdx, eleCfg, eleNum);
+    if (twoBody) {
+      if (!setupGreen2BFGeneralHop(ri, rj, rk, rl, spin, t, idxCopy, cfgCopy,
+                                   numCopy, eleProjCnt, projCntNew,
+                                   projBFCntNew, &projRatio)) {
+        skipped++;
+        continue;
+      }
     } else {
-      double complex ipNew;
-      info = CalculateMAll_BF_fcmp(idxCopy, qpStart, qpEnd);
-      ipNew = CalculateIP_fcmp(PfM, qpStart, qpEnd, MPI_COMM_SELF);
-      brute = conj((projRatio * ipNew) / ip);
+      const int mj = cfgCopy[rsj];
+      if (mj < 0) {
+        infoFail++;
+        continue;
+      }
+      const int msj = mj + spin * Ne;
+      cfgCopy[rsj] = -1;
+      cfgCopy[rsi] = mj;
+      idxCopy[msj] = ri;
+      numCopy[rsj] = 0;
+      numCopy[rsi] = 1;
+      UpdateProjCnt(rj, ri, spin, projCntNew, eleProjCnt, numCopy);
+      projRatio = ProjRatio(projCntNew, eleProjCnt);
+      MakeProjBFCnt(projBFCntNew, numCopy);
     }
+    info = diagnosticGreenRatio(idxCopy, numCopy, projBFCntNew, qpStart, qpEnd, ip, projRatio, &brute);
     if (info != 0) {
       infoFail++;
       continue;
@@ -3228,7 +2900,13 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
     if (bruteAbs > maxBrute) maxBrute = bruteAbs;
     if (diff > maxDiff) {
       maxDiff = diff;
-      maxIdx = idx;
+      if (twoBody) {
+        maxIdx = (int)idx;
+      } else {
+        maxRi = ri;
+        maxRj = rj;
+        maxSpin = spin;
+      }
       fastAtMax = fast;
       bruteAtMax = brute;
     }
@@ -3237,13 +2915,11 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
   MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
   if (AllComplexFlag == 0) copySlaterElmBFToReal();
 
-  fp = fopen(path, append ? "a" : "w");
-  if (fp == NULL) {
-    fprintf(stderr, "Error: failed to open BackFlow GreenFunc2 dump file: %s\n", path);
-  } else {
-    fprintf(fp, "sample %d\n", sample);
+write_dump:
+  fp = openBFDump(target, label);
+  if (fp != NULL) {
     fprintf(fp, "all_complex_flag %d\n", AllComplexFlag);
-    fprintf(fp, "n_twobodyg %d\n", NCisAjsCktAltDC);
+    if (twoBody) fprintf(fp, "n_twobodyg %d\n", NCisAjsCktAltDC);
     fprintf(fp, "compared_count %d\n", compared);
     fprintf(fp, "nonzero_bruteforce_count %d\n", nonzeroBrute);
     fprintf(fp, "skipped_count %d\n", skipped);
@@ -3252,30 +2928,43 @@ static void dumpBFGreen2BruteForceCheck(const char *path, int *eleIdx,
     fprintf(fp, "state_check_count %d\n", stateChecks);
     fprintf(fp, "state_change_count %d\n", stateChanges);
     fprintf(fp, "max_abs_bruteforce %.17e\n", maxBrute);
-    fprintf(fp, "max_abs_green2_diff %.17e\n", maxDiff);
-    fprintf(fp, "max_idx %d\n", maxIdx);
+    fprintf(fp, "max_abs_green%d_diff %.17e\n", twoBody ? 2 : 1, maxDiff);
+    if (twoBody) {
+      fprintf(fp, "max_idx %d\n", maxIdx);
+    } else {
+      fprintf(fp, "max_ri %d\n", maxRi);
+      fprintf(fp, "max_rj %d\n", maxRj);
+      fprintf(fp, "max_spin %d\n", maxSpin);
+    }
     fprintf(fp, "fast_at_max %.17e %.17e\n", creal(fastAtMax), cimag(fastAtMax));
     fprintf(fp, "bruteforce_at_max %.17e %.17e\n", creal(bruteAtMax), cimag(bruteAtMax));
     fprintf(fp, "\n");
     fclose(fp);
   }
 
-  free(idxCopy);
-  free(cfgCopy);
-  free(numCopy);
-  free(projCntNew);
-  free(projBFCntNew);
-  free(buffer);
-  free(sltBFTmp);
-  free(bufferReal);
-  free(sltBFTmpReal);
-  free(globalSlaterBefore);
-  free(globalSlaterRealBefore);
-  free(globalInvBefore);
-  free(globalInvRealBefore);
-  free(globalPfBefore);
-  free(globalPfRealBefore);
+cleanup: {
+    void *const allocated[] = {
+        idxCopy, cfgCopy, numCopy, projCntNew, projBFCntNew,
+        buffer, sltBFTmp, bufferReal, sltBFTmpReal,
+        globalSlaterBefore, globalSlaterRealBefore, globalInvBefore,
+        globalInvRealBefore, globalPfBefore, globalPfRealBefore
+    };
+    for (size_t i = 0; i < sizeof(allocated) / sizeof(allocated[0]); ++i)
+      free(allocated[i]);
+  }
 }
+
+static void dumpBFGreen1BruteForceCheck(BF_DUMP_PARAMETERS) {
+  dumpBFGreenBruteForceCheck(target, eleIdx, eleCfg, eleNum, eleProjCnt,
+                             eleProjBFCnt, qpStart, qpEnd, 0);
+}
+
+static void dumpBFGreen2BruteForceCheck(BF_DUMP_PARAMETERS) {
+  dumpBFGreenBruteForceCheck(target, eleIdx, eleCfg, eleNum, eleProjCnt,
+                             eleProjBFCnt, qpStart, qpEnd, 1);
+}
+
+#undef BF_DUMP_PARAMETERS
 
 static int dumpBFNBodyComponentCheck(const char *path,
                                      const int *eleIdx,
@@ -3865,7 +3554,7 @@ static int dumpBFNBodyDispatchCheck(const char *path, const int *eleIdx,
 
   if(CalculateMAll_BF_fcmp(eleIdx, 0, NQPFull) != 0) goto cleanup;
   ip = CalculateIP_fcmp(PfM, 0, NQPFull, MPI_COMM_SELF);
-  if(!isfinite(creal(ip)) || !isfinite(cimag(ip)) || cabs(ip) == 0.0) {
+  if(!finite_complex(ip) || cabs(ip) == 0.0) {
     goto cleanup;
   }
   memcpy(slaterBefore, SlaterElmBF,
@@ -4381,53 +4070,23 @@ cleanup:
 #include "backflow_replay.c"
 
 void VMC_BF_MainCal(MPI_Comm comm_parent, MPI_Comm comm) {
-  int *eleIdx, *eleCfg, *eleNum, *eleProjCnt, *eleProjBFCnt;
   double complex e, ip; //db is double?
   double w, db, x;
-  double sqrtw;
-  double complex we;
-  int int_i, sampleSize, tmp_i;
-  int bfIdentityDumped = 0;
   const char *bfIdentityDumpPath = getenv("MVMC_BF_IDENTITY_DUMP");
-  const char *bfDiffDumpPath = getenv("MVMC_BF_DIFF_DUMP");
-  const char *bfFDDumpPath = getenv("MVMC_BF_FD_DUMP");
-  const char *bfGreen1DumpPath = getenv("MVMC_BF_GREEN1_DUMP");
-  const char *bfGreen2DumpPath = getenv("MVMC_BF_GREEN2_DUMP");
-  const char *bfNBodyComponentDumpPath =
-      getenv("MVMC_BF_NBODY_COMPONENT_DUMP");
-  int bfNBodyComponentDumped = 0;
-  const char *bfNBodyDispatchDumpPath =
-      getenv("MVMC_BF_NBODY_DISPATCH_DUMP");
-  int bfNBodyDispatchDumped = 0;
-  const int qpStart = 0;
-  const int qpEnd = NQPFull;
-  int sample, sampleStart, sampleEnd;
-  int i, info;
+  const char *bfNBodyComponentDumpPath = getenv("MVMC_BF_NBODY_COMPONENT_DUMP");
+  const char *bfNBodyDispatchDumpPath = getenv("MVMC_BF_NBODY_DISPATCH_DUMP");
+  const struct {
+    const char *path;
+    BFDumpCheck *write;
+  } checks[] = {
+    {getenv("MVMC_BF_DIFF_DUMP"), dumpBFSlaterDiffCheck},
+    {getenv("MVMC_BF_FD_DUMP"), dumpBFProjBFFiniteDiffCheck},
+    {getenv("MVMC_BF_GREEN1_DUMP"), dumpBFGreen1BruteForceCheck},
+    {getenv("MVMC_BF_GREEN2_DUMP"), dumpBFGreen2BruteForceCheck}
+  };
+  int sample;
   double complex *InvM_Moto, *PfM_Moto;
-  LSLanczosBFScratch lanczosScratch;
-  int lanczosScratchReady = 0;
-  int lanczosWarnings = 0;
-  long lanczosInjectSample = -1;
-  long lanczosInjectParentRank = -1;
-  long long lanczosCheckedSamples = 0;
-  long long lanczosRejectedSamples = 0;
-  FILE *lanczosOracleDump = NULL;
   BFNBodyOracle nbodyOracle;
-//  double *InvM_real_Moto, *PfM_real_Moto;
-
-  /* optimazation for Kei */
-  const int nProj = NProj;
-  double complex *srOptO = SROptO;
-  double *srOptO_real = SROptO_real;
-
-//  double rtmp;
-
-  int rank, size, parentRank, parentSize;
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-  MPI_Comm_size(comm_parent, &parentSize);
-  MPI_Comm_rank(comm_parent, &parentRank);
-
   const int replay=BFReplayMeasurementConfigurations(comm_parent);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   /* Test only: MVMC_BF_TEST_WEIGHT_DUMP=<path> appends one row per accumulated
@@ -4455,200 +4114,68 @@ void VMC_BF_MainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   }
 #endif
 
-  if(BFNBodyOracleOpen(&nbodyOracle, parentRank, parentSize, 0) != 0) {
-    fprintf(stderr,
-            "Error: failed to initialize BackFlow N-body configuration "
-            "oracle on parent rank %d.\n", parentRank);
-    MPI_Abort(comm_parent, EXIT_FAILURE);
-  }
-
-  SplitLoop(&sampleStart, &sampleEnd, NVMCSample, rank, size);
-  //SplitLoop(&sampleStart,&sampleEnd,NExactSample,rank,size);
-
-  /* initialization */
-  StartTimer(24);
-  clearPhysQuantity();
-  StopTimer(24);
-
-  memset(&lanczosScratch, 0, sizeof(lanczosScratch));
-  if(NVMCCalMode == 1 && NLanczosMode == 1) {
-    const char *dumpValue = getenv("MVMC_LANCZOS_ORACLE_DUMP");
-    lanczosInjectSample = lsbfNonfiniteInjectionSample();
-    lanczosInjectParentRank = LSLanczosTestNonfiniteParentRank();
-    if(lanczosInjectSample == -2) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: MVMC_LANCZOS_TEST_NONFINITE_SAMPLE must be a non-negative integer.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    if(lanczosInjectParentRank == -2 ||
-       lanczosInjectParentRank >= parentSize) {
-      if(parentRank == 0) {
-        fprintf(stderr,
-                "Error: MVMC_LANCZOS_TEST_NONFINITE_PARENT_RANK must identify a parent communicator rank.\n");
-      }
-      MPI_Abort(comm_parent, EXIT_FAILURE);
-    }
-    if(lanczosInjectParentRank >= 0 &&
-       lanczosInjectParentRank != parentRank) {
-      lanczosInjectSample = -1;
-    }
-    if(LSLanczosBFScratchInit(&lanczosScratch, AllComplexFlag == 0) != 0) {
-      if(rank == 0) {
-        fprintf(stderr, "Error: failed to allocate BackFlow Lanczos scratch.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    lanczosScratchReady = 1;
-    if(dumpValue != NULL && dumpValue[0] != '\0' && strcmp(dumpValue, "0") != 0) {
-      char dumpPath[1024];
-      int pathLength;
-      const char *basePath = strcmp(dumpValue, "1") == 0
-                           ? "lanczos_oracle_bf.dat" : dumpValue;
-      if(parentSize > 1) {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s.rank%04d",
-                              basePath, parentRank);
-      } else {
-        pathLength = snprintf(dumpPath, sizeof(dumpPath), "%s", basePath);
-      }
-      if(pathLength < 0 || (size_t)pathLength >= sizeof(dumpPath)) {
-        fprintf(stderr,
-                "Error: BackFlow Lanczos oracle dump path is too long on rank %d.\n",
-                parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-      lanczosOracleDump = fopen(dumpPath, "w");
-      if(lanczosOracleDump == NULL) {
-        fprintf(stderr,
-                "Error: failed to open BackFlow Lanczos oracle dump '%s' on rank %d.\n",
-                dumpPath, parentRank);
-        MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-    }
-  }
-
-  if(NVMCCalMode==0 && NStoreO!=0 && NSRCG==0) {
-    clearStoredOSampleRange(sampleStart, sampleEnd);
-  }
+  MeasurementBatch batch = beginMeasurement(comm_parent, comm, &nbodyOracle);
+  const int rank = batch.rank;
+  LanczosMeasurement ls = {0};
+  beginLocalVectors(&ls, &batch, comm_parent);
 
   InvM_Moto = InvM;
   PfM_Moto = PfM;
 
-//  InvM_real_Moto = InvM_real;
-//  PfM_real_Moto = PfM_real;
-
-  for (sample = sampleStart; sample < sampleEnd; sample++) {
-    eleIdx = EleIdx + sample * Nsize;
-    eleCfg = EleCfg + sample * Nsite2;
-    eleNum = EleNum + sample * Nsite2;
-    eleProjCnt = EleProjCnt + sample * NProj;
-    eleProjBFCnt = EleProjBFCnt + sample * 16 * Nsite * Nrange;
+  for (sample = batch.start; sample < batch.end; ++sample) {
+    MeasurementSample s = measurementSample(sample);
 
     StartTimer(45);
-    MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
+    MakeSlaterElmBF_fcmp(s.num, s.bf);
     StopTimer(45);
 
-    if(parentRank == 0 && !bfNBodyComponentDumped
-       && bfNBodyComponentDumpPath != NULL
-       && bfNBodyComponentDumpPath[0] != '\0') {
-      if(dumpBFNBodyComponentCheck(bfNBodyComponentDumpPath, eleIdx,
-                                   eleNum, eleProjBFCnt,
-                                   parentRank, rank) != 0) {
+    const int first = sample == batch.start;
+    if (batch.parentRank == 0 && first) {
+      if (bfNBodyComponentDumpPath && *bfNBodyComponentDumpPath &&
+          dumpBFNBodyComponentCheck(bfNBodyComponentDumpPath, s.idx, s.num,
+                                    s.bf, batch.parentRank, rank) != 0)
         MPI_Abort(comm_parent, EXIT_FAILURE);
-      }
-      bfNBodyComponentDumped = 1;
-    }
-    if(parentRank == 0 && !bfNBodyDispatchDumped
-       && bfNBodyDispatchDumpPath != NULL
-       && bfNBodyDispatchDumpPath[0] != '\0') {
-      if(dumpBFNBodyDispatchCheck(bfNBodyDispatchDumpPath, eleIdx, eleCfg,
-                                  eleNum, eleProjCnt, eleProjBFCnt) != 0) {
+      if (bfNBodyDispatchDumpPath && *bfNBodyDispatchDumpPath &&
+          dumpBFNBodyDispatchCheck(bfNBodyDispatchDumpPath, s.idx, s.cfg,
+                                   s.num, s.proj, s.bf) != 0)
         MPI_Abort(comm_parent, EXIT_FAILURE);
+    }
+    if (rank == 0) {
+      if (first && bfIdentityDumpPath && *bfIdentityDumpPath)
+        dumpBFIdentityCheck(bfIdentityDumpPath, s.idx, 0, NQPFull);
+      for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i) {
+        if (checks[i].path && *checks[i].path) {
+          const BFDumpTarget target = {checks[i].path, first ? "w" : "a", sample};
+          checks[i].write(&target, s.idx, s.cfg, s.num, s.proj, s.bf, 0, NQPFull);
+        }
       }
-      bfNBodyDispatchDumped = 1;
-    }
-    if (rank == 0 && !bfIdentityDumped &&
-        bfIdentityDumpPath != NULL && bfIdentityDumpPath[0] != '\0') {
-      dumpBFIdentityCheck(bfIdentityDumpPath, eleIdx, qpStart, qpEnd);
-      bfIdentityDumped = 1;
-    }
-    if (rank == 0 && bfDiffDumpPath != NULL && bfDiffDumpPath[0] != '\0') {
-      dumpBFSlaterDiffCheck(bfDiffDumpPath, eleIdx, eleNum, eleCfg, eleProjCnt,
-                            eleProjBFCnt, qpStart, qpEnd,
-                            sample, sample != sampleStart);
-    }
-    if (rank == 0 && bfFDDumpPath != NULL && bfFDDumpPath[0] != '\0') {
-      dumpBFProjBFFiniteDiffCheck(bfFDDumpPath, eleIdx, eleCfg, eleNum, eleProjCnt,
-                                  eleProjBFCnt, qpStart, qpEnd,
-                                  sample, sample != sampleStart);
-    }
-    if (rank == 0 && bfGreen1DumpPath != NULL && bfGreen1DumpPath[0] != '\0') {
-      dumpBFGreen1BruteForceCheck(bfGreen1DumpPath, eleIdx, eleCfg, eleNum,
-                                  eleProjCnt, eleProjBFCnt, qpStart, qpEnd,
-                                  sample, sample != sampleStart);
-    }
-    if (rank == 0 && bfGreen2DumpPath != NULL && bfGreen2DumpPath[0] != '\0') {
-      dumpBFGreen2BruteForceCheck(bfGreen2DumpPath, eleIdx, eleCfg, eleNum,
-                                  eleProjCnt, eleProjBFCnt, qpStart, qpEnd,
-                                  sample, sample != sampleStart);
     }
     StartTimer(40);
-    if (AllComplexFlag == 0) {
-#pragma omp parallel for default(shared) private(tmp_i)
-      for (tmp_i = 0; tmp_i < NQPFull * (2 * Nsite) * (2 * Nsite); tmp_i++)
-        SlaterElmBF_real[tmp_i] = creal(SlaterElmBF[tmp_i]);
-
-      info = CalculateMAll_BF_real(eleIdx, qpStart, qpEnd);  // InvM_real,PfM_real will change
-#pragma omp parallel for default(shared) private(tmp_i)
-      for (tmp_i = 0; tmp_i < NQPFull * (Nsize * Nsize + 1); tmp_i++)
-        InvM[tmp_i] = InvM_real[tmp_i]; // InvM will be used in  SlaterElmDiff_fcmp
-    } else {//complex
-      info = CalculateMAll_BF_fcmp(eleIdx,qpStart,qpEnd);
-    }
-    StopTimer(40);
-
-    if (info != 0) {
-      SamplerRepairMeasureFactorFailure(sample, info);
-      if (!Sr.logging) fprintf(stderr, "waring: VMCMainCal rank:%d sample:%d info:%d (CalculateMAll)\n", rank, sample, info);
-      continue;
-    }
-
-    if (AllComplexFlag == 0) {
-      ip = CalculateIP_real(PfM_real, qpStart, qpEnd, MPI_COMM_SELF);
-    } else {
-      ip = CalculateIP_fcmp(PfM, qpStart, qpEnd, MPI_COMM_SELF);
-    }
+    if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
 
     if(nbodyOracle.enabled
        && isfinite(creal(ip)) && isfinite(cimag(ip)) && cabs(ip) > 0.0
        && BFNBodyOracleDumpSample(
-              &nbodyOracle, sample, ip, eleIdx, eleCfg, eleNum,
-              eleProjCnt, NULL, eleProjBFCnt) != 0) {
+              &nbodyOracle, sample, ip, s.idx, s.cfg, s.num,
+              s.proj, NULL, s.bf) != 0) {
       fprintf(stderr,
               "Error: BackFlow N-body configuration oracle failed on "
-              "parent rank %d sample %d.\n", parentRank, sample);
+              "parent rank %d sample %d.\n", batch.parentRank, sample);
       MPI_Abort(comm_parent, EXIT_FAILURE);
     }
 
     if(replay) {
-      if(!isfinite(creal(ip)) || !isfinite(cimag(ip)) || cabs(ip) == 0.0) {
+      if(!finite_complex(ip) || cabs(ip) == 0.0) {
         fprintf(stderr,"Error: nonfinite or zero BackFlow replay amplitude at sample %d.\n",sample);
         MPI_Abort(MPI_COMM_WORLD,EXIT_FAILURE);
       }
-      logSqPfFullSlater[sample]=2.0*(LogProjVal(eleProjCnt)+log(cabs(ip)));
+      logSqPfFullSlater[sample]=2.0*(LogProjVal(s.proj)+log(cabs(ip)));
     }
 
-    x = LogProjVal(eleProjCnt);
+    x = LogProjVal(s.proj);
     if (Sr.logging)
       SamplerRepairMeasure(log(cabs(ip)), x, logSqPfFullSlater[sample]);
-    /* calculate reweight: the same estimator as the FSZ BackFlow and the
-       no-BackFlow measurements; reweight=0 keeps the previous fixed weight. */
-    if (reweight == 1) {
-      w = exp(2.0 * (log(cabs(ip)) + x) - logSqPfFullSlater[sample]);
-    } else {
-      w = 1.0;
-    }
+    w = measurementWeight(sample, ip, x, NULL);
     if (!isfinite(w)) {
       SamplerRepairMeasureFinish(sample, w, NAN, 1);
       if (!Sr.logging) fprintf(stderr, "waring: VMCMainCal rank:%d sample:%d w=%e\n", rank, sample, w);
@@ -4657,85 +4184,21 @@ void VMC_BF_MainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 
     StartTimer(41);
     if (AllComplexFlag == 0) {
-      e = CalculateHamiltonianBF_real(creal(ip), eleIdx, eleCfg, eleNum, eleProjCnt, eleProjBFCnt);
+      e = CalculateHamiltonianBF_real(creal(ip), s.idx, s.cfg, s.num, s.proj, s.bf);
     } else {/* calculate energy */
-      e = CalculateHamiltonianBF_fcmp(ip, eleIdx, eleCfg, eleNum, eleProjCnt, eleProjBFCnt);
+      e = CalculateHamiltonianBF_fcmp(ip, s.idx, s.cfg, s.num, s.proj, s.bf);
     }
 
     /* calculate double occupation D */
-    db = CalculateDoubleOccupation(eleIdx, eleCfg, eleNum, eleProjCnt);
+    db = CalculateDoubleOccupation(s.idx, s.cfg, s.num, s.proj);
     StopTimer(41);
-    if (! (isfinite(creal(e)) && isfinite(cimag(e)))) {
+    if (!finite_complex(e)) {
       SamplerRepairMeasureFinish(sample, w, creal(e), 2);
       if (!Sr.logging) fprintf(stderr, "waring: VMCMainCal rank:%d sample:%d e=%e\n", rank, sample, creal(e));
       continue;
     }
 
-    if(NVMCCalMode == 1 && NLanczosMode == 1) {
-      int lanczosInfo;
-      lanczosCheckedSamples++;
-      StartTimer(43);
-      if(AllComplexFlag == 0) {
-        lanczosInfo = LSLocalQBF_real(
-            creal(e), creal(ip), eleIdx, eleCfg, eleNum,
-            eleProjCnt, eleProjBFCnt, &lanczosScratch, LSLQ_real);
-      } else {
-        lanczosInfo = LSLocalQBF(
-            e, ip, eleIdx, eleCfg, eleNum,
-            eleProjCnt, eleProjBFCnt, &lanczosScratch, LSLQ);
-      }
-      StopTimer(43);
-      if(lanczosInfo == LSLANCZOS_NUMERIC_REJECT) {
-        lanczosRejectedSamples++;
-        SamplerRepairMeasureLanczosReject(sample, w, creal(e), 1);
-        if(lanczosWarnings < 3) {
-          fprintf(stderr,
-                  "warning: BackFlow Lanczos rejected numerical candidate "
-                  "rebuild rank:%d sample:%d.\n", rank, sample);
-          lanczosWarnings++;
-        }
-        continue;
-      }
-      if(lanczosInfo != LSLANCZOS_OK) {
-        fprintf(stderr,
-                "Error: BackFlow Lanczos state or contract failure rank:%d "
-                "sample:%d status:%d.\n", rank, sample, lanczosInfo);
-        MPI_Abort(comm, EXIT_FAILURE);
-      }
-      if(sample == lanczosInjectSample) {
-        if(AllComplexFlag == 0) LSLQ_real[3] = NAN;
-        else LSLQ[3] = NAN + 0.0*I;
-      }
-      if(!lsbfLocalVectorFinite()) {
-        lanczosRejectedSamples++;
-        SamplerRepairMeasureLanczosReject(sample, w, creal(e), 2);
-        if(lanczosWarnings < 3) {
-          fprintf(stderr,
-                  "warning: BackFlow Lanczos rejected non-finite local vector rank:%d sample:%d.\n",
-                  rank, sample);
-          lanczosWarnings++;
-        }
-        continue;
-      }
-      RecordPowerLanczosSupportLSLQSample(
-          LSLQ_real,LSLQ,w,parentRank,sample,comm_parent);
-      if(lanczosOracleDump != NULL) {
-        fprintf(lanczosOracleDump, "sample %d occ", sample);
-        for(i=0; i<Nsite2; i++) fprintf(lanczosOracleDump, " %d", eleNum[i]);
-        fprintf(lanczosOracleDump, " lslq");
-        if(AllComplexFlag == 0) {
-          for(i=0; i<NLSHam*NLSHam; i++) {
-            fprintf(lanczosOracleDump, " %.17e %.17e", LSLQ_real[i], 0.0);
-          }
-        } else {
-          for(i=0; i<NLSHam*NLSHam; i++) {
-            fprintf(lanczosOracleDump, " %.17e %.17e",
-                    creal(LSLQ[i]), cimag(LSLQ[i]));
-          }
-        }
-        fprintf(lanczosOracleDump, "\n");
-      }
-    }
+    if (!measureLocalVector(&ls, &batch, comm_parent, sample, &s, e, ip, w)) continue;
 
     SamplerRepairMeasureFinish(sample, w, creal(e), 0);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
@@ -4744,93 +4207,18 @@ void VMC_BF_MainCal(MPI_Comm comm_parent, MPI_Comm comm) {
               logSqPfFullSlater[sample], log(cabs(ip)), x, w, creal(e));
     }
 #endif
-    Wc += w;
-    Etot += w * e;
-    Etot2 += w * conj(e) * e;
+    accumulateMeasurement(&batch, sample, &s, ip, w, e);
     Dbtot += w * db;
     Dbtot2 += w * db * db;
 
-    if (NVMCCalMode == 0) {
-      /* Calculate O for correlation fauctors */
-      /*SROptO[0] = 1.0;
-#pragma loop noalias
-for(i=0;i<nProj;i++) srOptO[i+1] = (double)(eleProjCnt[i]);
-*/
-      srOptO[0] = 1.0 + 0.0 * I;//   real
-      srOptO[1] = 0.0 + 0.0 * I;//   real
-#pragma loop noalias
-      for (i = 0; i < nProj; i++) {
-        srOptO[(i + 1) * 2] = (double) (eleProjCnt[i]); // even real
-        srOptO[(i + 1) * 2 + 1] = 0.0 + 0.0 * I;               // odd  comp
-      }
-
-      //StartTimer(44);
-      /* BackflowDiff */
-      //BackFlowDiff(SROptO+NProj+1,ip,eleIdx,eleNum,eleProjCnt,eleProjBFCnt);
-      BackFlowDiff_fcmp(SROptO + 2 * NProj + 2, ip, eleIdx, eleNum, eleProjCnt, eleProjBFCnt);
-      //StopTimer(44);
-
-      StartTimer(42);
-      /* SlaterElmDiff */
-      //SlaterElmBFDiff_fcmp(SROptO+NProj+NProjBF+1,ip,eleIdx,eleNum,eleCfg,eleProjCnt,eleProjBFCnt);
-      SlaterElmBFDiff_fcmp(SROptO + 2 * NProj + 2 * NProjBF + 2, ip, eleIdx, eleNum, eleCfg, eleProjCnt,
-          eleProjBFCnt);
-      StopTimer(42);
-
-      if (FlagOptTrans > 0) {
-        calculateOptTransDiff(SROptO + 2 * NProj + 2 * NProjBF + 2 * NSlater + 2, ip);
-      }
-
-      //[s] this part will be used for real varaibles
-      if (AllComplexFlag == 0) {
-#pragma loop noalias
-        for (i = 0; i < SROptSize; i++) {
-          srOptO_real[i] = creal(srOptO[2 * i]);
-        }
-      }
-      //[e]
-
-      StartTimer(43);
-      /* Calculate OO and HO */
-      if (NSRCG==0 && NStoreO == 0) {
-        if (AllComplexFlag == 0) {
-          calculateOO_real(SROptOO_real, SROptHO_real, SROptO_real, w, creal(e), SROptSize);
-        } else {
-          calculateOO(SROptOO, SROptHO, SROptO, w, e, SROptSize);
-        }
-      } else {
-        we = w * e;
-        sqrtw = sqrt(w);
-        if (AllComplexFlag == 0) {
-#pragma omp parallel for default(shared) private(int_i)
-          for (int_i = 0; int_i < SROptSize; int_i++) {
-            // SROptO_Store for fortran
-            SROptO_Store_real[int_i + sample * SROptSize] = sqrtw * SROptO_real[int_i];
-            SROptHO_real[int_i] += creal(we) * SROptO_real[int_i];
-          }
-        } else {
-#pragma omp parallel for default(shared) private(int_i)
-          for (int_i = 0; int_i < SROptSize * 2; int_i++) {
-            // SROptO_Store for fortran
-            SROptO_Store[int_i + sample * (2 * SROptSize)] = sqrtw * SROptO[int_i];
-            SROptHO[int_i] += we * SROptO[int_i];
-          }
-        }
-      }
-      StopTimer(43);
-
-    } else if (NVMCCalMode == 1) {
+    if (NVMCCalMode == 1) {
       StartTimer(42);
       /* Calculate Green Function */
-      CalculateGreenFuncBF(w, ip, eleIdx, eleCfg, eleNum, eleProjCnt, eleProjBFCnt);
+      CalculateGreenFuncBF(w, ip, s.idx, s.cfg, s.num, s.proj, s.bf);
       StopTimer(42);
       if (NLanczosMode == 1) {
         StartTimer(43);
-        if (AllComplexFlag == 0) {
-          calculateQQQQ_real(QQQQ_real, LSLQ_real, w, NLSHam);
-        } else {
-          calculateQQQQ(QQQQ, LSLQ, w, NLSHam);
-        }
+        accumulateLocalVector(w);
         StopTimer(43);
       }
     }
@@ -4839,45 +4227,15 @@ for(i=0;i<nProj;i++) srOptO[i+1] = (double)(eleProjCnt[i]);
   /* Keep the summary of this bin even if the reject threshold or the support
      check stops the run below. */
   SamplerRepairCloseBin();
-  if(NVMCCalMode == 1 && NLanczosMode == 1) {
-    lsbfFinalizeAccounting(comm_parent, parentRank, lanczosCheckedSamples,
-                           lanczosRejectedSamples);
-  }
-  if(lanczosOracleDump != NULL) fclose(lanczosOracleDump);
+  finishLocalVectors(&ls, &batch, comm_parent);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (weightDump != NULL && fclose(weightDump) != 0) {
     fprintf(stderr, "Error: failed to close the BackFlow weight dump.\n");
     MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
   }
 #endif
-  if(lanczosScratchReady) LSLanczosBFScratchFree(&lanczosScratch);
   BFNBodyOracleClose(&nbodyOracle);
-
-  // calculate OO and HO at NVMCCalMode==0
-  if(NVMCCalMode==0){
-    if(NStoreO!=0 || NSRCG!=0){
-      sampleSize=sampleEnd-sampleStart;
-      if(NSRCG!=0 || sampleSize>0){
-        if(AllComplexFlag==0){
-          double *srOptO_Store_ptr = SROptO_Store_real;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (size_t)SROptSize;
-          }
-          StartTimer(45);
-          calculateOO_Store_real(SROptOO_real,SROptHO_real,srOptO_Store_ptr,creal(w),creal(e),SROptSize,sampleSize);
-          StopTimer(45);
-        }else{
-          double complex *srOptO_Store_ptr = SROptO_Store;
-          if(NSRCG==0) {
-            srOptO_Store_ptr += (size_t)sampleStart * (2 * (size_t)SROptSize);
-          }
-          StartTimer(45);
-          calculateOO_Store(SROptOO,SROptHO,srOptO_Store_ptr,w,e,2*SROptSize,sampleSize);
-          StopTimer(45);
-        }
-      }
-    }
-  }
+  finishMeasurement(&batch, comm_parent);
 
   InvM = InvM_Moto;
   PfM = PfM_Moto;
