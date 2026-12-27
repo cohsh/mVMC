@@ -1,11 +1,12 @@
 from __future__ import print_function
 
 import os
-import shutil
 import subprocess
 import sys
 
 import numpy as np
+
+from regression import solver_command
 
 
 SITE_COUNT = 4
@@ -297,28 +298,18 @@ def check_nonfinite_guard():
 
 def driver_command(driver):
     mpi_procs = int(os.environ.get("MVMC_MPI_PROCS", "1"))
-    if mpi_procs == 1:
-        return [driver], mpi_procs
-    mpiexec = os.environ.get("MVMC_MPIEXEC") or shutil.which("mpiexec")
-    if not mpiexec:
-        raise AssertionError("MVMC_MPIEXEC/mpiexec is unavailable")
-    numproc_flag = os.environ.get("MVMC_MPIEXEC_NUMPROC_FLAG", "-np")
-    return [mpiexec, numproc_flag, str(mpi_procs), driver], mpi_procs
+    return solver_command(mpi_procs, [driver]), mpi_procs
 
 
-def main():
-    if len(sys.argv) != 2:
-        raise AssertionError("usage: runtest_absolute_krylov_classic_ed.py DRIVER")
-    check_nonfinite_guard()
-    command, expected_ranks = driver_command(sys.argv[1])
+def run_driver(command, expected_ranks):
     process = subprocess.run(
         command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         universal_newlines=True, check=False,
     )
     if process.returncode != 0:
         raise AssertionError(
-            "absolute Krylov classic driver failed:\n{}".format(
-                process.stdout
+            "absolute Krylov classic driver failed with {} rank(s):\n{}".format(
+                expected_ranks, process.stdout
             )
         )
     cases, metadata = parse_driver_output(process.stdout)
@@ -327,19 +318,24 @@ def main():
     )
     if set(cases) != set(expected_cases):
         raise AssertionError("driver cases mismatch: {}".format(sorted(cases)))
+    for name in expected_cases:
+        if metadata[name]["rank_count"] != expected_ranks:
+            raise AssertionError("{} rank-count mismatch".format(name))
+        expected_empty = max(0, expected_ranks - 1)
+        if metadata[name]["empty_qp_ranks"] != expected_empty:
+            raise AssertionError("{} empty-QP audit mismatch".format(name))
+    return cases
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise AssertionError("usage: runtest_absolute_krylov_classic_ed.py DRIVER")
+    check_nonfinite_guard()
+    command, expected_ranks = driver_command(sys.argv[1])
+    cases = run_driver(command, expected_ranks)
     if expected_ranks > 1:
-        serial = subprocess.run(
-            [sys.argv[1]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            universal_newlines=True, check=False,
-        )
-        if serial.returncode != 0:
-            raise AssertionError(
-                "serial rank-invariance reference failed:\n{}".format(
-                    serial.stdout
-                )
-            )
-        serial_cases, _ = parse_driver_output(serial.stdout)
-        for name in expected_cases:
+        serial_cases = run_driver(solver_command(1, [sys.argv[1]]), 1)
+        for name in cases:
             if set(serial_cases[name]) != set(cases[name]):
                 raise AssertionError("{} MPI/serial basis drift".format(name))
             for state in cases[name]:
@@ -350,15 +346,10 @@ def main():
                             name, state
                         )
                     )
-    for name in expected_cases:
+    for name in cases:
         reference = independent_reference(name)
         if set(cases[name]) != set(reference):
             raise AssertionError("{} basis mismatch".format(name))
-        if metadata[name]["rank_count"] != expected_ranks:
-            raise AssertionError("{} rank-count mismatch".format(name))
-        expected_empty = max(0, expected_ranks - 1)
-        if metadata[name]["empty_qp_ranks"] != expected_empty:
-            raise AssertionError("{} empty-QP audit mismatch".format(name))
         for state, expected in reference.items():
             actual = cases[name][state]
             assert_finite_power("{} state={} expected".format(name, state),

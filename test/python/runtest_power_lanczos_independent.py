@@ -9,6 +9,8 @@ import sys
 
 import numpy as np
 
+from regression import check_mpi_size, solver_command
+
 
 def read_result(output):
     text = output.read_text()
@@ -42,6 +44,17 @@ def read_sampling_metadata(output):
                 name, output))
         metadata[name] = int(match.group(1))
     return metadata
+
+
+def run_solver(directory, ranks):
+    binary = root.parent.parent / "src" / "mVMC" / "vmc.out"
+    command = solver_command(ranks, [str(binary), "-e", "namelist.def"])
+    result = subprocess.run(
+        command, cwd=str(directory), text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, env=dict(os.environ, MVMC_TEST_REPORT_SIZE="1"))
+    if processes and result.returncode == 0:
+        check_mpi_size(result.stdout, ranks)
+    return result
 
 
 root = pathlib.Path.cwd()
@@ -131,13 +144,7 @@ namelist_lines = [
 ]
 (work / "namelist.def").write_text("".join(namelist_lines))
 
-binary = root.parent.parent / "src" / "mVMC" / "vmc.out"
-command = [str(binary), "-e", "namelist.def"]
-if processes:
-    command = ["mpirun", "-np", processes] + command
-completed = subprocess.run(command, cwd=str(work), text=True,
-                           stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT)
+completed = run_solver(work, int(processes or 1))
 if invalid:
     if completed.returncode == 0 or "LsTrans row 0 must be finite, real" not in completed.stdout:
         print(completed.stdout)
@@ -188,9 +195,7 @@ if processes:
         shutil.rmtree(str(serial_work))
     shutil.copytree(str(work), str(serial_work),
                     ignore=shutil.ignore_patterns("output"))
-    serial_completed = subprocess.run(
-        [str(binary), "-e", "namelist.def"], cwd=str(serial_work), text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    serial_completed = run_solver(serial_work, 1)
     if serial_completed.returncode != 0:
         print(serial_completed.stdout)
         raise RuntimeError("serial reference run failed with status {}".format(
