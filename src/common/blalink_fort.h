@@ -19,7 +19,7 @@ BLIS_INLINE char trans2char(trans_t t)
         return 'N';
     case BLIS_TRANSPOSE:
         return 'T';
-    case BLIS_CONJ_NO_TRANSPOSE:
+    case BLIS_CONJ_TRANSPOSE:
         return 'C';
     default:
         abort();
@@ -54,6 +54,8 @@ BLIS_INLINE char diag2char(diag_t t)
         return 'U';
     case BLIS_NONUNIT_DIAG:
         return 'N';
+    default:
+        abort();
     }
 }
 
