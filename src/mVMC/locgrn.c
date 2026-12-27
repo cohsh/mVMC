@@ -26,7 +26,13 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #pragma once
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include "locgrn.h"
+#include "locgrn_real.h"
+#include "nbody_operator.h"
+#include "qp_real.h"
 #include "projection.h"
 #include "rbm.h"
 #include "pfupdate.h"
@@ -34,301 +40,156 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "qp.h"
 #include "sector_projection.h"
 
-/* Calculate 1-body Green function <CisAjs> */
-/* buffer size = NQPFull */
-double complex GreenFunc1(const int ri, const int rj, const int s, const double complex  ip,
-                  int *eleIdx, const int *eleCfg, int *eleNum, const int *eleProjCnt,
-                  int *projCntNew, const double complex *rbmCnt, double complex *rbmCntNew, double complex *buffer) {
-  double complex z;
-  int mj,msj,rsi,rsj;
-  double complex *pfMNew = buffer; /* NQPFull */
-
-  if(ri==rj) return eleNum[ri+s*Nsite];
-  if(eleNum[ri+s*Nsite]==1 || eleNum[rj+s*Nsite]==0) return 0.0;
-  if(!IsSectorPreserved_1hopPre(ri,rj,s,eleNum)) return 0.0;
-
-  mj = eleCfg[rj+s*Nsite];
-  msj = mj + s*Ne;
-  rsi = ri + s*Nsite;
-  rsj = rj + s*Nsite;
-
-  /* hopping */
-  eleIdx[msj] = ri;
-  eleNum[rsj] = 0;
-  eleNum[rsi] = 1;
-  UpdateProjCnt(rj, ri, s, projCntNew, eleProjCnt, eleNum);
-
-  if (FlagRBM) {
-  UpdateRBMCnt(rj, ri, s, rbmCntNew, rbmCnt, eleNum);
-  z = ProjRatio(projCntNew,eleProjCnt);
-  z *= RBMRatio(rbmCntNew,rbmCnt);
+/* Reduce the ordered operator before constructing any proposed matrix.
+ * A surviving product visits each source and destination at most once.
+ * Both arithmetic modes use the original electron order for the Pfaffian. */
+static double complex fixedSzGreenHops(
+    int n, const int *to, const int *from, int *rows, double complex ip,
+    int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
+    const double complex *rbm, double complex *nextRbm,
+    double *buffer, double complex *zbuffer, double *rwork) {
+  for (int k = 0; k < n; ++k) {
+    const int electron = cfg[from[k]];
+    if (electron < 0 || electron >= Ne) return NAN;
+    rows[k] = electron + (from[k] / Nsite) * Ne;
+    if (idx[rows[k]] != from[k] % Nsite) return NAN;
   }
-  else {
-  UpdateProjCnt(rj, ri, s, projCntNew, eleProjCnt, eleNum);
-  z = ProjRatio(projCntNew,eleProjCnt);
+  if (n == 1 && !IsSectorPreserved_1hopPre(
+          to[0] % Nsite, from[0] % Nsite, to[0] / Nsite, num)) return 0.0;
+  const int useRBM = buffer ? rbm != NULL : FlagRBM;
+  if (useRBM && (!rbm || !nextRbm)) return NAN;
+
+  /* Apply the rightmost operator first, retaining the incremental updates
+   * for one and two hops. Longer products need only the final counts. */
+  for (int k = n - 1; k >= 0; --k) {
+    idx[rows[k]] = to[k] % Nsite;
+    num[from[k]] = 0;
+    num[to[k]] = 1;
+    if (n <= 2) {
+      const int src = from[k] % Nsite, dst = to[k] % Nsite, spin = to[k] / Nsite;
+      UpdateProjCnt(src, dst, spin, nextProj, k == n - 1 ? proj : nextProj, num);
+      if (useRBM)
+        UpdateRBMCnt(src, dst, spin, nextRbm, k == n - 1 ? rbm : nextRbm, num);
+    }
   }
 
-  /* calculate Pfaffian */
-  CalculateNewPfM(mj, s, pfMNew, eleIdx, 0, NQPFull);
-  z *= CalculateIP_fcmp(pfMNew, 0, NQPFull, MPI_COMM_SELF);
-
-  /* revert hopping */
-  eleIdx[msj] = rj;
-  eleNum[rsj] = 1;
-  eleNum[rsi] = 0;
-
-  return conj(z/ip);//TBC
+  double complex value = 0.0;
+  if (n == 1 || IsSectorStateAllowed(num)) {
+    int pair[2];
+    const int *order = rows;
+    if (n == 2) {
+      /* Keep the original row order of the rank-two ratio. */
+      pair[0] = rows[1];
+      pair[1] = rows[0];
+      order = pair;
+    } else if (n > 2) {
+      MakeProjCnt(nextProj, num);
+      if (useRBM) MakeRBMCnt(nextRbm, num);
+    }
+    const double projection = ProjRatio(nextProj, proj);
+    if (buffer) {
+      double ratio = projection;
+      if (useRBM) ratio *= creal(RBMRatio(nextRbm, rbm));
+      for (int q = 0; q < NQPFull; ++q)
+        buffer[q] = ClassicProposalComponent_real(
+            q, q, idx, n, order, buffer + NQPFull, NULL);
+      value = ratio * CalculateIP_real(buffer, 0, NQPFull, MPI_COMM_SELF) / creal(ip);
+    } else {
+      double complex ratio = projection;
+      if (useRBM) ratio *= RBMRatio(nextRbm, rbm);
+      for (int q = 0; q < NQPFull; ++q)
+        zbuffer[q] = ClassicProposalComponent(
+            q, q, idx, n, order, zbuffer + NQPFull, rwork);
+      value = conj(ratio * CalculateIP_fcmp(zbuffer, 0, NQPFull, MPI_COMM_SELF) / ip);
+    }
+  }
+  /* Also restore on a forbidden final sector or a failed factorization. */
+  for (int k = 0; k < n; ++k) {
+    idx[rows[k]] = from[k] % Nsite;
+    num[from[k]] = 1;
+    num[to[k]] = 0;
+  }
+  return value;
 }
 
-/* Calculate 2-body Green function <psi|CisAjsCktAlt|x>/<psi|x> */
-/* buffer size = NQPFull+2*Nsize */
-double complex GreenFunc2(const int ri, const int rj, const int rk, const int rl,
-                  const int s, const int t, const double complex ip,
-                  int *eleIdx, const int *eleCfg, int *eleNum, const int *eleProjCnt,
-                  int *projCntNew, const double complex *rbmCnt, double complex *rbmCntNew, double complex *buffer) {
-  double complex z;
-  int mj,msj,ml,mtl;
-  int rsi,rsj,rtk,rtl;
-  double complex *pfMNew = buffer; /* [NQPFull] */
-  double complex *bufV   = buffer+NQPFull; /* 2*Nsize */
-
-  rsi = ri + s*Nsite;
-  rsj = rj + s*Nsite;
-  rtk = rk + t*Nsite;
-  rtl = rl + t*Nsite;
-
-  if(s==t) {
-    if(rk==rl) { /* CisAjsNks */
-      if(eleNum[rtk]==0) return 0.0;
-      else return GreenFunc1(ri,rj,s,ip,eleIdx,eleCfg,eleNum,
-                             eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer); /* CisAjs */
-    }else if(rj==rl) {
-      return 0.0; /* CisAjsCksAjs (j!=k) */
-    }else if(ri==rl) { /* AjsCksNis */
-      if(eleNum[rsi]==0) return 0.0;
-      else if(rj==rk) return 1.0-eleNum[rsj];
-      else return -GreenFunc1(rk,rj,s,ip,eleIdx,eleCfg,eleNum,
-                              eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer); /* -CksAjs */
-    }else if(rj==rk) { /* CisAls(1-Njs) */
-      if(eleNum[rsj]==1) return 0.0;
-      else if(ri==rl) return eleNum[rsi];
-      else return GreenFunc1(ri,rl,s,ip,eleIdx,eleCfg,eleNum,
-                             eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer); /* CisAls */
-    }else if(ri==rk) {
-      return 0.0; /* CisAjsCisAls (i!=j) */
-    }else if(ri==rj) { /* NisCksAls (i!=k,l) */
-      if(eleNum[rsi]==0) return 0.0;
-      else return GreenFunc1(rk,rl,s,ip,eleIdx,eleCfg,eleNum,
-                             eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer); /* CksAls */
-    }
-  }else{
-    if(rk==rl) { /* CisAjsNkt */
-      if(eleNum[rtk]==0) return 0.0;
-      else if(ri==rj) return eleNum[rsi];
-      else return GreenFunc1(ri,rj,s,ip,eleIdx,eleCfg,eleNum,
-                             eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer); /* CisAjs */
-    }else if(ri==rj) { /* NisCktAlt */
-      if(eleNum[rsi]==0) return 0.0;
-      else return GreenFunc1(rk,rl,t,ip,eleIdx,eleCfg,eleNum,
-                             eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer); /* CktAlt */
-    }
+/* buffer or zbuffer holds NQPFull + n*Nsize scalars, nextProj holds NProj
+ * integers. Keep short products on the stack without recursion or VLAs. */
+static double complex fixedSzGreenTerm(
+    int n, const int *rsi, const int *rsj, double complex ip,
+    int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
+    const double complex *rbm, double complex *nextRbm,
+    double *buffer, double complex *zbuffer, double *rwork) {
+  enum { inlineOrder = 8 };
+  int local[3 * inlineOrder];
+  if (n < 1 || !rsi || !rsj || !num || !cfg || !idx || (!buffer && !zbuffer) ||
+      (size_t)n > SIZE_MAX / sizeof(int) / 3) return NAN;
+  for (int k = 0; k < n; ++k) {
+    if (rsi[k] < 0 || rsi[k] >= Nsite2 || rsj[k] < 0 || rsj[k] >= Nsite2)
+      return NAN;
+    if (rsi[k] / Nsite != rsj[k] / Nsite) return 0.0;
   }
-
-  if(eleNum[rsi]==1 || eleNum[rsj]==0 || eleNum[rtk]==1 || eleNum[rtl]==0) return 0.0;
-
-  mj = eleCfg[rj+s*Nsite];
-  ml = eleCfg[rl+t*Nsite];
-  msj = mj + s*Ne;
-  mtl = ml + t*Ne;
-
-  /* hopping */
-  eleIdx[mtl] = rk;
-  eleNum[rtl] = 0;
-  eleNum[rtk] = 1;
-  UpdateProjCnt(rl, rk, t, projCntNew, eleProjCnt, eleNum);
-  if (FlagRBM) {
-    UpdateRBMCnt(rl, rk, t, rbmCntNew, rbmCnt, eleNum);
+  /* One-body and disjoint two-body estimators are hot paths. No operator
+   * crosses an equal orbital here, so no anticommutator is needed. */
+  if (n == 1 && rsi[0] == rsj[0]) return num[rsi[0]];
+  if (n == 1 || (n == 2 && rsi[0] != rsj[0] && rsi[1] != rsj[1] &&
+                 rsi[0] != rsi[1] && rsj[0] != rsj[1] &&
+                 rsi[0] != rsj[1] && rsj[0] != rsi[1])) {
+    for (int k = 0; k < n; ++k)
+      if (num[rsi[k]] || !num[rsj[k]]) return 0.0;
+    return fixedSzGreenHops(n, rsi, rsj, local, ip, idx, cfg, num, proj, nextProj,
+                            rbm, nextRbm, buffer, zbuffer, rwork);
   }
-  eleIdx[msj] = ri;
-  eleNum[rsj] = 0;
-  eleNum[rsi] = 1;
-  UpdateProjCnt(rj, ri, s, projCntNew, projCntNew, eleNum);
-  if (FlagRBM) {
-    UpdateRBMCnt(rj, ri, s, rbmCntNew, rbmCntNew, eleNum);
+  int *to = n <= inlineOrder ? local : malloc(3 * sizeof(int) * (size_t)n);
+  if (!to) return NAN;
+  int *from = to + n;
+  int *rows = from + n;
+  NBodyReduction reduced;
+  double complex value = NAN;
+  if (ReduceNBodyTerm(n, rsi, rsj, num, Nsite2, to, from, n, &reduced) == 0) {
+    if (reduced.kind == NBODY_REDUCED_ZERO) value = 0.0;
+    if (reduced.kind == NBODY_REDUCED_SCALAR) value = reduced.sign;
+    if (reduced.kind == NBODY_REDUCED_HOPS)
+      value = reduced.sign * fixedSzGreenHops(
+          reduced.order, to, from, rows, ip, idx, cfg, num, proj, nextProj,
+          rbm, nextRbm, buffer, zbuffer, rwork);
   }
-
-  if(!IsSectorStateAllowed(eleNum)) {
-    /* revert hopping */
-    eleIdx[mtl] = rl;
-    eleNum[rtl] = 1;
-    eleNum[rtk] = 0;
-    eleIdx[msj] = rj;
-    eleNum[rsj] = 1;
-    eleNum[rsi] = 0;
-    return 0.0;
-  }
-
-  z = ProjRatio(projCntNew,eleProjCnt);
-  if (FlagRBM) {
-    z *= RBMRatio(rbmCntNew,rbmCnt);
-  }
-
-  /* calculate Pfaffian */
-  CalculateNewPfMTwo_fcmp(ml, t, mj, s, pfMNew, eleIdx, 0, NQPFull, bufV);
-  z *= CalculateIP_fcmp(pfMNew, 0, NQPFull, MPI_COMM_SELF);
-
-  /* revert hopping */
-  eleIdx[mtl] = rl;
-  eleNum[rtl] = 1;
-  eleNum[rtk] = 0;
-  eleIdx[msj] = rj;
-  eleNum[rsj] = 1;
-  eleNum[rsi] = 0;
-
-  return conj(z/ip);//TBC
+  if (to != local) free(to);
+  return value;
 }
 
+static double complex fixedSzGreenPair(
+    int ri, int rj, int rk, int rl, int s, int t, double complex ip,
+    int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
+    const double complex *rbm, double complex *nextRbm,
+    double *buffer, double complex *zbuffer) {
+  const int to[] = {ri + s * Nsite, rk + t * Nsite};
+  const int from[] = {rj + s * Nsite, rl + t * Nsite};
+  return fixedSzGreenTerm(2, to, from, ip, idx, cfg, num, proj, nextProj,
+                          rbm, nextRbm, buffer, zbuffer, NULL);
+}
 
-/* Calculate n-body Green function */
-/* <phi| c1 a1 c2 a2 ... cn an |x> */
-/* c_k = c_rsi[k], a_k = a_rsj[k] */
-/* rsi is the array of indices of creation operators */
-/* rsj is the array of indices of annihilation operators */
-/* buffer size    = NQPFull + n*Nsize */
-/* bufferInt size = NProj */
+double complex GreenFunc1(int ri, int rj, int s, double complex ip,
+                          int *idx, const int *cfg, int *num, const int *proj,
+                          int *nextProj, const double complex *rbm,
+                          double complex *nextRbm, double complex *buffer) {
+  const int to = ri + s * Nsite, from = rj + s * Nsite;
+  return fixedSzGreenTerm(1, &to, &from, ip, idx, cfg, num, proj, nextProj,
+                          rbm, nextRbm, NULL, buffer, NULL);
+}
 
-double complex GreenFuncN(const int n, int *rsi, int *rsj, const double complex ip,
-                  int *eleIdx, const int *eleCfg, int *eleNum, const int *eleProjCnt,
-                  const double complex *rbmCnt, double complex *rbmCntNew,
-                  double complex *buffer, int *bufferInt, double *rwork){
-  int ri,rj,rk,rl,si,sj,sk,mj;
-  int k,l,m,rsk;
-  double complex z,x;
-  int qpidx;
+double complex GreenFunc2(int ri, int rj, int rk, int rl, int s, int t,
+                          double complex ip, int *idx, const int *cfg,
+                          int *num, const int *proj, int *nextProj,
+                          const double complex *rbm, double complex *nextRbm,
+                          double complex *buffer) {
+  return fixedSzGreenPair(ri, rj, rk, rl, s, t, ip, idx, cfg, num, proj, nextProj,
+                          rbm, nextRbm, NULL, buffer);
+}
 
-  int *projCntNew = bufferInt; /* [NProj] */
-
-  int msj[n];
-  double complex *pfMNew = buffer; /* [NQPFull] */
-  double complex *bufV = buffer+NQPFull; /* [n*Nsize] */
-
-  for(k=0;k<n;k++) {
-    si = rsi[k]/Nsite;
-    sj = rsj[k]/Nsite;
-    if(si!=sj) return 0;
-  }
-
-  if(n<=0) return 0;
-  else if(n==1) {
-    ri = rsi[0]%Nsite;
-    rj = rsj[0]%Nsite;
-    si = rsi[0]/Nsite;
-    return GreenFunc1(ri,rj,si,ip,eleIdx,eleCfg,eleNum,eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer);
-  } else if(n==2) {
-    ri = rsi[0]%Nsite;
-    rj = rsj[0]%Nsite;
-    si = rsi[0]/Nsite;
-    rk = rsi[1]%Nsite;
-    rl = rsj[1]%Nsite;
-    sk = rsi[1]/Nsite;
-    return GreenFunc2(ri,rj,rk,rl,si,sk,ip,eleIdx,eleCfg,eleNum,eleProjCnt,projCntNew,rbmCnt,rbmCntNew,buffer);
-  }
-
-  /* reduction */
-  for(k=n-1;k>=0;k--) {
-    /* ** check for an annihilation operator at rsj[k] ** */
-    rsk = rsj[k];
-    for(l=k+1;l<n;l++) {
-      /* rsj[k] == rsi[l] */
-      if(rsk==rsi[l]) {
-        rsj[k] = rsj[l];
-        for(m=l;m<n-1;m++) { /* shift */
-          rsi[m] = rsi[m+1];
-          rsj[m] = rsj[m+1];
-        }
-        return GreenFuncN(n-1,rsi,rsj,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt,rbmCntNew,buffer,bufferInt,rwork);
-      }
-      /* rsj[k] == rsj[l] */
-      if(rsk==rsj[l]) return 0;
-    }
-    /* check electron number */
-    if(eleNum[rsk]==0) return 0;
-
-    /* ** check for a creation operator at rsi[k] ** */
-    rsk = rsi[k];
-    /* rsi[k] == rsj[k] */
-    if(rsk==rsj[k]) {
-      for(m=k;m<n-1;m++) { /* shift */
-        rsi[m] = rsi[m+1];
-        rsj[m] = rsj[m+1];
-      }
-      return GreenFuncN(n-1,rsi,rsj,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt,rbmCntNew,buffer,bufferInt,rwork);
-    }
-    for(l=k+1;l<n;l++) {
-      /* rsi[k] == rsi[l] */
-      if(rsk==rsi[l]) return 0;
-      /* rsi[k] == rsj[l] (k<l) */
-      if(rsk==rsj[l]) {
-        rsi[k] = rsi[l];
-        for(m=l;m<n-1;m++) { /* shift */
-          rsi[m] = rsi[m+1];
-          rsj[m] = rsj[m+1];
-        }
-        return (-1.0)*GreenFuncN(n-1,rsi,rsj,ip,eleIdx,eleCfg,eleNum,eleProjCnt,rbmCnt,rbmCntNew,buffer,bufferInt,rwork);
-      }
-    }
-    /* check electron number */
-    if(eleNum[rsk]==1) return 0;
-  }
-
-  /* hopping */
-  #pragma loop noalias
-  for(k=0;k<n;k++) {
-    ri = rsi[k]%Nsite;
-    rj = rsj[k]%Nsite;
-    sj = rsj[k]/Nsite;
-    mj = eleCfg[rsj[k]];
-    msj[k] = mj + sj*Ne;
-
-    eleIdx[msj[k]] = ri;
-    eleNum[rsj[k]] = 0;
-    eleNum[rsi[k]] = 1;
-  }
-
-  /* sector check for doublon-only / t-J: bra-side P in P H P H P */
-  if(!IsSectorStateAllowed(eleNum)) {
-    #pragma loop noalias
-    for(k=0;k<n;k++) {
-      rj = rsj[k]%Nsite;
-      eleIdx[msj[k]] = rj;
-      eleNum[rsj[k]] = 1;
-      eleNum[rsi[k]] = 0;
-    }
-    return 0.0;
-  }
-
-  MakeProjCnt(projCntNew,eleNum);
-  x = ProjRatio(projCntNew,eleProjCnt);
-  if (FlagRBM) {
-    MakeRBMCnt(rbmCntNew, eleNum);
-    x *= RBMRatio(rbmCntNew,rbmCnt);
-  }
-
-  /* calculateNewPfM */
-  for(qpidx=0;qpidx<NQPFull;qpidx++) {
-    pfMNew[qpidx] = ClassicProposalComponent(
-        qpidx, qpidx, eleIdx, n, msj, bufV, rwork);
-  }
-  z = CalculateIP_fcmp(pfMNew, 0, NQPFull, MPI_COMM_SELF);
-
-  /* revert hoppint */
-  #pragma loop noalias
-  for(k=0;k<n;k++) {
-    rj = rsj[k]%Nsite;
-    eleIdx[msj[k]] = rj;
-    eleNum[rsj[k]] = 1;
-    eleNum[rsi[k]] = 0;
-  }
-
-  return conj(x*z/ip);
+double complex GreenFuncN(int n, int *rsi, int *rsj, double complex ip,
+                          int *idx, const int *cfg, int *num, const int *proj,
+                          const double complex *rbm, double complex *nextRbm,
+                          double complex *buffer, int *nextProj, double *rwork) {
+  return fixedSzGreenTerm(n, rsi, rsj, ip, idx, cfg, num, proj, nextProj,
+                          rbm, nextRbm, NULL, buffer, rwork);
 }
