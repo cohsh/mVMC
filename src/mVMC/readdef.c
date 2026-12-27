@@ -49,7 +49,7 @@ char (*cFileNameListFile)[D_CharTmpReadDef] = NULL;
 
 int ReadDefFileError(const char *defname);
 
-int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm);
+int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput);
 
 int ReadDefFileIdxPara(char *xNameListFile, MPI_Comm comm);
 
@@ -412,7 +412,7 @@ static char *ReadRealCorrelationHeader(FILE *fp, int *count, const char *factor)
 
 void SetDefaultValuesModPara(int *buf, double *bufDouble);
 
-int GetInfoFromModPara(int *buf, double *bufDouble);
+int GetInfoFromModPara(int *buf, double *bufDouble, int createOutput);
 
 
 int ReadDefFileError(const char *defname) {
@@ -680,7 +680,7 @@ static int ValidateNBodyCapabilities(int nBackFlow, int nNBodyG,
   return info;
 }
 
-int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm) {
+int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput) {
   FILE *fp;
   char defname[D_FileNameMax];
   char *cerr;
@@ -747,7 +747,7 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm) {
     hasAnomalousG = (strcmp(cFileNameListFile[KWAnomalousG], "") != 0);
 
     SetDefaultValuesModPara(bufInt, bufDouble);
-    iret = GetInfoFromModPara(bufInt, bufDouble);
+    iret = GetInfoFromModPara(bufInt, bufDouble, createOutput);
     if (iret != 0) {
       if (rank == 0) {
         fprintf(stderr, "  Error: ModPara file is incomplete.\n");
@@ -1666,6 +1666,10 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm) {
   }
 
   NVMCCalMode = bufInt[IdxVMCCalcMode];
+  if (NVMCCalMode != 0 && NVMCCalMode != 1) {
+    if (rank == 0) fprintf(stderr, "Error: NVMCCalMode must be 0 or 1.\n");
+    MPI_Abort(comm, EXIT_FAILURE);
+  }
   NLanczosMode = bufInt[IdxLanczosMode];
   NLanczosStep = bufInt[IdxLanczosStep];
   NLanczosEstimatorMode = bufInt[IdxLanczosEstimatorMode];
@@ -3716,7 +3720,7 @@ void SetDefaultValuesModPara(int *bufInt, double *bufDouble) {
   bufInt[IdxNTwist] = 0;
 }
 
-int GetInfoFromModPara(int *bufInt, double *bufDouble) {
+int GetInfoFromModPara(int *bufInt, double *bufDouble, int createOutput) {
 
   FILE *fp;
   char defname[D_FileNameMax];
@@ -3977,7 +3981,7 @@ int GetInfoFromModPara(int *bufInt, double *bufDouble) {
           strcpy(CDataFileHead, ctmp);
           snprintf(ctmp, sizeof(ctmp), "%s/%s", outputDir, CParaFileHead);
           strcpy(CParaFileHead, ctmp);
-          if (MakeOutputDir(outputDir) != 0) {
+          if (createOutput && MakeOutputDir(outputDir) != 0) {
             fclose(fp);
             return 1;
           }

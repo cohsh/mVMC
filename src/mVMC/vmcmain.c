@@ -926,24 +926,45 @@ static void freeCalculationMemory(MPI_Comm comm0, int rank0) {
   if(rank0==0) fprintf(stdout,"End: Free Memory.\n");
 }
 
-/* All ranks have agreed that input failed. A single nonzero process exit
+/* All ranks leave input together. A single nonzero process exit on failure
  * avoids racing the launcher while it forwards the reader's diagnostic. */
-static int finalizeInputFailure(MPI_Comm *comm0) {
+static int finalizeInput(MPI_Comm *comm0, int failed) {
   int worldRank;
   MPI_Comm_rank(MPI_COMM_WORLD, &worldRank);
+  FreeMemoryDef();
   fflush(stderr);
   MPI_Comm_free(comm0);
   MPI_Finalize();
-  return worldRank == 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+  return failed && worldRank == 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+/* Emit only effective values from the production reader. The numeric fields
+ * are independent of the locale and contain no filenames or user strings. */
+static void reportCheckedInput(void) {
+  int active = 0;
+  for (int i = 0; i < 2 * NPara; ++i) active += OptFlag[i] == 1;
+  printf("MVMC_INPUT_CHECK_V1 {"
+         "\"NVMCCalMode\":%d,\"Nsite\":%d,\"NLocalSpin\":%d,"
+         "\"NGrandCanonical\":%d,\"electrons\":", NVMCCalMode, Nsite,
+         NLocSpn, FlagGrandCanonical);
+  if (FlagGrandCanonical) printf("null");
+  else printf("%d", Nsize);
+  printf(",\"2Sz\":%d,\"general_orbitals\":%d,\"complex_arithmetic\":%d,"
+         "\"NPara\":%d,\"optimized_slots\":%d,\"NProj\":%d,\"NSlater\":%d,"
+         "\"NProjBF\":%d,\"NRBM\":%d,\"NSPGaussLeg\":%d,\"NSPStot\":%d,"
+         "\"NMPTrans\":%d,\"NQPOptTrans\":%d,\"NQPFull\":%d,"
+         "\"NExUpdatePath\":%d,\"NVMCSample\":%d,\"NVMCWarmUp\":%d,"
+         "\"NVMCInterval\":%d,\"NSplitSize\":%d,\"RndSeed\":%d,"
+         "\"NSRCG\":%d,\"useDiagScale\":%d,\"NLanczosMode\":%d}\n",
+         TwoSz, iFlgOrbitalGeneral, AllComplexFlag != 0, NPara, active, NProj,
+         NSlater, NProjBF, NRBM, NSPGaussLeg, NSPStot, APFlag ? -NMPTrans : NMPTrans,
+         NQPOptTrans, NQPFull, NExUpdatePath, NVMCSample, NVMCWarmUp, NVMCInterval,
+         NSplitSize, RndSeed, NSRCG, useDiagScale, NLanczosMode);
 }
 
 int main(int argc, char* argv[])
 {
-  /* input file name */
-  char fileDefList[256];
-  char fileInitPara[256];
-
-  int flagReadInitPara=0;
+  int checkOnly = 0;
   int info=0;
 
   /* for MultiDef mode (-m option) */
@@ -977,9 +998,10 @@ int main(int argc, char* argv[])
   StartTimer(1);
   StartTimer(10);
 
-  /* --version is the same as -v (getopt() reads short options only) */
+  /* getopt() reads short options only. Preserve filenames after --. */
   for(iarg=1;iarg<argc;iarg++) {
     if(strcmp(argv[iarg],"--")==0) break;
+    if(strcmp(argv[iarg],"--check")==0) argv[iarg] = "-c";
     if(strcmp(argv[iarg],"--version")==0) {
       flagVersion = 1;
       break;
@@ -992,10 +1014,14 @@ int main(int argc, char* argv[])
   }
 
   /* read options */
-  while((option=getopt(argc,argv,"bhm:oF:esv"))!=-1) {
+  while((option=getopt(argc,argv,"bchm:oF:esv"))!=-1) {
     switch(option) {
     case 'b': /* BinaryMode */
       FlagBinary=1;
+      break;
+
+    case 'c':
+      checkOnly = 1;
       break;
 
     case 'h': /* Print Help Message*/
@@ -1080,27 +1106,20 @@ int main(int argc, char* argv[])
     }
   }
 
-  /* check the number of arguments */
-  if((flagMultiDef==0 && argc-optind<1) || (flagMultiDef==1 && argc-optind<2)) {
+  if (checkOnly && (flagStandard || flagMultiDef)) {
+    fprintf(stderr, "Error: --check accepts one Expert namelist. Generate "
+            "Standard input with vmcdry.out in a fresh directory first.\n");
+    exitAfterOptionCheck(EXIT_FAILURE);
+  }
+  const int definitionIndex = optind + flagMultiDef;
+  if (definitionIndex >= argc || (checkOnly && argc - definitionIndex > 2)) {
     fprintf(stderr,"error: Argument count mismatch\n");
     printUsageError();
     exitAfterOptionCheck(EXIT_FAILURE);
   }
 
-  /* set input filename */
-  if(flagMultiDef==0) { /* Original mode */
-    strcpy(fileDefList, argv[optind]);
-    if(argc-optind>1) {
-      flagReadInitPara = 1;
-      strcpy(fileInitPara, argv[optind + 1]);
-    }
-  } else if(flagMultiDef==1) { /* MultiDef mode */
-    strcpy(fileDefList, argv[optind+1]);
-    if(argc-optind>2) {
-      flagReadInitPara = 1;
-      strcpy(fileInitPara, argv[optind + 2]);
-    }
-  }
+  char *fileDefList = argv[definitionIndex];
+  char *fileInitPara = argv[definitionIndex + 1];
 
   if(flagMultiDef==0) { /* Original mode */
     MPI_Comm_dup(MPI_COMM_WORLD,&comm0);
@@ -1124,13 +1143,13 @@ int main(int argc, char* argv[])
     if (rank0 == 0) {
       StdFace_main(fileDefList);
     }
-    strcpy(fileDefList, "namelist.def");
+    fileDefList = "namelist.def";
   }
   MPI_Barrier(comm0);
 
   StartTimer(11);
   if(rank0==0) fprintf(stdout,"Start: Read *def files.\n");
-  ReadDefFileNInt(fileDefList, comm0);
+  ReadDefFileNInt(fileDefList, comm0, !checkOnly);
   if(rank0==0) fprintf(stdout,"End  : Read *def files.\n");
   StopTimer(11);
 
@@ -1147,18 +1166,38 @@ int main(int argc, char* argv[])
   }
   if (info != 0) {
     if (rank0 == 0) free(cFileNameListFile);
-    FreeMemoryDef();
-    return finalizeInputFailure(&comm0);
+    return finalizeInput(&comm0, 1);
   }
   if(rank0==0) fprintf(stdout,"End  : Read parameters from *def files.\n");
   StopTimer(11);
-  DumpGCInputAudit();
+  if (!checkOnly) DumpGCInputAudit();
 
   if(NProjBF > 0 && AllComplexFlag == 0 && NQPFull > 1) {
     /* The real BackFlow MultiQP path is kept serial for OpenMP stability. */
     omp_set_num_threads(1);
     NThread = 1;
   }
+
+  /* All ranks in a chain initialize parameters in the same random stream. */
+  group1 = rank0 / NSplitSize;
+  init_gen_rand(RndSeed + group1);
+  StartTimer(13);
+  if(rank0==0) fprintf(stdout,"Start: Initialize parameters.\n");
+  InitParameter();
+  int localInputError = 0;
+  if (rank0 == 0) {
+    localInputError = (fileInitPara && ReadInitParameter(fileInitPara) != 0) ||
+                      ReadInputParameters(fileDefList, comm0) != 0;
+    free(cFileNameListFile);
+  }
+  /* A failed MultiDef group must stop the job before any group measures. */
+  MPI_Allreduce(&localInputError, &info, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  if (info != 0) return finalizeInput(&comm0, 1);
+  if (checkOnly) {
+    if (rank0 == 0) reportCheckedInput();
+    return finalizeInput(&comm0, 0);
+  }
+  StopTimer(13);
 
   StartTimer(12);
   if(rank0==0) fprintf(stdout,"Start: Set memories.\n");
@@ -1174,7 +1213,6 @@ int main(int argc, char* argv[])
   /* split MPI coummunicator */
 #ifdef _mpi_use
   StartTimer(10);
-  group1 = rank0/NSplitSize;
   MPI_Comm_split(comm0,group1,rank0,&comm1);
   MPI_Comm_size(comm1,&size1);
   MPI_Comm_rank(comm1,&rank1);
@@ -1191,32 +1229,10 @@ int main(int argc, char* argv[])
   StopTimer(10);
 #endif
 
-  /* initialize Mersenne Twister */
-  init_gen_rand(RndSeed+group1);
   /* get the size of work space for LAPACK and PFAPACK */
   LapackLWork = getLWork_fcmp_dim(NsizeMax); //TBC
 
   StartTimer(13);
-  /* initialize variational parameters */
-  if(rank0==0) fprintf(stdout,"Start: Initialize parameters.\n");
-  InitParameter(); /* Run parallelly for synchronization of random generator */
-  int localInputError = 0;
-  if (rank0 == 0) {
-    localInputError = (flagReadInitPara && ReadInitParameter(fileInitPara) != 0) ||
-                      ReadInputParameters(fileDefList, comm0) != 0;
-    free(cFileNameListFile);
-  }
-  /* A failed MultiDef group must stop the job before any group measures.
-   * Finalize collectively so the launcher drains the reader's diagnostic. */
-  MPI_Allreduce(&localInputError, &info, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-  if (info != 0) {
-    freeCalculationMemory(comm0, rank0);
-#ifdef _mpi_use
-    MPI_Comm_free(&comm2);
-    MPI_Comm_free(&comm1);
-#endif
-    return finalizeInputFailure(&comm0);
-  }
   if(rank0==0) fprintf(stdout,"End  : Initialize parameters.\n");
   //[e] add read parameters respectively
 
@@ -1245,16 +1261,13 @@ int main(int argc, char* argv[])
       fprintf(stdout,"End  : Optimize VMC parameters.\n");
     }
     StopTimer(2);
-  } else if(NVMCCalMode==1) {
+  } else {
     StartTimer(2);
     /*-- VMC Physical Quantity Calculation --*/
     if(rank0==0) fprintf(stdout,"Start: Calculate VMC physical quantities.\n");
     info = VMCPhysCal(comm0, comm1, comm2);
     if(rank0==0) fprintf(stdout,"End  : Calculate VMC physical quantities.\n");
     StopTimer(2);
-  } else {
-    info=1;
-    if(rank0==0) fprintf(stderr,"error: NVMCCalMode must be 0 or 1.\n");
   }
 
   StopTimer(0);
@@ -1803,6 +1816,7 @@ void printUsageError() {
 
 void printOption() {
   fprintf(stderr,"  -b     binary mode\n");
+  fprintf(stderr,"  -c, --check  read Expert definitions and optional initial parameters only\n");
   fprintf(stderr,"  -m N   multiDef mode\n");
   fprintf(stderr,"  -o     optTrans mode\n");
   fprintf(stderr,"  -F N   set interval of file flush\n");

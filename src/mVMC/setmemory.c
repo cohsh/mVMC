@@ -390,6 +390,14 @@ void SetMemoryDef() {
   ParaQPTrans = (double complex*)CheckedDefMalloc(
       (size_t)NQPTrans, sizeof(double complex), "ParaQPTrans");
 
+  /* Restarts and In* files use this layout before any samples are allocated. */
+  Para = GCCheckedMalloc(GCCheckedMulSize(sizeof(*Para), (size_t)NPara), "Para");
+  Proj = Para;
+  RBM = Proj + NProj;
+  ProjBF = RBM + FlagRBM * NRBM;
+  Slater = ProjBF + NProjBF;
+  OptTrans = Slater + NSlater;
+
   return;
 }
 
@@ -430,6 +438,7 @@ void FreeMemoryDef() {
   free(ParaLsTransfer);
   free(ParaCoulombIntra);
   free(ParaQPTrans);
+  free(Para);
   free(ExchangeCoupling);
   free(PairHopping);
   free(HundCoupling);
@@ -480,17 +489,6 @@ void SetMemory(MPI_Comm comm) {
   sampleActiveCount = GCCheckedMulSize(nsample, nsizeMax);
   sampleSiteCount = GCCheckedMulSize(nsample, nsite2);
   sampleProjCount = GCCheckedMulSize(nsample, nproj);
-
-  /***** Variational Parameters *****/
-  //printf("DEBUG:opt=%d %d %d %d %d Ne=%d\n", AllComplexFlag,NPara,NProj,NSlater,NOrbitalIdx,Ne);
-  Para = (double complex *)GCCheckedMalloc(
-      GCCheckedMulSize(sizeof(double complex), npara), "Para");
-
-  Proj     = Para;
-  RBM      = Para + NProj;
-  ProjBF   = Para + NProj + FlagRBM*NRBM;
-  Slater   = Para + NProj + FlagRBM*NRBM + NProjBF;
-  OptTrans = Para + NProj + FlagRBM*NRBM + NProjBF + NSlater;
 
   /***** Electron Configuration ******/
   EleIdx = (int *)GCCheckedMalloc(
@@ -785,8 +783,6 @@ void FreeMemory() {
   free(EleNumSample);
   free(EleSpn);
   free(EleCfg);
-
-  free(Para);
 
   return;
 }

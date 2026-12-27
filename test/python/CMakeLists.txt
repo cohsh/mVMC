@@ -2766,6 +2766,9 @@ function(add_input_acceptance_invalid test_name model expected_error)
         LABELS requires_mpi)
 endfunction(add_input_acceptance_invalid)
 
+add_test(NAME Input_Reader_Check COMMAND ${PYTHON_EXECUTABLE}
+         ${CMAKE_CURRENT_SOURCE_DIR}/runtest_check_input.py $<TARGET_FILE:vmc.out>)
+
 add_test(NAME Regression_Nonfinite_Comparison
     COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_regression_nonfinite.py)
 
