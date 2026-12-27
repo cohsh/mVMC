@@ -919,6 +919,10 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #ifdef _DEBUG_VMCCAL
       fprintf(stdout, "Debug: Start: CalcGreenFunc\n");
 #endif
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+      if (NCisAjs && measurementFault(&batch, sample, "green"))
+        PhysCisAjs[0] = NAN;
+#endif
       const int valid = CalculateGreenFunc(w,ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
       StopTimer(42);
       if (batch.require_complete && !valid) {

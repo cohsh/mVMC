@@ -205,6 +205,8 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
     for(idx=0;idx<NNBodyG;idx++) {
       nbody = NBodyGN[idx];
       offset = NBodyGOffset[idx];
+      /* The factors of one product occupy consecutive four-integer rows. */
+      if (!DirectGreenAllowed(NBodyGIdx[offset], nbody)) continue;
       for(k=0;k<nbody;k++) {
         myRsi[k] = NBodyGIdx[offset+k][0] + NBodyGIdx[offset+k][1]*Nsite;
         myRsj[k] = NBodyGIdx[offset+k][2] + NBodyGIdx[offset+k][3]*Nsite;

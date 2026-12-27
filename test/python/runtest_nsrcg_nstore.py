@@ -69,9 +69,12 @@ def invalid_measurements(rootdir, refdir, workroot):
     """One broken rank must invalidate the step before OO or the SR solve."""
     rank = int(os.environ.get("MVMC_MPI_PROCS", 1)) - 1
     fsz = os.path.join(rootdir, "data", "HubbardChain_fsz_SpinJastrow")
-    run_case(rootdir, refdir, workroot, "physical", dict(COMMON_MODPARA_UPDATES,
-             NVMCCalMode=1, NDataQtySmp=1), "rebuild:0:{}:3".format(rank),
-             "invalid observable measurement on parent rank {} at sample 3".format(rank))
+    for kind, reason in (("rebuild", "matrix rebuild failed"),
+                         ("green", "nonfinite Green function")):
+        run_case(rootdir, refdir, workroot, "physical_" + kind, dict(COMMON_MODPARA_UPDATES,
+                 NVMCCalMode=1, NDataQtySmp=1), "{}:0:{}:3".format(kind, rank),
+                 "invalid observable measurement on parent rank {} at sample 3: {}".format(
+                     rank, reason))
     cases = (
         # No previous O column on step zero. On step one the old column
         # is finite, so a check for nonfinite values alone cannot suffice.
