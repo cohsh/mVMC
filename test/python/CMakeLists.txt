@@ -2782,6 +2782,22 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
     set_tests_properties(FixedState_Experiment PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 endif()
 
+# The two-point projection has an empty slice with four ranks.
+foreach(ranks 1 2 4)
+    set(name ProjectedDimer_np${ranks})
+    set(environment "OMP_NUM_THREADS=2" "OMP_DYNAMIC=FALSE")
+    if(ranks GREATER 1)
+        string(APPEND name "_mpi")
+        list(APPEND environment "MVMC_MPI_PROCS=${ranks}"
+             "MVMC_MPIEXEC=${MPIEXEC_EXECUTABLE}"
+             "MVMC_MPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}")
+    endif()
+    add_test(NAME ${name} COMMAND ${PYTHON_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/runtest_projected_dimer.py ${CMAKE_BINARY_DIR})
+    math(EXPR cores "2 * ${ranks}")
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" PROCESSORS ${cores})
+endforeach()
+
 add_test(NAME SamplingDiagnostics_CLI COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/test_mvmc_diagnose.py
          ${CMAKE_SOURCE_DIR}/skills/mvmc-sampling/scripts/diagnose.py
