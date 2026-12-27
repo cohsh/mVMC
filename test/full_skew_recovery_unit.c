@@ -18,6 +18,7 @@ typedef int MPI_Comm;
 
 static int fault, inversions, last_info, failures, cases, rank_id, rank_count=1;
 static int snapshot;
+static double max_residual, max_scaled_skew, max_cofactor_error;
 static void spy_dsktrf(const char *u,const char *m,const int *n,double *a,
     const int *lda,int *p,double *w,const int *lw,int *info) {
   M_DSKTRF(u,m,n,a,lda,p,w,lw,info);
@@ -72,19 +73,35 @@ static void spy_pf_z(int n,double complex *a,int ld,int *p,double complex *pf) {
 static void *allocate(size_t n,size_t s) {
   void *p=calloc(n,s); if(!p) {fprintf(stderr,"allocation failed\n");exit(2);} return p;
 }
+static double complex direct_pf(const double complex *a,int n);
+static double complex minor_pf(const double complex *a,int n,int p,int q) {
+  double complex sub[64];
+  int k=0;
+  for(int i=0;i<n;i++) if(i!=p && i!=q)
+    for(int j=0;j<n;j++) if(j!=p && j!=q) sub[k++]=a[i*n+j];
+  return direct_pf(sub,n-2);
+}
 static double complex direct_pf(const double complex *a,int n) {
   if(n==0) return 1;
-  double complex sum=0,sub[64];
-  for(int j=1;j<n;j++) {
-    int r=0;
-    for(int i=1;i<n;i++) if(i!=j) {
-      int c=0;
-      for(int k=1;k<n;k++) if(k!=j) sub[r*(n-2)+c++]=a[i*n+k];
-      ++r;
-    }
-    sum+=(j%2?1:-1)*a[j]*direct_pf(sub,n-2);
-  }
+  double complex sum=0;
+  for(int j=1;j<n;j++) sum+=(j%2?1:-1)*a[j]*minor_pf(a,n,0,j);
   return sum;
+}
+/* Independent inverse from Pfaffian cofactors. Remove the common scale
+ * before forming minors so the denominator cannot underflow in this test. */
+static void reference_inverse(const double complex *a,int n,double scale,
+                              double complex *inverse) {
+  double complex unit[64];
+  for(int k=0;k<n*n;k++)
+    unit[k]=creal(a[k])/scale+I*(cimag(a[k])/scale);
+  const double complex pf=direct_pf(unit,n);
+  for(int i=0;i<n;i++) {
+    inverse[i*n+i]=0;
+    for(int j=i+1;j<n;j++) {
+      inverse[i*n+j]=((i+j)%2?-1:1)*minor_pf(unit,n,i,j)/pf;
+      inverse[j*n+i]=-inverse[i*n+j];
+    }
+  }
 }
 /* Analytic block/tridiagonal Pfaffians, with an optional odd permutation. */
 static double complex make_matrix(double complex *a,int n,int kind,int cx,double scale,double complex phase) {
@@ -150,6 +167,8 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
   if(expect_ok) {
     CHECK(status==0,"nonsingular wrapper succeeds");
     CHECK(inversions==2,"both rank-local QPs inverted");
+    double complex reference[64];
+    if(n<=8) reference_inverse(a,n,scale,reference);
     for(int qp=0;qp<2 && status==0;qp++) {
       double complex pf=cx?PfM[qp]:PfM_real[qp];
       double qpScale=1+0.125*(start+qp);
@@ -169,10 +188,20 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
         double complex v=cx?InvM[qp*nsq+i*n+j]:InvM_real[qp*nsq+i*n+j];
         double complex t=cx?InvM[qp*nsq+j*n+i]:InvM_real[qp*nsq+j*n+i];
         CHECK(isfinite(creal(v)) && isfinite(cimag(v)),"finite inverse");
+        if(n<=8) {
+          double error=cabs(v*scale*qpScale-reference[i*n+j]);
+          max_cofactor_error=fmax(max_cofactor_error,error);
+          CHECK(error<=64*DBL_EPSILON,"scaled inverse matches independent Pfaffian cofactors");
+        }
         skew=fmax(skew,cabs(v+t));
       }
+      max_residual=fmax(max_residual,residual);
+      max_scaled_skew=fmax(max_scaled_skew,skew*scale);
       CHECK(residual<1e-10,"left/right inverse with mVMC row-major sign");
-      CHECK(skew<1e-10,"skew inverse");
+      /* Coupled rows evaluate opposite entries in different orders.
+       * Their roundoff scales as 1/scale. Keep the absolute check for
+       * independent pairs, which need only a single reciprocal. */
+      CHECK(skew<(kind==1?64*DBL_EPSILON/scale:1e-10),"skew inverse");
       if(snapshot) {
         printf("n%d cx%d fsz%d qp%d pf=%a,%a",n,cx,fsz,qp,creal(pf),cimag(pf));
         for(int i=0;i<nsq;i++) {
@@ -228,11 +257,20 @@ int main(int argc,char **argv) {
     }
     if(!snapshot) {
       run_case(4,0,cx,fsz,1e-12,1);
+      /* The two-row case must also recover the tiny signed Pfaffian. */
+      run_case(2,0,cx,fsz,1e-180,1);
+      run_case(4,1,cx,fsz,1e-180,1);
       run_case(4,0,cx,fsz,1e-180,1); /* finite inverse; Pf underflow is not a new cutoff */
       run_case(4,0,cx,fsz,1e200,0); /* finite factors, nonfinite Pf */
-      run_case(4,0,cx,fsz,1e-310,0); /* finite nonzero pivots, nonfinite inverse */
+      /* A nonzero pivot can have a nonfinite reciprocal with either
+       * INFO=0 (two rows) or a zero separator (four rows). */
+      run_case(2,0,cx,fsz,1e-310,0);
+      run_case(4,0,cx,fsz,1e-310,0);
       for(fault=1;fault<=8;fault++) if(cx || (fault!=7 && fault!=8))
         run_case(4,0,cx,fsz,1,fault==7);
+      fault=5; /* Inject a nonfinite inverse after a successful factorization. */
+      run_case(4,1,cx,fsz,1,0);
+      CHECK(last_info==0,"injected nonfinite inverse follows INFO=0");
       fault=0;
     }
   }
@@ -252,6 +290,9 @@ int main(int argc,char **argv) {
   MPI_Allreduce(&failures,&total,1,MPI_INT,MPI_SUM,MPI_COMM_WORLD);
 #endif
   if(rank_id==0) fprintf(stderr,"full skew recovery: cases/rank=%d ranks=%d failures=%d\n",cases,rank_count,total);
+  if(rank_count==1 && !snapshot)
+    fprintf(stderr,"maximum inverse residual=%g scaled skew=%g scaled cofactor error=%g\n",
+            max_residual,max_scaled_skew,max_cofactor_error);
 #ifdef _mpi_use
   MPI_Finalize();
 #endif

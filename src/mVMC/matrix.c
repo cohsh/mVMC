@@ -27,6 +27,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  *-------------------------------------------------------------*/
 #include "./include/matrix.h"
 #include "./include/classic_pfaffian_matrix.h"
+#include "./include/finite_complex.h"
 #ifndef _SRC_MATRIX
 #define _SRC_MATRIX
 #include <complex.h>
@@ -40,78 +41,81 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
 #define D_PfLimit 1.0e-100
 
-/* Full skew factorization can report a zero separator even for an
- * invertible matrix. For UPLO=U, only T(0,1), T(2,3), ... are divisors
- * in utu2inv. Inspect all of them: INFO records only the first zero and
- * its parity cannot rule out a later zero paired pivot. */
-static int fullSkewPairedPivotsReal(const double *a, int n, int lda) {
-  if(n <= 0 || n % 2 != 0) return 0;
-  for(int i=0; i<n; i+=2) {
-    const double pivot = a[i+(size_t)(i+1)*lda];
-    if(!isfinite(pivot) || pivot == 0.0) return 0;
-  }
-  return 1;
+/* A complex division can square a tiny pivot and underflow even though
+ * its reciprocal is representable. Normalize uniformly small matrices by
+ * a power of two before factoring. Ordinary inputs exit the scan early. */
+static double complex scaleComplex(double complex z, int exponent) {
+  return scalbn(creal(z), exponent) + I * scalbn(cimag(z), exponent);
 }
 
-static int fullSkewPairedPivotsComplex(const double complex *a, int n, int lda) {
-  if(n <= 0 || n % 2 != 0) return 0;
-  for(int i=0; i<n; i+=2) {
-    const double complex pivot = a[i+(size_t)(i+1)*lda];
-    if(!isfinite(creal(pivot)) || !isfinite(cimag(pivot)) ||
-       (creal(pivot) == 0.0 && cimag(pivot) == 0.0)) return 0;
-  }
-  return 1;
-}
-
-/* Preserve the INFO=0 arithmetic and publication order. On recovery,
- * publish PfM only after the inverse is finite as well. Failure leaves
- * the matrix workspace overwritten, as in the original implementation. */
-static int fullSkewPfaffianInverseReal(int n, double *a, int lda,
-    int *ipiv, double *work, double *buf, double *pfOut, int failure) {
-  int info=0, nsq=n*n, one=1;
-  double pfaff, minus_one=-1.0;
-  M_DSKTRF("U", "N", &n, a, &lda, ipiv, buf, &nsq, &info);
-  if(info < 0) return info;
-  if(info > 0 && !fullSkewPairedPivotsReal(a,n,lda)) return info;
-
-  utu2pfa_d(n,a,lda,ipiv,&pfaff);
-  if(!isfinite(pfaff)) return failure;
-  if(info == 0) *pfOut = pfaff;
-  utu2inv_d(n,a,lda,ipiv,work,buf,lda);
-  /* mVMC stores the inverse as row-major: transpose the skew inverse. */
-  M_DSCAL(&nsq,&minus_one,a,&one);
-  if(info > 0) {
-    for(int i=0; i<nsq; ++i) if(!isfinite(a[i])) return failure;
-    *pfOut = pfaff;
-  }
-  return 0;
-}
-
-static int fullSkewPfaffianInverseComplex(int n, double complex *a, int lda,
-    int *ipiv, double complex *work, double complex *buf,
-    double complex *pfOut, int failure) {
-  int info=0, nsq=n*n, one=1;
-  double complex pfaff, minus_one=-1.0;
-  M_ZSKTRF("U", "N", &n, a, &lda, ipiv, buf, &nsq, &info);
-  if(info < 0) return info;
-  if(info > 0 && !fullSkewPairedPivotsComplex(a,n,lda)) return info;
-
-  utu2pfa_z(n,a,lda,ipiv,&pfaff);
-  if(info == 0) {
-    /* Keep the historical normal-path check unchanged. */
-    if(!isfinite(creal(pfaff) + cimag(pfaff))) return failure;
-    *pfOut = pfaff;
-  } else if(!isfinite(creal(pfaff)) || !isfinite(cimag(pfaff))) {
-    return failure;
-  }
-  utu2inv_z(n,a,lda,ipiv,work,buf,lda);
-  M_ZSCAL(&nsq,&minus_one,a,&one);
-  if(info > 0) {
-    for(int i=0; i<nsq; ++i) {
-      if(!isfinite(creal(a[i])) || !isfinite(cimag(a[i]))) return failure;
+static int normalizeSmallSkew(double complex *a, int n) {
+  double largest = 0.0;
+  for (int j = 1; j < n; ++j) {
+    for (int i = 0; i < j; ++i) {
+      const double complex z = a[(size_t)j * n + i];
+      if (!finite_complex(z)) return 0;
+      largest = fmax(largest, fmax(fabs(creal(z)), fabs(cimag(z))));
+      if (largest >= sqrt(DBL_MIN)) return 0;
     }
-    *pfOut = pfaff;
   }
+  if (largest == 0) return 0;
+  const int shift = -ilogb(largest);
+  for (size_t i = 0; i < (size_t)n*n; ++i) a[i] = scaleComplex(a[i], shift);
+  return shift;
+}
+
+/* A full factorization can report a zero separator in an invertible
+ * matrix. INFO names only the first zero. Check every paired divisor in
+ * the upper tridiagonal before calling the inverse kernel. */
+static int fullSkewInverse(int n, int *pivots, int failure,
+                           double *a, double *work, double *scratch, double *pf,
+                           double complex *z, double complex *zwork,
+                           double complex *zscratch, double complex *zpf) {
+  int info = 0, count = n*n, one = 1;
+  const int shift = z ? normalizeSmallSkew(z, n) : 0;
+  if (a) M_DSKTRF("U", "N", &n, a, &n, pivots, scratch, &count, &info);
+  else M_ZSKTRF("U", "N", &n, z, &n, pivots, zscratch, &count, &info);
+  if (info < 0) return info;
+  if (info > 0) {
+    for (int i = 0; i < n; i += 2) {
+      const size_t k = i + (size_t)(i+1)*n;
+      const double complex pivot = a ? a[k] : z[k];
+      if (!finite_complex(pivot) || exact_complex_zero(pivot)) return info;
+    }
+  }
+
+  double real_value;
+  double complex value;
+  if (a) {
+    utu2pfa_d(n, a, n, pivots, &real_value);
+    value = real_value;
+  } else {
+    utu2pfa_z(n, z, n, pivots, &value);
+    /* Pf(2^k A) = 2^(k n/2) Pf(A). The workspace bounds n*n by INT_MAX. */
+    if (shift) value = scaleComplex(value, -shift * (n/2));
+  }
+  if (!finite_complex(value)) return failure;
+  /* Transpose the skew inverse for row-major storage. The original
+   * inverse is 2^k times the inverse of the scaled matrix. */
+  if (a) {
+    double minus_one = -1;
+    utu2inv_d(n, a, n, pivots, work, scratch, n);
+    M_DSCAL(&count, &minus_one, a, &one);
+  } else {
+    double complex minus_one = -1;
+    utu2inv_z(n, z, n, pivots, zwork, zscratch, n);
+    if (shift) {
+      for (int i = 0; i < count; ++i) z[i] = -scaleComplex(z[i], shift);
+    } else {
+      M_ZSCAL(&count, &minus_one, z, &one);
+    }
+  }
+  /* INFO describes the factorization. Even an ordinary paired pivot
+   * can have an unrepresentable reciprocal in the inverse. */
+  for (int i = 0; i < count; ++i)
+    if (!finite_complex(a ? a[i] : z[i])) return failure;
+  if (a) *pf = creal(value);
+  else *zpf = value;
   return 0;
 }
 
@@ -231,10 +235,8 @@ static int rebuildProjection(const int *idx, const int *spin, int start, int q,
   double *matrix = inverse ? inverse + output : NULL;
   double complex *zmatrix = inverse ? NULL : InvM + output;
   if (!buildComponent(idx, spin, start + q, matrix, zmatrix)) return -1;
-  return inverse
-      ? fullSkewPfaffianInverseReal(Nsize, matrix, Nsize, pivots, work, scratch, pf + q, q+1)
-      : fullSkewPfaffianInverseComplex(Nsize, zmatrix, Nsize, pivots, zwork, zscratch,
-                                        PfM + q, q+1);
+  return fullSkewInverse(Nsize, pivots, q+1, matrix, work, scratch, pf ? pf+q : NULL,
+                         zmatrix, zwork, zscratch, zmatrix ? PfM+q : NULL);
 }
 
 enum RebuildMode { REQUIRE_INVERSE, ALLOW_SINGULAR, BACKFLOW_FSZ };
@@ -273,7 +275,9 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
                           real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
       if (mode == ALLOW_SINGULAR && local_error >= 0 &&
           (local_error || (real ? PfM_real[q] : PfM[q]) == 0)) {
-        if (componentValue(idx, spin, start + q, matrix, zmatrix) == 0) {
+        /* A successful inverse and a zero product imply underflow.
+         * Only a failed inverse can represent a singular component. */
+        if (local_error && componentValue(idx, spin, start + q, matrix, zmatrix) == 0) {
           /* An accepted zero has no inverse. Clear the stale factorization. */
           const size_t base = (size_t)q * square;
           if (real) {
