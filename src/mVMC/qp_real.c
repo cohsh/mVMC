@@ -32,21 +32,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
 /* Calculate logarithm of inner product <phi|L|x> */
 double CalculateLogIP_real(double* const pfM, const int qpStart, const int qpEnd, MPI_Comm comm) {
-  const int qpNum = qpEnd-qpStart;
-  double  ip=0.0+0.0*I, ip2;
-  int qpidx;
-  int size;
-  MPI_Comm_size(comm,&size);
-
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    ip += creal(QPFullWeight[qpidx+qpStart]) * pfM[qpidx];
-  }
-  if(size>1) {
-    MPI_Allreduce(&ip, &ip2, 1, MPI_DOUBLE, MPI_SUM, comm);//TBC
-    ip = ip2;
-  }
-  return clog(ip);
+  return creal(clog(CalculateIP_real(pfM, qpStart, qpEnd, comm)));
 }
 
 /* Calculate inner product <phi|L|x> */

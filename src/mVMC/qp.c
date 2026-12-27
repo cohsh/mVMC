@@ -144,22 +144,7 @@ void GCTestDumpSpinQP(MPI_Comm comm) {
 
 /* Calculate logarithm of inner product <phi|L|x> */
 double complex CalculateLogIP_fcmp(double complex * const pfM, const int qpStart, const int qpEnd, MPI_Comm comm) {
-  const int qpNum = qpEnd-qpStart;
-  double complex ip=0.0+0.0*I, ip2;
-  int qpidx;
-  int size;
-  MPI_Comm_size(comm,&size);
-
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    ip += QPFullWeight[qpidx+qpStart] * pfM[qpidx];
-  }
-  if(size>1) {
-    MPI_Allreduce(&ip, &ip2, 1, MPI_DOUBLE_COMPLEX, MPI_SUM, comm);//TBC
-    ip = ip2;
-  }
-  //printf("QDEBUG: ip= %lf %lf\n",creal(clog(ip)),cimag(clog(ip)));
-  return clog(ip);
+  return clog(CalculateIP_fcmp(pfM, qpStart, qpEnd, comm));
 }
 
 /* Calculate inner product <phi|L|x> */

@@ -26,6 +26,7 @@ which follows "The BSD 3-Clause License".
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #include "vmcmake_real.h"
+#include <float.h>
 #ifndef _SRC_VMCMAKE_REAL
 #define _SRC_VMCMAKE_REAL
 
@@ -198,13 +199,30 @@ static void ProposeCanonicalMove(CanonicalProposal *p, const CanonicalMove *move
   }
 }
 
-static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move) {
-  /* A ratio update divides by the source and destination Pfaffians.
-   * Rebuild the local slice when either endpoint lacks an inverse. */
-  int rebuild = p->singular;
-  for (int q = 0; q < p->end - p->start && !rebuild; ++q)
-    rebuild = (p->real_mode ? p->pf_real[q] : p->pf_complex[q]) == 0;
-  if (rebuild && RequireCompleteMeasurement()) {
+/* Delayed updates can yield a tiny residual at an exact zero, e.g.
+ * 1 - a*(1/a). Use the relative loss of digits only to trigger a direct
+ * evaluation, never to classify a small but finite amplitude as zero.
+ * The buffer belongs to the proposal until the Metropolis decision. */
+static int CheckCanonicalEndpoints(CanonicalProposal *p) {
+  if (!RequireCompleteMeasurement()) return 0;
+  int refresh = p->singular;
+  for (int q = 0; q < p->end - p->start; ++q) {
+    const double old = p->real_mode ? fabs(PfM_real[q]) : cabs(PfM[q]);
+    const double next = p->real_mode ? fabs(p->pf_real[q]) : cabs(p->pf_complex[q]);
+    if (old == 0) continue;  /* Already evaluated directly. */
+    if (isfinite(next) && next > sqrt(DBL_EPSILON) * old) continue;
+    const double complex direct = ClassicProposalPfaffian(TmpEleIdx, p->start + q,
+                                                          p->real_mode);
+    if (p->real_mode) p->pf_real[q] = creal(direct);
+    else p->pf_complex[q] = direct;
+    refresh = 1;
+  }
+  return refresh;
+}
+
+static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move,
+                                 int refresh) {
+  if (refresh) {
     if (RebuildCanonicalMatrices(p)) CanonicalFailure("accepted transition");
     return;
   }
@@ -245,6 +263,7 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
   StopTimer(timer);
   StartTimer(timer + 1);
   ProposeCanonicalMove(p, &move);
+  const int refresh = CheckCanonicalEndpoints(p);
   StopTimer(timer + 1);
   StartTimer(timer + 2);
   double complex next = CanonicalLog(p, 1);
@@ -253,7 +272,14 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
       ((!isfinite(creal(next)) && creal(next) != -INFINITY) || !isfinite(cimag(next))))
     CanonicalFailure("proposal");
   double complex ratio = LogProjRatio(p->projection, TmpEleProjCnt);
-  if (FlagRBM) ratio += LogRBMRatio(p->rbm, TmpRBMCnt);
+  if (FlagRBM) {
+    /* The RBM reduction may round differently across OpenMP teams.
+     * Use one value for the whole chain, preserving one draw per rank. */
+    if (p->rank == 0) ratio += LogRBMRatio(p->rbm, TmpRBMCnt);
+    if (p->size > 1) MPI_Bcast(&ratio, 1, MPI_DOUBLE_COMPLEX, 0, p->comm);
+  }
+  if (RequireCompleteMeasurement() && !finite_complex(ratio))
+    CanonicalFailure("correlation ratio");
   const double draw = genrand_real2();
   int accept = p->real_mode && type != PAIRHOPPING
       ? SamplerRepairProposal(out, in, rows, creal(p->log_ip), creal(next), creal(ratio), draw)
@@ -268,7 +294,7 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
   } else {
     if (Sr.enabled) SamplerRepairAcceptPre(p->pf_real);
     StartTimer(timer + 3);
-    CommitCanonicalMove(p, &move);
+    CommitCanonicalMove(p, &move, refresh);
     StopTimer(timer + 3);
     ++*accepted;
     if (Sr.enabled && SamplerRepairAcceptPost(TmpEleIdx, p->start, p->end)) {
