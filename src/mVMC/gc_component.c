@@ -97,6 +97,12 @@ static void GCComponentSlotClear(GCComponentSlot *slot) {
   slot->lastUse = 0;
 }
 
+static void releaseMinorWorkspace(GCComponentCache *cache) {
+  for (int s = 0; s < GC_COMPONENT_SLOTS; ++s)
+    GCComponentSlotClear(&cache->slots[s]);
+  free(cache->minor);
+}
+
 static int GCComponentSlotFor(GCComponentCache *cache, const int n,
                               const int needFull, GCComponentSlot **out) {
   GCComponentSlot *slot = NULL;
@@ -138,11 +144,8 @@ void GCComponentRelease(void) {
   int t;
   if (gcCaches != NULL) {
     for (t = 0; t < gcCacheCount; t++) {
-      int s;
-      for (s = 0; s < GC_COMPONENT_SLOTS; s++)
-        GCComponentSlotClear(&gcCaches[t]->slots[s]);
+      releaseMinorWorkspace(gcCaches[t]);
       free(gcCaches[t]->vector);
-      free(gcCaches[t]->minor);
       free(gcCaches[t]->inverse);
       free(gcCaches[t]->x);
       free(gcCaches[t]->idx);
@@ -556,42 +559,51 @@ int GCComponentGradient(const int qpGlobal, const int qpLocal,
                         const int ncur, const int *eleIdx,
                         double complex *gradient,
                         GCComponentCache *cache) {
-  const size_t slaterStride =
-      GCCheckedMulSize((size_t)Nsite2, (size_t)Nsite2);
   const size_t invStride =
       GCCheckedMulSize((size_t)NsizeMax, (size_t)NsizeMax);
-  const double complex *slater;
-  const int minorSize = ncur - 2;
-  const int pairCount = ncur * (ncur - 1) / 2;
-  int failure = GC_MALL_OK;
   int i;
   if (cache == NULL || gradient == NULL ||
       !GCComponentArgumentsValid(qpGlobal, ncur, eleIdx) || qpLocal < 0 ||
       qpLocal >= NQPFull || GCQpState == NULL || InvM == NULL || PfM == NULL)
     return GC_MALL_INVALID_ARGUMENT;
-  for (i = 0; i < ncur; i++)
-    gradient[(size_t)i * (size_t)NsizeMax + (size_t)i] = 0.0;
   if (GCQpState[qpLocal] == GC_QP_INVERSE) {
     const double complex *invM = InvM + (size_t)qpLocal * invStride;
     const double complex pfaffian = PfM[qpLocal];
     int j;
     for (i = 0; i < ncur; i++)
       for (j = 0; j < ncur; j++)
-        if (i != j)
-          gradient[(size_t)i * (size_t)NsizeMax + (size_t)j] =
-              invM[(size_t)i * (size_t)NsizeMax + (size_t)j] * pfaffian;
+        gradient[(size_t)i * NsizeMax + j] =
+            i == j ? 0.0 : invM[(size_t)i * NsizeMax + j] * pfaffian;
     return GC_MALL_OK;
   }
   cache->counters.cofactorGradient++;
-  slater = SlaterElm + (size_t)qpGlobal * slaterStride;
+  return SlaterComponentCofactors(qpGlobal, ncur, eleIdx, gradient,
+                                  NsizeMax, cache);
+}
+
+int SlaterComponentCofactors(const int qpGlobal, const int ncur,
+                             const int *eleIdx, double complex *gradient,
+                             const int stride, GCComponentCache *cache) {
+  if (!gradient || stride < ncur ||
+      !GCComponentArgumentsValid(qpGlobal, ncur, eleIdx))
+    return GC_MALL_INVALID_ARGUMENT;
+  if (!ncur) return GC_MALL_OK;
+  const double complex *slater = SlaterElm + (size_t)qpGlobal * Nsite2 * Nsite2;
+  const int minorSize = ncur - 2;
+  const size_t minorBytes = GCCheckedMulSize(
+      GCCheckedMulSize(minorSize, minorSize), sizeof(double complex));
+  const size_t pairCount = (size_t)ncur * (ncur - 1) / 2;
+  int failure = GC_MALL_OK;
+  for (int i = 0; i < ncur; ++i) gradient[(size_t)i * stride + i] = 0.0;
 #pragma omp parallel default(shared)
   {
-    GCComponentCache *myCache = GCComponentThreadCache();
-    int pair;
+    GCComponentCache local = {0};
+    GCComponentCache *myCache = cache ? GCComponentThreadCache() : &local;
+    if (!cache && minorSize) local.minor = malloc(minorBytes);
 #pragma omp for schedule(dynamic)
-    for (pair = 0; pair < pairCount; pair++) {
+    for (size_t pair = 0; pair < pairCount; pair++) {
       int a = 0;
-      int rest = pair;
+      size_t rest = pair;
       int b;
       int row;
       int column;
@@ -600,17 +612,18 @@ int GCComponentGradient(const int qpGlobal, const int qpLocal,
       int status = GC_MALL_OK;
       double complex value = 1.0;
 #ifdef MVMC_ENABLE_FAULT_INJECTION
-      GCComponentRecordOmpWork(GC_OMP_COFACTOR);
+      if (cache) GCComponentRecordOmpWork(GC_OMP_COFACTOR);
 #endif
-      while (rest >= ncur - 1 - a) {
+      while (rest >= (size_t)(ncur - 1 - a)) {
         rest -= ncur - 1 - a;
         a++;
       }
-      b = a + 1 + rest;
+      b = a + 1 + (int)rest;
       if (minorSize > 0) {
         GCComponentSlot *slot = NULL;
         MVMCAbsolutePfaffianValueResult result;
-        status = GCComponentSlotFor(myCache, minorSize, 0, &slot);
+        status = myCache->minor ? GCComponentSlotFor(myCache, minorSize, 0, &slot)
+                                : GC_MALL_ALLOCATION;
         if (status == GC_MALL_OK) {
           minorColumn = 0;
           for (column = 0; column < ncur; column++) {
@@ -651,10 +664,11 @@ int GCComponentGradient(const int qpGlobal, const int qpLocal,
         failure = status;
       } else {
         value *= (((a + b + 1) % 2) == 0) ? 1.0 : -1.0;
-        gradient[(size_t)a * (size_t)NsizeMax + (size_t)b] = value;
-        gradient[(size_t)b * (size_t)NsizeMax + (size_t)a] = -value;
+        gradient[(size_t)a * stride + b] = value;
+        gradient[(size_t)b * stride + a] = -value;
       }
     }
+    if (!cache) releaseMinorWorkspace(&local);
   }
   return failure;
 }

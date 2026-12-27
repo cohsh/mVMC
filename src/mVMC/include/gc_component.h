@@ -63,6 +63,12 @@ int GCComponentProbe(int qpGlobal, int qpLocal, int ncur,
 int GCComponentGradient(int qpGlobal, int qpLocal, int ncur,
                         const int *eleIdx, double complex *gradient,
                         GCComponentCache *cache);
+/* Derivatives with respect to the upper triangle of the occupied Slater
+ * matrix. Both ensembles pass spin-orbital indices. A null cache selects
+ * temporary minor workspaces and requires no grand-canonical state. */
+int SlaterComponentCofactors(int qp, int ncur, const int *occupied,
+                             double complex *gradient, int stride,
+                             GCComponentCache *cache);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
 void GCComponentRecordOmpWork(enum GCComponentOmpPath path);
 void GCComponentOmpAuditTotal(enum GCComponentOmpPath path,
