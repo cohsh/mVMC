@@ -1,5 +1,6 @@
 from __future__ import print_function
 
+from regression import mpi_command
 import math
 import os
 import shutil
@@ -385,16 +386,6 @@ def write_fixture(workdir, mode=1, samples=60000, seed=93617, nstore=1,
                 namelist.append("      AnomalousG  anomalousg.def")
     write(os.path.join(workdir, "namelist.def"), "\n".join(namelist) + "\n")
     write_initial(workdir, parameters, None if vacuum else jastrow)
-
-
-def mpi_command(procs, command):
-    launcher = os.environ.get("MVMC_MPIEXEC")
-    if launcher:
-        return launcher.split() + ["-np", str(procs)] + command
-    executable = shutil.which("mpiexec") or shutil.which("mpirun")
-    if executable is None:
-        raise RuntimeError("MPI launcher not found")
-    return [executable, "-np", str(procs)] + command
 
 
 def run_binary(rootdir, workdir, procs=1, extra_env=None):

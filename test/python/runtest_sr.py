@@ -1,5 +1,6 @@
 from __future__ import print_function
 
+from regression import update_modpara
 import os
 import shutil
 import subprocess
@@ -22,26 +23,6 @@ def read_out(filename):
     else:
         array = array[:, 2:]
     return array.astype("float")
-
-
-def update_modpara(filename, values):
-    found = set()
-    lines = []
-    with open(filename) as f:
-        for line in f:
-            words = line.split()
-            if words and words[0] in values:
-                lines.append("{:<15} {}\n".format(words[0], values[words[0]]))
-                found.add(words[0])
-            else:
-                lines.append(line)
-
-    for key, value in values.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-
-    with open(filename, "w") as f:
-        f.writelines(lines)
 
 
 def run_vmc(bin_to_test, dry_bin_to_test, stdef, modpara_updates=None):

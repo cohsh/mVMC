@@ -1,53 +1,88 @@
-from __future__ import print_function
-
+"""Run a Standard, Expert or Lanczos fixture in a clean model directory."""
+import argparse
 import os
+from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 import numpy as np
 
-
-def read_out(filename):
-    # drop the first two columns
-    array = np.loadtxt(filename, dtype="float").astype("float")
-    return array
+from regression import prepare_expert, mpi_command
 
 
-if len(sys.argv) == 1:
-    print("usage: {} <model name>".format(sys.argv[0]))
-    sys.exit(-1)
+def read_vector(path):
+    values = np.loadtxt(path, dtype=float)
+    if values.ndim != 1 or values.size < 2 or not np.isfinite(values).all():
+        raise ValueError("Expected a finite vector with at least two entries in {}".format(path))
+    return values
 
-rootdir = os.getcwd()
-refdir = os.path.join(rootdir, "data", sys.argv[1])
-workdir = os.path.join(rootdir, "work", sys.argv[1])
-if os.path.exists(workdir):
-    shutil.rmtree(workdir)
-os.makedirs(workdir)
-os.chdir(workdir)
 
-bin_to_test = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
+def compare(output, refdir, mode, ranks):
+    lanczos = mode == "lanczos"
+    actual = read_vector(output / ("zvo_ls_out_001.dat" if lanczos else "zqp_opt.dat"))
+    suffix = "_Els.dat" if lanczos else ".dat"
+    expected = read_vector(refdir / ("ref_mean" + suffix))
+    spread = read_vector(refdir / ("ref_std" + suffix))
+    if expected.shape != spread.shape or np.any(spread < 0):
+        raise ValueError("Invalid reference uncertainties in {}".format(refdir))
+    if actual.size % 3 or (lanczos and actual.size != 3):
+        raise ValueError("Incomplete output record in {}".format(output))
+    if mode == "expert" and ranks > 1:
+        # The Expert MPI smoke fixture has a serial reference.
+        if abs(actual[0] - expected[0]) >= max(1e-8, 0.01 * abs(expected[0])):
+            raise AssertionError("MPI energy mismatch: {} vs {}".format(actual[0], expected[0]))
+        return
+    # The first two entries are Re/Im energy or Lanczos energy and variance.
+    delta = np.abs(actual[:2] - expected[:2])
+    if np.any((delta >= 3 * spread[:2]) & (delta >= 1e-8)):
+        raise AssertionError("Observed {}, expected {} with spread {}".format(
+            actual[:2], expected[:2], spread[:2]))
 
-command = [bin_to_test, "-s", os.path.join(refdir, "StdFace.def")]
-initial = os.path.join(refdir, "initial.def")
-if os.path.isfile(initial):
-    command.append(initial)
-result = subprocess.call(command)
-if result != 0:
-    sys.exit(result)
 
-array_calc = read_out("./output/zqp_opt.dat")[0:2]
-ref_ave = read_out("%s/ref/ref_mean.dat" % refdir)[0:2]
-ref_std = read_out("%s/ref/ref_std.dat" % refdir)[0:2]
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model")
+    parser.add_argument("--mode", choices=("standard", "expert", "lanczos"), default="standard")
+    parser.add_argument("--ranks", type=int, default=1)
+    args = parser.parse_args()
+    if args.ranks < 1 or Path(args.model).name != args.model or args.model in ("", ".", ".."):
+        parser.error("Expected a model name and a positive rank count")
+    root = Path.cwd()
+    data = root / "data" / args.model
+    work = root / "work" / args.model
+    if args.mode == "expert":
+        command = prepare_expert(data, work, ranks=args.ranks)
+    else:
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        definition = data / "StdFace.def"
+        if args.ranks > 1:
+            # The Standard MPI reference distributions are from one chain.
+            # Split its projection and sample work without multiplying the
+            # number of chains, draws or samples contributing to each step.
+            source = definition.read_text()
+            definition = work / "StdFace.def"
+            definition.write_text(source + "\nNSplitSize = {}\n".format(args.ranks))
+        command = [str(root.parents[1] / "src/mVMC/vmc.out"), "-s", str(definition)]
+        initial = data / ("zqp_opt.dat" if args.mode == "lanczos" else "initial.def")
+        if args.mode == "lanczos" or initial.is_file():
+            command.append(str(initial))
+        if args.ranks > 1:
+            command = mpi_command(args.ranks, command)
+    if args.ranks > 1:
+        result = subprocess.run(command, cwd=str(work), stdout=subprocess.PIPE,
+                                env=dict(os.environ, MVMC_TEST_REPORT_SIZE="1"),
+                                universal_newlines=True)
+        print(result.stdout, end="")
+        result.check_returncode()
+        sizes = [line for line in result.stdout.splitlines() if line.startswith("MVMC_MPI_SIZE ")]
+        if sizes != ["MVMC_MPI_SIZE {}".format(args.ranks)]:
+            raise AssertionError("Expected {} MPI ranks, observed {}".format(args.ranks, sizes))
+    else:
+        subprocess.check_call(command, cwd=str(work))
+    compare(work / "output", data / "ref", args.mode, args.ranks)
 
-if not (np.isfinite(array_calc).all() and np.isfinite(ref_ave).all()
-        and np.isfinite(ref_std).all()):
-    sys.exit("Nonfinite value in the calculated or reference observables")
 
-result = 0
-for diff, s in zip(array_calc - ref_ave, ref_std):
-    diff = abs(diff)
-    if diff >= 3 * s and diff >= 1e-8:
-        result = -1
-
-sys.exit(result)
+if __name__ == "__main__":
+    main()

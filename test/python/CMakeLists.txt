@@ -1,3 +1,4 @@
+configure_file(regression.py regression.py COPYONLY)
 foreach(seam_script bf_seam_phase_tool.py bf_seam_oracle.py test_bf_seam_oracle.py runtest_bf_seam_kernel.py)
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/${seam_script} DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 endforeach()
@@ -45,9 +46,6 @@ if(MPI_FOUND)
     set_tests_properties(BackFlow_Seam_Input_Reader_mpi PROPERTIES ENVIRONMENT "MVMC_MPI_PROCS=2")
 endif()
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_mode1.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_mpi.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_expert.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_invalid_expert.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/test_gc_failure_validation.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 add_test(NAME GC_FailureValidator
@@ -80,7 +78,6 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_qp_split.py DESTINATION ${CMAKE_BI
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_UHF.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/test_UHF_InterAll.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_expert_phys.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_expert_mpi.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_doublon_only.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_reweight.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_rescale.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
@@ -209,26 +206,14 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_real_rbm.py DESTINATION ${CMAKE_BI
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_output_dir.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/runtest_greenr2k.py DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 
-function(add_python_vmc_test model)
-    add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest.py ${model})
-    set_tests_properties(${model} PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python")
-endfunction(add_python_vmc_test)
-
-function(add_python_vmc_test_mode1 model)
-    add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest_mode1.py ${model})
-    set_tests_properties(${model} PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python")
-endfunction(add_python_vmc_test_mode1)
-
-function(add_python_vmc_test_mpi model)
-    add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest_mpi.py ${model})
-    set_tests_properties(${model} PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python")
-    set_property(TEST ${model} APPEND PROPERTY LABELS requires_mpi)
-endfunction(add_python_vmc_test_mpi)
-
-function(add_python_vmc_test_expert model)
-    add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest_expert.py ${model})
-    set_tests_properties(${model} PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python")
-endfunction(add_python_vmc_test_expert)
+function(add_python_vmc_test model mode ranks)
+    add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest.py ${model}
+             --mode ${mode} --ranks ${ranks})
+    if(ranks GREATER 1)
+        set_tests_properties(${model} PROPERTIES PROCESSORS ${ranks} LABELS requires_mpi
+            ENVIRONMENT "MVMC_MPIEXEC=${MPIEXEC_EXECUTABLE};MVMC_MPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}")
+    endif()
+endfunction()
 
 set(POWER_LANCZOS_INDEPENDENT_EXPECTATION)
 if(PFAFFIAN_BLOCKED)
@@ -430,12 +415,6 @@ function(add_python_vmc_test_expert_phys_mpi test_name model)
     add_test(NAME ${test_name} COMMAND ${PYTHON_EXECUTABLE} runtest_expert_phys.py ${model})
     set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;MVMC_MPI_PROCS=2")
 endfunction(add_python_vmc_test_expert_phys_mpi)
-
-function(add_python_vmc_test_expert_mpi model)
-    add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest_expert_mpi.py ${model})
-    set_tests_properties(${model} PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python")
-    set_property(TEST ${model} APPEND PROPERTY LABELS requires_mpi)
-endfunction(add_python_vmc_test_expert_mpi)
 
 function(add_python_vmc_test_doublon_only model)
     add_test(NAME ${model} COMMAND ${PYTHON_EXECUTABLE} runtest_doublon_only.py ${model})
@@ -996,21 +975,21 @@ set(python_test_uhf_model
 
 
 foreach(model ${python_test_vmc_model})
-    add_python_vmc_test(${model})
+    add_python_vmc_test(${model} standard 1)
 endforeach(model)
 set_tests_properties(HubbardTetragonal_MomentumProjection PROPERTIES
     FIXTURES_SETUP lanczos2_projection_input)
 
 foreach(model ${python_test_vmc_model_mpi})
-    add_python_vmc_test(${model})
+    add_python_vmc_test(${model} standard 4)
 endforeach(model)
 
 foreach(model ${python_test_vmc_model_mode1})
-    add_python_vmc_test_mode1(${model})
+    add_python_vmc_test(${model} lanczos 1)
 endforeach(model)
 
 foreach(model ${python_test_vmc_model_expert})
-    add_python_vmc_test_expert(${model})
+    add_python_vmc_test(${model} expert 1)
 endforeach(model)
 
 add_python_vmc_test_reweight(GeneralRBM_cmp_reweight GeneralRBM_cmp)
@@ -1032,7 +1011,7 @@ if(MPI_FOUND AND MPIEXEC_EXECUTABLE)
 endif()
 
 foreach(model ${python_test_vmc_model_expert_mpi})
-    add_python_vmc_test_expert_mpi(${model})
+    add_python_vmc_test(${model} expert 2)
 endforeach(model)
 
 foreach(output_dir_case nested absolute mixedcase data_limit para_limit
@@ -2538,13 +2517,18 @@ add_test(NAME BackFlow_MultiQP_PhysicalCovariance_AP
 set_tests_properties(BackFlow_MultiQP_PhysicalCovariance_AP PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_BF_TEST_WORK_SUFFIX=_BackFlow_MultiQP_PhysicalCovariance_AP")
 add_test(NAME BackFlow_SingleQP_NonIdentity_CanonicalFallback
          COMMAND ${PYTHON_EXECUTABLE} runtest_bf.py BackFlow_Optimization_Complex_MultiQP --compare-proj-bf-finite-diff --use-nonidentity-init --reverse-projection-order --use-single-projection-row --check-multiqp-full-rebuild)
-set_tests_properties(BackFlow_SingleQP_NonIdentity_CanonicalFallback PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_BF_TEST_WORK_SUFFIX=_BackFlow_SingleQP_NonIdentity_CanonicalFallback")
 add_test(NAME BackFlow_SingleQP_AP_LegacyPath
          COMMAND ${PYTHON_EXECUTABLE} runtest_bf.py BackFlow_Optimization_Complex_MultiQP --compare-proj-bf-finite-diff --use-nonidentity-init --use-ap-projection --use-single-projection-row --check-bf-legacy-route)
-set_tests_properties(BackFlow_SingleQP_AP_LegacyPath PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_BF_TEST_WORK_SUFFIX=_BackFlow_SingleQP_AP_LegacyPath")
 add_test(NAME BackFlow_SingleQP_AP_CanonicalFallback
          COMMAND ${PYTHON_EXECUTABLE} runtest_bf.py BackFlow_Optimization_Complex_MultiQP --compare-proj-bf-finite-diff --use-nonidentity-init --use-ap-projection --use-single-projection-row --check-multiqp-full-rebuild)
-set_tests_properties(BackFlow_SingleQP_AP_CanonicalFallback PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_BF_FORCE_CANONICAL_NONFSZ=1;MVMC_BF_TEST_WORK_SUFFIX=_BackFlow_SingleQP_AP_CanonicalFallback")
+foreach(case NonIdentity_CanonicalFallback AP_LegacyPath AP_CanonicalFallback)
+    set(test_name "BackFlow_SingleQP_${case}")
+    set_tests_properties(${test_name} PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/test/python;OMP_NUM_THREADS=1;MVMC_BF_TEST_WORK_SUFFIX=_${test_name}")
+    if(case STREQUAL "AP_CanonicalFallback")
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT MVMC_BF_FORCE_CANONICAL_NONFSZ=1)
+    endif()
+endforeach()
 add_python_vmc_test_bf_projection_variants(BackFlow_MultiQP_OrderInvariant_PBC pbc)
 add_python_vmc_test_bf_projection_variants(BackFlow_MultiQP_OrderInvariant_AP_Mutation ap)
 add_test(NAME BackFlow_MultiQP_Green1_PBC_Complex

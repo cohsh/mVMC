@@ -27,6 +27,7 @@ Tolerances are the frozen plan values (fixture-policy):
 """
 from __future__ import print_function
 
+from regression import mpi_command
 import argparse
 import cmath
 import math
@@ -350,7 +351,7 @@ def run_probe(probe, case, workdir, nproc):
     write_probe_input(case, source)
     command = [probe, str(source), str(target)]
     if nproc > 1:
-        command = ["mpirun", "-np", str(nproc)] + command
+        command = mpi_command(nproc, command)
     done = subprocess.run(command, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, timeout=180)
     (work / (case["name"] + ".process.log")).write_text(done.stdout)
@@ -1021,20 +1022,11 @@ def write_namelist(work, names):
         "".join("%16s  %s\n" % (key, path) for key, path in names))
 
 
-def mpi_prefix(nproc):
-    launcher = os.environ.get("MVMC_MPIEXEC") or shutil.which("mpiexec") \
-        or shutil.which("mpirun")
-    if not launcher:
-        raise CheckFailure("MPI launcher not found")
-    flag = os.environ.get("MVMC_MPIEXEC_NUMPROC_FLAG") or "-np"
-    return [launcher, flag, str(nproc)]
-
-
 def run_vmc(vmc, workdir, nproc=1, env=None, timeout=None, options=()):
     command = [os.path.abspath(vmc)] + list(options) + [
         "-e", "namelist.def", "initial.def"]
     if nproc > 1:
-        command = mpi_prefix(nproc) + command
+        command = mpi_command(nproc, command)
     if timeout is None:
         timeout = MPI_TIMEOUT if nproc > 1 else SERIAL_TIMEOUT
     environment = dict(os.environ, OMP_NUM_THREADS="1",

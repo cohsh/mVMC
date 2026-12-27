@@ -1,19 +1,13 @@
 from __future__ import print_function
 
+from regression import prepare_expert
 import math
 import os
-import shutil
 import subprocess
 import sys
 
 
 TOL = 1.0e-8
-
-
-def copy_defs(src, dst):
-    for fn in os.listdir(src):
-        if fn.endswith(".def"):
-            shutil.copy(os.path.join(src, fn), os.path.join(dst, fn))
 
 
 def parse_complex_rows(path, nidx):
@@ -97,20 +91,8 @@ def main():
     rootdir = os.getcwd()
     refdir = os.path.join(rootdir, "data", model)
     workdir = os.path.join(rootdir, "work", model)
-    if os.path.exists(workdir):
-        shutil.rmtree(workdir)
-    os.makedirs(workdir)
+    cmd = prepare_expert(refdir, workdir, ranks=os.environ.get("MVMC_MPI_PROCS"))
     os.chdir(workdir)
-
-    copy_defs(refdir, workdir)
-
-    bin_to_test = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    cmd = [bin_to_test, "-e", "namelist.def"]
-    if os.path.exists("initial.def"):
-        cmd.append("initial.def")
-    mpi_procs = os.environ.get("MVMC_MPI_PROCS")
-    if mpi_procs:
-        cmd = ["mpirun", "-np", mpi_procs] + cmd
     result = subprocess.call(cmd)
     if result != 0:
         return result

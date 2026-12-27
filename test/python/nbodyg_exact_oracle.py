@@ -1,11 +1,11 @@
 from __future__ import print_function
 
+from regression import mpi_command
 import glob
 import itertools
 import math
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -34,20 +34,6 @@ def validated_work_suffix():
     if suffix and re.fullmatch(r"_[A-Za-z0-9_.-]+", suffix) is None:
         raise ValueError("invalid MVMC_BF_NBODY_TEST_WORK_SUFFIX")
     return suffix
-
-
-def mpi_command(mpi_procs, command):
-    configured = os.environ.get("MVMC_MPIEXEC")
-    if configured:
-        launcher = shlex.split(configured)
-    else:
-        executable = shutil.which("mpiexec") or shutil.which("mpirun")
-        if executable is None:
-            raise RuntimeError("MPI launcher was not found")
-        launcher = [executable]
-    if not launcher:
-        raise ValueError("MVMC_MPIEXEC must name an MPI launcher")
-    return launcher + ["-np", str(mpi_procs)] + command
 
 
 def pfaffian(mat):

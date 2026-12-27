@@ -17,9 +17,9 @@ modes zqp_opt.dat still equals initial.def (no parameter update).
 Set MVMC_MPI_PROCS to run through mpirun.
 """
 
+from regression import prepare_expert
 import os
 import re
-import shutil
 import subprocess
 import sys
 
@@ -37,24 +37,6 @@ WARNING = "SR-CG has no active variational parameter"
 CRASH = re.compile(
     r"AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|"
     r"runtime error:|Segmentation fault|Bus error|core dumped|BLAS error")
-
-
-def update_modpara(filename, updates):
-    found = set()
-    lines = []
-    with open(filename) as f:
-        for line in f:
-            words = line.split()
-            if words and words[0] in updates:
-                lines.append("{:<15} {}\n".format(words[0], updates[words[0]]))
-                found.add(words[0])
-            else:
-                lines.append(line)
-    for key, value in updates.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-    with open(filename, "w") as f:
-        f.writelines(lines)
 
 
 def read_values(path):
@@ -100,21 +82,8 @@ def main():
     workdir = os.path.join(
         workroot, "srcg_no_active_{}{}_{}".format(
             mode, "_mpi" if mpi_procs else "", os.getpid()))
-    if os.path.exists(workdir):
-        shutil.rmtree(workdir)
-    os.makedirs(workdir)
-    for fn in os.listdir(refdir):
-        if fn.endswith(".def"):
-            shutil.copy(os.path.join(refdir, fn), os.path.join(workdir, fn))
+    command = prepare_expert(refdir, workdir, updates, mpi_procs)
     os.chdir(workdir)
-    update_modpara("modpara.def", updates)
-
-    bin_to_test = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    command = [bin_to_test, "-e", "namelist.def"]
-    if os.path.exists("initial.def"):
-        command.append("initial.def")
-    if mpi_procs:
-        command = ["mpirun", "-np", mpi_procs] + command
     proc = subprocess.run(command, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True)
     with open("run.log", "w") as f:

@@ -1,4 +1,4 @@
-"""Exercise both regression drivers with controlled solver output."""
+"""Exercise regression drivers with controlled solver output."""
 import os
 from pathlib import Path
 import subprocess
@@ -13,9 +13,12 @@ def main():
         wd = root / "test/python"
         refs = wd / "data/probe/ref"
         refs.mkdir(parents=True)
-        row = " ".join(["1"] * 10) + "\n"
+        (refs.parent / "StdFace.def").touch()
+        row = " ".join(["1"] * 12) + "\n"
         (refs / "ref_mean.dat").write_text(row)
-        (refs / "ref_std.dat").write_text(" ".join(["0.01"] * 10) + "\n")
+        (refs / "ref_std.dat").write_text(" ".join(["0.01"] * 12) + "\n")
+        (refs / "ref_mean_Els.dat").write_text("1 1 1\n")
+        (refs / "ref_std_Els.dat").write_text("0.01 0.01 0.01\n")
         (root / "equal.dat").write_text(row)
         solver = root / "src/mVMC/vmc.out"
         solver.parent.mkdir(parents=True)
@@ -23,6 +26,7 @@ def main():
             '#!/bin/sh\n'
             'mkdir -p output || exit 1\n'
             'cp "$PROBE_DATA" output/zqp_opt.dat || exit 1\n'
+            'head -n 1 "$PROBE_DATA" | cut -d " " -f 1-3 > output/zvo_ls_out_001.dat\n'
             'case "$2" in\n'
             '  */StdFace_CG.def) cp "$PROBE_CONTROL" output/zqp_opt.dat ;;\n'
             'esac\n'
@@ -30,13 +34,40 @@ def main():
         solver.chmod(0o755)
         env = dict(os.environ, PROBE_DATA=str(root / "probe.dat"),
                    PROBE_CONTROL=str(root / "equal.dat"))
-        for value, should_pass in [("1", True), ("3", False), ("nan", False), ("inf", False)]:
-            (root / "probe.dat").write_text(" ".join([value] * 10) + "\n")
-            for name in ("runtest.py", "runtest_sr.py"):
-                run = subprocess.run([sys.executable, str(drivers / name), "probe"],
-                                     cwd=str(wd), env=env)
-                if (run.returncode == 0) != should_pass:
-                    raise AssertionError("{} with {} returned {}".format(name, value, run.returncode))
+        launcher = root / "launcher"
+        launcher.write_text(
+            '#!/bin/sh\n'
+            'test "$1" = "-n" && test "$2" = 4 || exit 2\n'
+            'echo "MVMC_MPI_SIZE ${PROBE_SIZE:-$2}"\n'
+            'shift 2\nexec "$@"\n'
+        )
+        launcher.chmod(0o755)
+        env.update(MVMC_MPIEXEC=str(launcher), MVMC_MPIEXEC_NUMPROC_FLAG="-n")
+
+        def check(args, success, **extra):
+            run = subprocess.run([sys.executable, str(drivers / args[0]), "probe"] + args[1:],
+                                 cwd=str(wd), env=dict(env, **extra),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if (run.returncode == 0) != success:
+                raise AssertionError((args, run.returncode, run.stdout))
+
+        probe = root / "probe.dat"
+        mpi = ["runtest.py", "--ranks", "4"]
+        for value in ("1", "3", "nan", "inf"):
+            probe.write_text(" ".join([value] * 12) + "\n")
+            for args in (["runtest.py"], ["runtest_sr.py"], mpi,
+                         ["runtest.py", "--mode", "expert"],
+                         ["runtest.py", "--mode", "lanczos"]):
+                check(args, value == "1")
+        probe.write_text(row)
+        check(mpi, False, PROBE_SIZE="1")
+        for broken in ("1", "1 1", "1 1 nan", "1 1 1\n1 1 1"):
+            probe.write_text(broken + "\n")
+            check(["runtest.py"], False)
+        probe.write_text(row)
+        for broken in ("nan 1", "1 -1", "1"):
+            (refs / "ref_std.dat").write_text(broken + "\n")
+            check(["runtest.py"], False)
 
 
 if __name__ == "__main__":

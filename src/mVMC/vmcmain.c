@@ -1111,6 +1111,11 @@ int main(int argc, char* argv[])
 
   MPI_Comm_rank(comm0, &rank0);
   MPI_Comm_size(comm0, &size0);
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  /* Distinguish a real MPI group from multiple singleton launches. */
+  if (rank0 == 0 && getenv("MVMC_TEST_REPORT_SIZE") != NULL)
+    printf("MVMC_MPI_SIZE %d\n", size0);
+#endif
   StopTimer(10);
   /*
    Standard mode: generating input files

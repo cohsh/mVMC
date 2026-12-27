@@ -1,19 +1,13 @@
 from __future__ import print_function
 
+from regression import prepare_expert
 import math
 import os
-import shutil
 import subprocess
 import sys
 
 
 TOL = 1.0e-10
-
-
-def copy_def_files(srcdir, dstdir):
-    for name in os.listdir(srcdir):
-        if name.endswith(".def"):
-            shutil.copy(os.path.join(srcdir, name), os.path.join(dstdir, name))
 
 
 def force_complex_orbital(filename):
@@ -65,21 +59,10 @@ def main():
         workdir += "_complex"
     if mpi_procs:
         workdir += "_mpi{}".format(mpi_procs)
-    if os.path.exists(workdir):
-        shutil.rmtree(workdir)
-    os.makedirs(workdir)
+    cmd = prepare_expert(refdir, workdir, ranks=mpi_procs)
     os.chdir(workdir)
-
-    copy_def_files(refdir, workdir)
     if force_complex:
         force_complex_orbital("orbitalidx.def")
-
-    bin_to_test = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmc.out")
-    cmd = [bin_to_test, "-e", "namelist.def"]
-    if os.path.exists("initial.def"):
-        cmd.append("initial.def")
-    if mpi_procs:
-        cmd = ["mpirun", "-np", mpi_procs] + cmd
     proc = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,

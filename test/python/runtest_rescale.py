@@ -1,5 +1,6 @@
 from __future__ import print_function
 
+from regression import copy_defs, update_modpara
 import os
 import shutil
 import subprocess
@@ -33,32 +34,6 @@ def read_out(filename):
     return array.astype("float")
 
 
-def update_modpara(filename, values):
-    found = set()
-    lines = []
-    with open(filename) as f:
-        for line in f:
-            words = line.split()
-            if words and words[0] in values:
-                lines.append("{:<15} {}\n".format(words[0], values[words[0]]))
-                found.add(words[0])
-            else:
-                lines.append(line)
-
-    for key, value in values.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-
-    with open(filename, "w") as f:
-        f.writelines(lines)
-
-
-def copy_def_files(srcdir, dstdir):
-    for name in os.listdir(srcdir):
-        if name.endswith(".def"):
-            shutil.copy(os.path.join(srcdir, name), os.path.join(dstdir, name))
-
-
 if len(sys.argv) == 1:
     print("usage: {} <model name>".format(sys.argv[0]))
     sys.exit(-1)
@@ -76,7 +51,7 @@ dry_bin_to_test = os.path.join(rootdir, "..", "..", "src", "mVMC", "vmcdry.out")
 
 if sys.argv[1] in SMOKE_MODELS:
     # expert-mode smoke test: the run must finish without SR-CG abort
-    copy_def_files(refdir, ".")
+    copy_defs(refdir, ".")
     update_modpara("modpara.def", SMOKE_MODELS[sys.argv[1]])
     result = subprocess.call([bin_to_test, "-e", "namelist.def"])
     if result != 0:
