@@ -29,89 +29,10 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifndef _PFUDATE_SRC
 #define _PFUDATE_SRC
 
-/* Calculate new pfaffian. The ma-th electron with spin s hops. */
-void CalculateNewPfM(const int ma, const int s, double complex *pfMNew, const int *eleIdx,
-                     const int qpStart, const int qpEnd) {
-  #pragma procedure serial
-  const int qpNum = qpEnd-qpStart;
-  const int msa = ma+s*Ne;
-  const int rsa = eleIdx[msa] + s*Nsite;
-
-  int qpidx;
-  int msj,rsj;
-  const double complex *sltE_a; /* update elements of msa-th row */
-  const double complex *invM_a;
-  double complex ratio;
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-  const int ne = Ne;
-
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    sltE_a = SlaterElm + (qpidx+qpStart)*Nsite2*Nsite2 + rsa*Nsite2;
-    invM_a = InvM + qpidx*Nsize*Nsize + msa*Nsize;
-
-    ratio = 0.0;
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=0;msj<ne;msj++) {
-      rsj = eleIdx[msj];
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=ne;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + Nsite;
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-
-    pfMNew[qpidx] = -ratio*PfM[qpidx];
-  }
-
-  return;
-}
-
-/* thread parallel version of CalculateNewPfM */
-void CalculateNewPfM2(const int ma, const int s, double complex *pfMNew, const int *eleIdx,
-                     const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  const int msa = ma+s*Ne;
-  const int rsa = eleIdx[msa] + s*Nsite;
-
-  int qpidx;
-  int msj,rsj;
-  const double complex *sltE_a; /* update elements of msa-th row */
-  const double complex *invM_a;
-  double complex ratio;
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-  const int ne = Ne;
-
-  #pragma omp parallel for default(shared)        \
-    private(qpidx,msj,sltE_a,invM_a,ratio,rsj)
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    sltE_a = SlaterElm + (qpidx+qpStart)*Nsite2*Nsite2 + rsa*Nsite2;
-    invM_a = InvM + qpidx*Nsize*Nsize + msa*Nsize;
-
-    ratio = 0.0;
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=0;msj<ne;msj++) {
-      rsj = eleIdx[msj];
-      ratio += invM_a[msj] * sltE_a[rsj];
-      //printf("DEBUG:msj=%d rsj=%d: invM=%lf %lf : slt=%lf %lf \n",msj,rsj,creal(invM_a[msj]),cimag(invM_a[msj]),creal(sltE_a[rsj]),cimag(sltE_a[rsj]));
-    }
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=ne;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + Nsite;
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-
-    pfMNew[qpidx] = -ratio*PfM[qpidx];
-  }
-
-  return;
-}
+#include "pfupdate_two_fcmp.h"
+#define MVMC_PROPOSAL_REAL 0
+#include "classic_pfaffian_proposal.h"
+#undef MVMC_PROPOSAL_REAL
 
 /* Update PfM and InvM. The ma-th electron with spin s hops to site ra=eleIdx[msi] */
 void UpdateMAll(const int ma, const int s, const int *eleIdx,

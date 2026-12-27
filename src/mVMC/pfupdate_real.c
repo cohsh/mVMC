@@ -36,88 +36,10 @@ void updateMAll_child_real(const int ma, const int s, const int *eleIdx,
                       const int qpStart, const int qpEnd, const int qpidx,
                       double *vec1, double *vec2);
 
-/* Calculate new pfaffian. The ma-th electron with spin s hops. */
-void CalculateNewPfM_real(const int ma, const int s, double *pfMNew_real, const int *eleIdx,
-                     const int qpStart, const int qpEnd) {
-  #pragma procedure serial
-  const int qpNum = qpEnd-qpStart;
-  const int msa = ma+s*Ne;
-  const int rsa = eleIdx[msa] + s*Nsite;
-
-  int qpidx;
-  int msj,rsj;
-  const double *sltE_a; /* update elements of msa-th row */
-  const double *invM_a;
-  double ratio;
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-  const int ne = Ne;
-
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    sltE_a = SlaterElm_real + (qpidx+qpStart)*Nsite2*Nsite2 + rsa*Nsite2;
-    invM_a = InvM_real + qpidx*Nsize*Nsize + msa*Nsize;
-
-    ratio = 0.0;
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=0;msj<ne;msj++) {
-      rsj = eleIdx[msj];
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=ne;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + Nsite;
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-
-    pfMNew_real[qpidx] = -ratio*PfM_real[qpidx];
-  }
-
-  return;
-}
-
-/* thread parallel version of CalculateNewPfM */
-void CalculateNewPfM2_real(const int ma, const int s, double *pfMNew_real, const int *eleIdx,
-                     const int qpStart, const int qpEnd) {
-  const int qpNum = qpEnd-qpStart;
-  const int msa = ma+s*Ne;
-  const int rsa = eleIdx[msa] + s*Nsite;
-
-  int qpidx;
-  int msj,rsj;
-  const double *sltE_a; /* update elements of msa-th row */
-  const double *invM_a;
-  double ratio;
-
-  /* optimization for Kei */
-  const int nsize = Nsize;
-  const int ne = Ne;
-
-  #pragma omp parallel for default(shared)        \
-    private(qpidx,msj,sltE_a,invM_a,ratio,rsj)
-  #pragma loop noalias
-  for(qpidx=0;qpidx<qpNum;qpidx++) {
-    sltE_a = SlaterElm_real + (qpidx+qpStart)*Nsite2*Nsite2 + rsa*Nsite2;
-    invM_a = InvM_real + qpidx*Nsize*Nsize + msa*Nsize;
-
-    ratio = 0.0;
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=0;msj<ne;msj++) {
-      rsj = eleIdx[msj];
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-    #pragma omp simd private(rsj) reduction(+:ratio)
-    for(msj=ne;msj<nsize;msj++) {
-      rsj = eleIdx[msj] + Nsite;
-      ratio += invM_a[msj] * sltE_a[rsj];
-    }
-
-    pfMNew_real[qpidx] = -ratio*PfM_real[qpidx];
-  }
-
-  return;
-}
+#include "pfupdate_two_real.h"
+#define MVMC_PROPOSAL_REAL 1
+#include "classic_pfaffian_proposal.h"
+#undef MVMC_PROPOSAL_REAL
 
 /* Update PfM_real and InvM_real. The ma-th electron with spin s hops to site ra=eleIdx[msi] */
 void UpdateMAll_real(const int ma, const int s, const int *eleIdx,

@@ -41,9 +41,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifndef _SRC_LOCGRN_REAL
 #define _SRC_LOCGRN_REAL
 
-double calculateNewPfMN_real_child(const int qpidx, const int n, const int *msa, const int *rsa,
-                                   const int *eleIdx, double *buffer);
-
 /* Calculate 1-body Green function <CisAjs> */
 /* buffer size = NQPFull */
 double  GreenFunc1_real(const int ri, const int rj, const int s, const double ip,
@@ -329,7 +326,8 @@ double GreenFuncN_real(const int n, int *rsi, int *rsj, const double  ip,
 
   /* calculateNewPfM */
   for(qpidx=0;qpidx<NQPFull;qpidx++) {
-    pfMNew[qpidx] = calculateNewPfMN_real_child(qpidx,n,msj,rsj,eleIdx,bufV);
+    pfMNew[qpidx] = ClassicProposalComponent_real(
+        qpidx, qpidx, eleIdx, n, msj, bufV, NULL);
   }
   z = CalculateIP_real(pfMNew, 0, NQPFull, MPI_COMM_SELF);
 
@@ -344,111 +342,5 @@ double GreenFuncN_real(const int n, int *rsi, int *rsj, const double  ip,
 
   return x*z/ip;
 }
-
-///* msa[k]-th electron hops from rsa[k] to eleIdx[msa[k]] */
-///* buffer size = n*Nsize */
-double calculateNewPfMN_real_child(const int qpidx, const int n, const int *msa, const int *rsa,
-                              const int *eleIdx, double *buffer) {
-  const int nsize = Nsize;
-  const int n2 = 2*n;
-  const double  *sltE;
-  const double  *sltE_k;
-  const double  *invM;
-  const double  *invM_i, *invM_k, *invM_l;
-
-  double  *vec; /* vec[n][nsize] */
-  double  *vec_k, *vec_l;
-  double  mat[n2*n2]; /* mat[n2][n2] */
-  double  *mat_k;
-  double sgn;
-
-  int rsi,rsk,msi,msj,k,l;
-  double val,tmp;
-
-  /* for DSKPFA */
-  char uplo='U', mthd='P';
-  int nn,lda,info=0;
-  double pfaff;
-  int iwork[n2];
-  double work[n2*n2]; /* [n2][n2] */
-  int lwork = n2*n2;
-  nn=lda=n2;
-
-  sltE = SlaterElm_real + qpidx*Nsite2*Nsite2;
-  invM = InvM_real + qpidx*Nsize*Nsize;
-
-  vec = buffer; /* n*nsize */
-
-  #pragma loop noalias
-  for(k=0;k<n;k++) {
-    rsk = eleIdx[msa[k]] + (msa[k]/Ne)*Nsite;
-    sltE_k = sltE + rsk*Nsite2;
-    vec_k = vec + k*nsize;
-    #pragma loop norecurrence
-    for(msi=0;msi<nsize;msi++) {
-      rsi = eleIdx[msi] + (msi/Ne)*Nsite;
-      vec_k[msi] = sltE_k[rsi];
-    }
-  }
-
-  /* X_kl */
-  for(k=0;k<n;k++) {
-    mat_k = mat + n2*k;
-    vec_k = vec + k*nsize;
-    for(l=k+1;l<n;l++) {
-      vec_l = vec + l*nsize;
-      val = 0.0;
-      for(msi=0;msi<nsize;msi++) {
-        invM_i = invM + msi*nsize;
-        tmp = 0.0;
-        for(msj=0;msj<nsize;msj++) {
-          tmp += invM_i[msj] * vec_l[msj];
-        }
-        val += tmp * vec_k[msi];
-      }
-      mat_k[l] = val + vec_k[msa[l]];
-    }
-  }
-
-  /* Y_kl */
-  for(k=0;k<n;k++) {
-    mat_k = mat + n2*k + n;
-    vec_k = vec + k*nsize;
-    for(l=0;l<n;l++) {
-      invM_l = invM + msa[l]*nsize;
-      val = 0.0;
-      for(msi=0;msi<nsize;msi++) {
-        val += vec_k[msi] * invM_l[msi];
-      }
-      mat_k[l] = val;
-    }
-  }
-
-  /* Z_kl */
-  for(k=0;k<n;k++) {
-    mat_k = mat + n2*(k+n) + n;
-    invM_k = invM + msa[k]*nsize;
-    for(l=k+1;l<n;l++) {
-      mat_k[l] = invM_k[msa[l]];
-    }
-  }
-
-  #pragma loop noalias
-  for(k=0;k<n2;k++) {
-    #pragma loop norecurrence
-    for(l=0;l<k;l++) {
-      mat[n2*k + l] = -mat[n2*l + k]; /* transpose */
-    }
-    mat[n2*k + k] = 0.0; /* diagonal elements */
-  }
-
-  /* calculate Pf M */
-  M_DSKPFA(&uplo, &mthd, &nn, mat, &lda, &pfaff, iwork, work, &lwork, &info);
-
-  sgn = ( (n*(n-1)/2)%2==0 ) ? 1.0 : -1.0;
-
-  return sgn * pfaff * PfM_real[qpidx];
-}
-
 
 #endif

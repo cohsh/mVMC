@@ -32,6 +32,7 @@ extern void CalculateNewPfMTwo2_real(
     int, int, int, int, double *, const int *, int, int);
 extern void CalculateNewPfMTwo2_fcmp(
     int, int, int, int, double complex *, const int *, int, int);
+extern void test_classic_three_rows(int, int, const int *, double *, double complex *);
 
 static int failure_count = 0;
 
@@ -92,6 +93,39 @@ static void fill_slater(int qp_total, int nsize) {
   }
 }
 
+static void allocate_matrices(int qp_total, size_t matrix_count, size_t slater_count,
+                              size_t mirrors, double **real, double complex **z) {
+  NQPFull = qp_total;
+  SlaterElm_real = (double *)calloc(slater_count, sizeof(*SlaterElm_real));
+  InvM_real = (double *)calloc(matrix_count, sizeof(*InvM_real));
+  PfM_real = (double *)calloc((size_t)qp_total, sizeof(*PfM_real));
+  SlaterElm = (double complex *)calloc(slater_count, sizeof(*SlaterElm));
+  InvM = (double complex *)calloc(matrix_count, sizeof(*InvM));
+  PfM = (double complex *)calloc((size_t)qp_total, sizeof(*PfM));
+  if (!SlaterElm_real || !InvM_real || !PfM_real || !SlaterElm || !InvM || !PfM)
+    exit(EXIT_FAILURE);
+  if (mirrors) {
+    *real = calloc(mirrors, sizeof(**real));
+    *z = calloc(mirrors, sizeof(**z));
+    if (!*real || !*z) exit(EXIT_FAILURE);
+  }
+}
+
+static void free_matrices(void) {
+  free(PfM);
+  free(InvM);
+  free(SlaterElm);
+  free(PfM_real);
+  free(InvM_real);
+  free(SlaterElm_real);
+  PfM = NULL;
+  InvM = NULL;
+  SlaterElm = NULL;
+  PfM_real = NULL;
+  InvM_real = NULL;
+  SlaterElm_real = NULL;
+}
+
 static void run_ab(int qp_total, int nsize, const int *ele_idx) {
   const double complex real_weights[4] = {1.0, 1.0, 1.0, 1.0};
   const double complex complex_weights[4] = {1.0, 1.0, 1.0, 1.0};
@@ -106,25 +140,7 @@ static void run_ab(int qp_total, int nsize, const int *ele_idx) {
       (size_t)qp_total * (size_t)Nsite2 * (size_t)Nsite2;
   size_t index;
 
-  NQPFull = qp_total;
-  SlaterElm_real = (double *)calloc(slater_count, sizeof(*SlaterElm_real));
-  InvM_real = (double *)calloc(matrix_count, sizeof(*InvM_real));
-  PfM_real = (double *)calloc((size_t)qp_total, sizeof(*PfM_real));
-  SlaterElm = (double complex *)calloc(slater_count, sizeof(*SlaterElm));
-  InvM = (double complex *)calloc(matrix_count, sizeof(*InvM));
-  PfM = (double complex *)calloc((size_t)qp_total, sizeof(*PfM));
-  real_mirror = (double *)calloc(mirror_count, sizeof(*real_mirror));
-  complex_mirror = (double complex *)calloc(mirror_count,
-                                             sizeof(*complex_mirror));
-  CHECK(SlaterElm_real != NULL && InvM_real != NULL && PfM_real != NULL &&
-            SlaterElm != NULL && InvM != NULL && PfM != NULL &&
-            real_mirror != NULL && complex_mirror != NULL,
-        "allocate legacy A/B fixture");
-  if (SlaterElm_real == NULL || InvM_real == NULL || PfM_real == NULL ||
-      SlaterElm == NULL || InvM == NULL || PfM == NULL ||
-      real_mirror == NULL || complex_mirror == NULL) {
-    goto cleanup;
-  }
+  allocate_matrices(qp_total, matrix_count, slater_count, mirror_count, &real_mirror, &complex_mirror);
   fill_slater(qp_total, nsize);
   CHECK(CalculateMAll_real(ele_idx, 0, qp_total) == 0,
         "execute legacy CalculateMAll_real oracle");
@@ -169,23 +185,11 @@ static void run_ab(int qp_total, int nsize, const int *ele_idx) {
           "complex new PfM mirror matches executed legacy wrapper");
   }
 
-cleanup:
   mvmc_classic_pfaffian_real_workspace_destroy(real_workspace);
   mvmc_classic_pfaffian_complex_workspace_destroy(complex_workspace);
   free(complex_mirror);
   free(real_mirror);
-  free(PfM);
-  free(InvM);
-  free(SlaterElm);
-  free(PfM_real);
-  free(InvM_real);
-  free(SlaterElm_real);
-  PfM = NULL;
-  InvM = NULL;
-  SlaterElm = NULL;
-  PfM_real = NULL;
-  InvM_real = NULL;
-  SlaterElm_real = NULL;
+  free_matrices();
 }
 
 static void run_partial_singularity(void) {
@@ -204,25 +208,7 @@ static void run_partial_singularity(void) {
   double *real_mirror = NULL;
   double complex *complex_mirror = NULL;
 
-  NQPFull = qp_total;
-  SlaterElm_real = (double *)calloc(slater_count, sizeof(*SlaterElm_real));
-  InvM_real = (double *)calloc(matrix_count, sizeof(*InvM_real));
-  PfM_real = (double *)calloc((size_t)qp_total, sizeof(*PfM_real));
-  SlaterElm = (double complex *)calloc(slater_count, sizeof(*SlaterElm));
-  InvM = (double complex *)calloc(matrix_count, sizeof(*InvM));
-  PfM = (double complex *)calloc((size_t)qp_total, sizeof(*PfM));
-  real_mirror = (double *)calloc(mirror_count, sizeof(*real_mirror));
-  complex_mirror = (double complex *)calloc(mirror_count,
-                                             sizeof(*complex_mirror));
-  CHECK(SlaterElm_real != NULL && InvM_real != NULL && PfM_real != NULL &&
-            SlaterElm != NULL && InvM != NULL && PfM != NULL &&
-            real_mirror != NULL && complex_mirror != NULL,
-        "allocate measurement singular blocker fixture");
-  if (SlaterElm_real == NULL || InvM_real == NULL || PfM_real == NULL ||
-      SlaterElm == NULL || InvM == NULL || PfM == NULL ||
-      real_mirror == NULL || complex_mirror == NULL) {
-    goto cleanup;
-  }
+  allocate_matrices(qp_total, matrix_count, slater_count, mirror_count, &real_mirror, &complex_mirror);
 
   /* QP 0 is regular and QP 1 is exactly singular, but the total is nonzero. */
   set_real_pair(SlaterElm_real, 0, 2, 1.0);
@@ -279,23 +265,11 @@ static void run_partial_singularity(void) {
   CHECK(RebuildCanonicalRange(ele_idx, 0, 2, 1) != 0,
         "invalid components are not physical zeros");
 
-cleanup:
   mvmc_classic_pfaffian_real_workspace_destroy(real_workspace);
   mvmc_classic_pfaffian_complex_workspace_destroy(complex_workspace);
   free(complex_mirror);
   free(real_mirror);
-  free(PfM);
-  free(InvM);
-  free(SlaterElm);
-  free(PfM_real);
-  free(InvM_real);
-  free(SlaterElm_real);
-  PfM = NULL;
-  InvM = NULL;
-  SlaterElm = NULL;
-  PfM_real = NULL;
-  InvM_real = NULL;
-  SlaterElm_real = NULL;
+  free_matrices();
 }
 
 static void run_actual_fast_absolute_observation(void) {
@@ -316,20 +290,7 @@ static void run_actual_fast_absolute_observation(void) {
   const MVMCClassicPfaffianState *candidate;
   int qp;
 
-  NQPFull = qp_total;
-  SlaterElm_real = (double *)calloc(slater_count, sizeof(*SlaterElm_real));
-  InvM_real = (double *)calloc(matrix_count, sizeof(*InvM_real));
-  PfM_real = (double *)calloc((size_t)qp_total, sizeof(*PfM_real));
-  SlaterElm = (double complex *)calloc(slater_count, sizeof(*SlaterElm));
-  InvM = (double complex *)calloc(matrix_count, sizeof(*InvM));
-  PfM = (double complex *)calloc((size_t)qp_total, sizeof(*PfM));
-  CHECK(SlaterElm_real != NULL && InvM_real != NULL && PfM_real != NULL &&
-            SlaterElm != NULL && InvM != NULL && PfM != NULL,
-        "allocate actual fast/absolute observation fixture");
-  if (SlaterElm_real == NULL || InvM_real == NULL || PfM_real == NULL ||
-      SlaterElm == NULL || InvM == NULL || PfM == NULL) {
-    goto cleanup;
-  }
+  allocate_matrices(qp_total, matrix_count, slater_count, 0, NULL, NULL);
   fill_slater(qp_total, 2);
   CHECK(CalculateMAll_real(initial_idx, 0, qp_total) == 0 &&
             CalculateMAll_fcmp(initial_idx, 0, qp_total) == 0,
@@ -405,21 +366,70 @@ static void run_actual_fast_absolute_observation(void) {
           "actual complex rank-two fast Pfaffian compares singular without skip");
   }
 
-cleanup:
   mvmc_classic_pfaffian_real_workspace_destroy(real_workspace);
   mvmc_classic_pfaffian_complex_workspace_destroy(complex_workspace);
-  free(PfM);
-  free(InvM);
-  free(SlaterElm);
-  free(PfM_real);
-  free(InvM_real);
-  free(SlaterElm_real);
-  PfM = NULL;
-  InvM = NULL;
-  SlaterElm = NULL;
-  PfM_real = NULL;
-  InvM_real = NULL;
-  SlaterElm_real = NULL;
+  free_matrices();
+}
+
+/* Two up and two down electrons. For each configuration only one matching
+ * contributes, with Pf = -F(up0,down0) F(up1,down1). Leave QP 0 empty to
+ * distinguish rank-local matrix offsets from global Slater offsets. */
+static void run_mixed_proposals(void) {
+  const int current[] = {0, 1, 0, 1};
+  const int one[] = {2, 1, 0, 1};
+  const int two[] = {2, 1, 2, 1};
+  const int three[] = {2, 3, 2, 1};
+  const int three_zero[] = {2, 3, 3, 1};
+  const int up[] = {0, 1, 2, 2, 3, 2}, down[] = {0, 1, 0, 2, 1, 3};
+  const double complex phase = 1.0 + 0.25*I;
+  double slater[3*64] = {0}, inverse[2*16], pf[2], out[5][2];
+  double complex zslater[3*64] = {0}, zinverse[2*16], zpf[2], zout[5][2];
+  Nsite = 4;
+  Nsite2 = 8;
+  NQPFull = 3;
+  SlaterElm_real = slater;
+  SlaterElm = zslater;
+  InvM_real = inverse;
+  InvM = zinverse;
+  PfM_real = pf;
+  PfM = zpf;
+
+  for (int q = 1; q <= 2; ++q) {
+    for (int k = 0; k < 6; ++k) {
+      /* Initially singular on QP 2, singular at the last move on QP 1. */
+      if ((q == 2 && k == 0) || (q == 1 && k == 5)) continue;
+      double value = q*(k+1);
+      set_real_pair(slater + q*64, up[k], down[k]+Nsite, value);
+      set_complex_pair(zslater + q*64, up[k], down[k]+Nsite, value*phase);
+    }
+  }
+  CHECK(!RebuildCanonicalRange(current, 1, 3, 1) &&
+        !RebuildCanonicalRange(current, 1, 3, 0),
+        "prepare mixed slice with a nonzero global offset");
+  CalculateNewPfM2_real(0, 0, out[0], one, 1, 3);
+  CalculateNewPfM2(0, 0, zout[0], one, 1, 3);
+  CalculateNewPfMTwo2_real(0, 0, 0, 0, out[1], one, 1, 3);
+  CalculateNewPfMTwo2_fcmp(0, 0, 0, 0, zout[1], one, 1, 3);
+  CalculateNewPfMTwo2_real(0, 0, 0, 1, out[2], two, 1, 3);
+  CalculateNewPfMTwo2_fcmp(0, 0, 0, 1, zout[2], two, 1, 3);
+  for (int i = 0; i < 2; ++i) {
+    const int q = i + 1;
+    const double expected[] = {-6, -6, -8, -20, q == 1 ? 0 : -30};
+    test_classic_three_rows(i, q, three, &out[3][i], &zout[3][i]);
+    test_classic_three_rows(i, q, three_zero, &out[4][i], &zout[4][i]);
+    for (int move = 0; move < 5; ++move) {
+      const double value = expected[move]*q*q;
+      CHECK(close_complex(out[move][i], value) &&
+            close_complex(zout[move][i], value*phase*phase),
+            "real and complex proposals match the single matching");
+    }
+    const double accepted = q == 1 ? -2 : 0;
+    CHECK(close_complex(pf[i], accepted) &&
+          close_complex(zpf[i], accepted*phase*phase),
+          "proposals leave accepted components intact");
+  }
+  SlaterElm_real = InvM_real = PfM_real = NULL;
+  SlaterElm = InvM = PfM = NULL;
 }
 
 int main(void) {
@@ -446,6 +456,7 @@ int main(void) {
   initializeWorkSpaceAll();
   run_ab(1, Nsize, ele_idx_n4);
   run_ab(4, Nsize, ele_idx_n4);
+  run_mixed_proposals();
   FreeWorkSpaceAll();
   if (failure_count == 0) {
     printf("classic Pfaffian legacy execution A/B unit: PASS\n");
