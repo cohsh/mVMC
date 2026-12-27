@@ -34,6 +34,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <float.h>
 #include "./include/global.h"
 #include "workspace.c"
 
@@ -195,6 +196,35 @@ double complex ClassicProposalPfaffian(const int *idx, int qp, int real_mode) {
       real_mode ? buffer : NULL, real_mode ? NULL : buffer);
   free(buffer);
   return value;
+}
+
+static int RequireCompleteMeasurement(void) {
+  return NVMCCalMode == 0 || (NLanczosMode == 0 && !FlagLanczosGuide);
+}
+
+/* Delayed updates can yield a tiny residual at an exact zero, e.g.
+ * 1 - a*(1/a). Use the relative loss of digits only to trigger a direct
+ * evaluation, never to classify a small but finite amplitude as zero.
+ * The buffer belongs to the proposal until the Metropolis decision. */
+static int CheckClassicTransition(const int *idx, int start, int end,
+                                  double *values, double complex *zvalues) {
+  if (!RequireCompleteMeasurement()) return 0;
+  int refresh = 0;
+  for (int q = 0; q < end - start; ++q) {
+    const double old = values ? fabs(PfM_real[q]) : cabs(PfM[q]);
+    if (old == 0) {
+      /* The proposal kernel already evaluated this term directly. */
+      refresh = 1;
+      continue;
+    }
+    const double next = values ? fabs(values[q]) : cabs(zvalues[q]);
+    if (isfinite(next) && next > sqrt(DBL_EPSILON) * old) continue;
+    const double complex direct = ClassicProposalPfaffian(idx, start + q, values != NULL);
+    if (values) values[q] = creal(direct);
+    else zvalues[q] = direct;
+    refresh = 1;
+  }
+  return refresh;
 }
 
 static int rebuildProjection(const int *idx, const int *spin, int start, int q,

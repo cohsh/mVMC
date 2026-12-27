@@ -105,10 +105,6 @@ static CanonicalProposal PartitionProjections(MPI_Comm comm, int real_mode) {
   return state;
 }
 
-static int RequireCompleteMeasurement(void) {
-  return NVMCCalMode == 0 || (NLanczosMode == 0 && !FlagLanczosGuide);
-}
-
 /* The ordinary estimator uses the projected amplitude. Lanczos has a
  * separate support policy and still requires all component inverses. */
 static int RebuildFixedSz(const int *idx, int start, int end, int real_mode) {

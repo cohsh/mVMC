@@ -93,6 +93,7 @@ static double complex fixedSzGreenHops(
       for (int q = 0; q < NQPFull; ++q)
         buffer[q] = ClassicProposalComponent_real(
             q, q, idx, n, order, buffer + NQPFull, NULL);
+      CheckClassicTransition(idx, 0, NQPFull, buffer, NULL);
       value = ratio * CalculateIP_real(buffer, 0, NQPFull, MPI_COMM_SELF) / creal(ip);
     } else {
       double complex ratio = projection;
@@ -100,6 +101,7 @@ static double complex fixedSzGreenHops(
       for (int q = 0; q < NQPFull; ++q)
         zbuffer[q] = ClassicProposalComponent(
             q, q, idx, n, order, zbuffer + NQPFull, rwork);
+      CheckClassicTransition(idx, 0, NQPFull, NULL, zbuffer);
       value = conj(ratio * CalculateIP_fcmp(zbuffer, 0, NQPFull, MPI_COMM_SELF) / ip);
     }
   }
