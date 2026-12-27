@@ -99,6 +99,16 @@ double DSROptCGTol; /* the tolerance for SR-CG method */
 int NVMCWarmUp; /* Monte Carlo steps for warming up */
 int NVMCInterval; /* sampling interval [MCS] */
 int NVMCSample; /* the number of samples */
+/* Both the reader and callers that restart a chain use the current
+ * controls. Evaluate in a wide type before checking loop bounds. */
+static inline long long SamplingIntervals(int continued) {
+  return (long long)NVMCSample + (continued ? 1 : NVMCWarmUp);
+}
+
+static inline long long ProposalsPerInterval(void) {
+  return (long long)NVMCInterval * Nsite;
+}
+
 int NExUpdatePath; /* update path  0: hopping, 1: hopping+exchange, 2: exchange(spin), 3: KondoGC, 6: pair hopping(doublon-only) */
 int NBlockUpdateSize; /* {DEFINED: _pf_block_update} size of block Pfaffian update */
 int FlagUpdateWeight = 0; /* optional InUpdateWeight file is active */

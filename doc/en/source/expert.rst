@@ -1326,10 +1326,12 @@ Keywords and parameters
 
 -  ``NVMCWarmUp``
 
-   **Type :** int-type (Positive integer, default value: 10)
+   **Type :** Nonnegative integer, default 10.
 
-   **Description :** Idling number for the Malkov chain Montecarlo
-   Methods.
+   **Description :** Number of warmup intervals before saving samples
+   on a new Markov chain. Zero skips warmup. A continued chain uses one
+   additional interval. The interval count and the number of proposals
+   per interval must each fit in an integer.
 
 -  ``NVMCInterval``
 

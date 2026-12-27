@@ -7,13 +7,13 @@ outputs, including every optimization iteration, with and without NStore.
 
 import argparse
 import math
+import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
-from regression import update_modpara
+from regression import copy_defs, update_modpara
 
 
 def numbers(path):
@@ -56,14 +56,14 @@ def main():
         dir="work")).resolve()
     print("QP split outputs: {}".format(root), flush=True)
     max_error = 0.0
+    samples = 24
     for exchange in (0, 1):
         reference = None
         for nproc in (1, 2, 4):
             for store in (0, 1):
                 case = root / "exchange{}_np{}_store{}".format(exchange, nproc, store)
                 case.mkdir()
-                for path in fixture.glob("*.def"):
-                    shutil.copy2(path, case / path.name)
+                copy_defs(fixture, case)
                 for path in case.glob("orbitalidx*.def"):
                     text = re.sub(r"(?m)^(ComplexType\s+)\d+",
                                   lambda m: m[1] + str(int(args.complex)),
@@ -73,7 +73,7 @@ def main():
                     "NMPTrans": 3, "NSPGaussLeg": 1, "NSplitSize": nproc,
                     "NStore": store, "NExUpdatePath": exchange,
                     "NSROptItrStep": 4, "NSROptItrSmp": 2, "NSRCG": 0,
-                    "NVMCWarmUp": 4, "NVMCInterval": 1, "NVMCSample": 24,
+                    "NVMCWarmUp": 4, "NVMCInterval": 1, "NVMCSample": samples,
                 })
                 lines = ["====================", "NQPTrans 3"] + ["===================="] * 3
                 lines += ["{} {}".format(q, weight)
@@ -85,9 +85,22 @@ def main():
                            "-e", "namelist.def"]
                 with (case / "run.log").open("w") as log:
                     result = subprocess.run(command, cwd=str(case), stdout=log,
-                                            stderr=subprocess.STDOUT)
+                                            stderr=subprocess.STDOUT,
+                                            env=dict(os.environ, MVMC_TEST_REPORT_STORAGE="1"))
                 if result.returncode:
                     raise AssertionError("{} failed: see {}".format(command, case / "run.log"))
+                storage = sorted(tuple(map(int, line.split()[1:]))
+                                 for line in (case / "run.log").read_text().splitlines()
+                                 if line.startswith("MVMC_SAMPLE_STORAGE "))
+                if [row[0] for row in storage] != list(range(nproc)):
+                    raise AssertionError(("missing storage report", storage))
+                previous = 0
+                for rank, start, end, capacity in storage:
+                    if start != previous or end < start or capacity != end - start:
+                        raise AssertionError(("overlap, gap or replicated samples", storage))
+                    previous = end
+                if previous != samples:
+                    raise AssertionError(("missing samples", storage))
                 output = {name: numbers(case / "output" / name)
                           for name in ("zvo_out_001.dat", "zvo_var_001.dat", "zqp_opt.dat")}
                 if reference is None:

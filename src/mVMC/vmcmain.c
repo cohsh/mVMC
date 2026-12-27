@@ -1199,18 +1199,7 @@ int main(int argc, char* argv[])
   }
   StopTimer(13);
 
-  StartTimer(12);
-  if(rank0==0) fprintf(stdout,"Start: Set memories.\n");
-  SetMemory(comm0);
-  if (FlagGrandCanonical != 0 && GCComponentInit() != GC_MALL_OK) {
-    if (rank0 == 0)
-      fprintf(stderr, "Error: GC component initialization failed.\n");
-    MPI_Abort(comm0, EXIT_FAILURE);
-  }
-  if(rank0==0) fprintf(stdout,"End  : Set memories.\n");
-  StopTimer(12);
-
-  /* split MPI coummunicator */
+  /* split MPI communicator */
 #ifdef _mpi_use
   StartTimer(10);
   MPI_Comm_split(comm0,group1,rank0,&comm1);
@@ -1228,6 +1217,17 @@ int main(int argc, char* argv[])
   /*      rank,group1,rank1,rank2,size1,size2); */
   StopTimer(10);
 #endif
+
+  StartTimer(12);
+  if(rank0==0) fprintf(stdout,"Start: Set memories.\n");
+  SetMemory(comm0, rank1, size1);
+  if (FlagGrandCanonical != 0 && GCComponentInit() != GC_MALL_OK) {
+    if (rank0 == 0)
+      fprintf(stderr, "Error: GC component initialization failed.\n");
+    MPI_Abort(comm0, EXIT_FAILURE);
+  }
+  if(rank0==0) fprintf(stdout,"End  : Set memories.\n");
+  StopTimer(12);
 
   /* get the size of work space for LAPACK and PFAPACK */
   LapackLWork = getLWork_fcmp_dim(NsizeMax); //TBC
@@ -1426,11 +1426,11 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
     if(rank==0){
       if(AllComplexFlag==0){ //real & sz=0
       //if(AllComplexFlag==0 && iFlgOrbitalGeneral==0){ //real & sz=0
-        for(i=0;i<SROptSize*NVMCSample;i++){
+        for(i=0;i<SROptSize*sampleStorage.count;i++){
           fprintf(stderr, "DEBUG: SROptO_Store_real[%d]=%lf +I*%lf\n",i,creal(SROptO_Store_real[i]),cimag(SROptO_Store_real[i]));
         }
       }else{
-        for(i=0;i<2*SROptSize*NVMCSample;i++){
+        for(i=0;i<2*SROptSize*sampleStorage.count;i++){
           fprintf(stderr, "DEBUG: SROptO_Store[%d]=%lf +I*%lf\n",i,creal(SROptO_Store[i]),cimag(SROptO_Store[i]));
         }
       }

@@ -101,6 +101,12 @@ static void TestContract(void) {
   const double legacyWeights[UpdateWeightCount] = {0.5, 0.5, 0.0};
   const int allLocal[4] = {1, 1, 1, 1};
   const int mixed[4] = {1, 1, 0, 1};
+  Expect(ValidateUpdateWeightContract(0, 2, -1, 4, 0, 2, 1, NULL,
+                                      error, sizeof(error)) != 0,
+         "free-spin exchange requires an eligible local spin");
+  Expect(ValidateUpdateWeightContract(1, 2, -1, 4, 0, 2, 1, legacyWeights,
+                                      error, sizeof(error)) != 0,
+         "weighted spin flip requires an eligible local spin");
 
   Expect(ValidateUpdateWeightContract(1, 2, -1, 4, 4, 2, 1,
                                       pairWeights, error, sizeof(error)) == 0,

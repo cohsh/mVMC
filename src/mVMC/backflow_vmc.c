@@ -966,423 +966,6 @@ static void BFSamplerRebuildCheckFinish(BFSamplerRebuildCheck *chk, const char *
 
 #include "backflow_sampling.c"
 
-void VMC_BF_MakeSample(MPI_Comm comm)
-{
-  int outStep, nOutStep;
-  int inStep, nInStep;
-  UpdateType updateType;
-  int mi, mj, ri, rj, s, t, i;
-  int nAccept = 0;
-  int sample;
-
-  double complex logIpOld, logIpNew; /* logarithm of inner product <phi|L|x> */ // is this ok ? TBC
-  int projCntNew[NProj > 0 ? NProj : 1];
-  int projBFCntNew[16 * Nsite * Nrange]; // For BackFlow
-  int msaTmp[NQPFull * Nsize], icount[NQPFull]; // For BackFlow
-  double complex pfMNew[NQPFull];
-  double complex *fullCandidateSlater = NULL;
-  double complex *fullCandidateInv = NULL;
-  size_t fullSlaterCount = 0;
-  size_t fullInvCount = 0;
-  int fullCandidateStatus = 0;
-  BFMultiQPSampleAudit sampleAudit = {0};
-  BFSampleTransaction transaction = {0};
-  int proposalIdx[Nsize];
-  double x, w; // TBC x will be complex number
-  BFPfCheckState pfCheck;
-
-  int qpStart, qpEnd;
-  int rejectFlag;
-  int rank, size;
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-
-  BFSamplerRebuildCheck rebuildChk;
-  SplitLoop(&qpStart, &qpEnd, NQPFull, rank, size);
-  memset(&rebuildChk, 0, sizeof(rebuildChk));
-  if(!BFUseCanonicalNonFszPath()) {
-    BFSamplerRebuildCheckInit(&rebuildChk, 0, qpStart, qpEnd, rank, size);
-  }
-  BFPfCheckInit(&pfCheck, qpStart, qpEnd, 0);
-
-  {
-    if(BFUseCanonicalNonFszPath() && bfMultiQPSampleAuditInit(
-           &sampleAudit, 0, qpEnd-qpStart) != 0) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: failed to allocate non-FSZ multi-QP BackFlow sample audit.\n");
-      }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    fullSlaterCount = (size_t)NQPFull*(size_t)Nsite2*(size_t)Nsite2;
-    fullInvCount = (size_t)(qpEnd-qpStart)*(size_t)Nsize*(size_t)Nsize;
-    fullCandidateSlater = (double complex *)malloc(
-        fullSlaterCount*sizeof(double complex));
-    fullCandidateInv = (double complex *)malloc(
-        (fullInvCount > 0 ? fullInvCount : 1)*sizeof(double complex));
-    if(fullCandidateSlater == NULL || fullCandidateInv == NULL) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: failed to allocate non-FSZ multi-QP BackFlow candidate workspace.\n");
-      }
-      free(fullCandidateSlater);
-      free(fullCandidateInv);
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-  }
-
-  transaction.proposalIdx=proposalIdx;
-  transaction.comm=comm; transaction.rank=rank;
-  transaction.real=0; transaction.qpStart=qpStart; transaction.qpEnd=qpEnd;
-  transaction.slater=fullCandidateSlater; transaction.inv=fullCandidateInv;
-  transaction.pf=pfMNew;
-  transaction.slaterCount=fullSlaterCount; transaction.invCount=fullInvCount;
-
-  BFTransactionInit(&transaction);
-  StartTimer(30);
-  if (BurnFlag == 0) {
-    makeInitialSampleBF(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleProjBFCnt,
-                        qpStart, qpEnd, comm);
-  } else {
-    copyFromBurnSampleBF(TmpEleIdx);
-    MakeSlaterElmBF_fcmp(TmpEleNum, TmpEleProjBFCnt);
-  }
-
-  logIpOld = BFTransactionRefresh(&transaction,TmpEleProjBFCnt);
-  if (! (isfinite(creal(logIpOld)) && isfinite(cimag(logIpOld)))) {
-    if (rank == 0) fprintf(stderr, "waring: VMCMakeSample remakeSample logIpOld=%e\n", creal(logIpOld)); //TBC
-    makeInitialSampleBF(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleProjBFCnt,
-                        qpStart, qpEnd, comm);
-    logIpOld = BFTransactionRefresh(&transaction,TmpEleProjBFCnt);
-    BurnFlag = 0;
-  }
-  StopTimer(30);
-  transaction.started=1;
-  memcpy(proposalIdx,TmpEleIdx,(size_t)Nsize*sizeof(int));
-  BFTransactionTrace(&transaction,-1,0.0,logIpOld,logIpOld);
-
-  nOutStep = (BurnFlag == 0) ? NVMCWarmUp + NVMCSample : NVMCSample + 1;
-  nInStep = NVMCInterval * Nsite;
-
-  for (i = 0; i < Counter_max; i++) Counter[i] = 0;  /* reset counter */
-
-  for (outStep = 0; outStep < nOutStep; outStep++) {
-    for (inStep = 0; inStep < nInStep; inStep++) {
-
-      updateType = getUpdateType(NExUpdatePath);
-
-      if (updateType == HOPPING) { /* hopping */
-        Counter[0]++;
-
-        StartTimer(31);
-        makeCandidate_hopping(&mi, &ri, &rj, &s, &rejectFlag,
-                              TmpEleIdx, TmpEleCfg);
-        StopTimer(31);
-
-        if (rejectFlag) continue;
-        BFPfCheckSnapshot(&pfCheck, TmpEleProjCnt, TmpEleProjBFCnt);
-
-        StartTimer(32);
-        if (rebuildChk.enabled) BFSamplerCheckSave_fcmp(&rebuildChk);
-        bfMultiQPSampleAuditCaptureBase(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-            TmpEleProjCnt, TmpEleProjBFCnt);
-        StartTimer(60);
-        /* The mi-th electron with spin s hops to site rj */
-        updateEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, s, projCntNew, TmpEleProjCnt, TmpEleNum);
-        MakeProjBFCnt(projBFCntNew, TmpEleNum);
-        bfMultiQPSampleAuditCaptureCandidate(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        StopTimer(60);
-        StartTimer(64);
-        if(BFUseCanonicalNonFszPath()) {
-          fullCandidateStatus = BFTransactionFullPf(&transaction,projBFCntNew);
-          bfMultiQPSampleAuditAfterCandidate(&sampleAudit);
-          if(sampleAudit.injectFailure && !sampleAudit.injected) {
-            fullCandidateStatus = BF_FSZ_MALL_LAPACK_FAILURE;
-            sampleAudit.injected++;
-          }
-        } else {
-          UpdateSlaterElmBF_fcmp(mi, ri, rj, s, TmpEleCfg, TmpEleNum,
-                                 projBFCntNew, msaTmp, icount, SlaterElmBF);
-          fullCandidateStatus = 0;
-        }
-        StopTimer(64);
-        StartTimer(61);
-        //CalculateNewPfM2(mi,s,pfMNew,TmpEleIdx,qpStart,qpEnd);
-        //CalculateNewPfM2_real(mi,s,pfMNew_real,TmpEleIdx,qpStart,qpEnd);
-        if(!BFUseCanonicalNonFszPath()) {
-          if(qpEnd > qpStart) AddBFProfileCounter(BFPROF_LEGACY_NONFSZ_PROPOSAL,1);
-          fullCandidateStatus = CalculateNewPfMBFCheckedWorkspace(icount,
-              msaTmp,pfMNew,TmpEleIdx,qpStart,qpEnd,SlaterElmBF,
-              &transaction.stableC);
-        }
-        logIpNew = BFTransactionProposal(&transaction,projBFCntNew,fullCandidateStatus);
-        if (rebuildChk.enabled) BFSamplerCheckCandidate_fcmp(&rebuildChk, TmpEleIdx, TmpEleNum, projBFCntNew, pfMNew, qpStart, qpEnd);
-        BFPfCheckProposal(&pfCheck, BF_PF_CHECK_KIND_HOP, pfMNew, TmpEleIdx, qpStart, qpEnd, rank);
-
-        //printf("DEBUG: out %d in %d pfMNew=%lf \n",outStep,inStep,creal(pfMNew[0]));
-        StopTimer(61);
-
-        StartTimer(62);
-        /* calculate inner product <phi|L|x> */
-        //logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        /* logIpNew was computed collectively after status agreement. */
-        StopTimer(62);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        w = genrand_real2();
-        double complex preparedLog = logIpNew;
-        const int accept = BFTransactionAccept(&transaction,projBFCntNew,icount,msaTmp,
-            x,logIpOld,&preparedLog,w);
-        logIpNew = preparedLog;
-        if (accept) { /* commit the prepared state */
-          // UpdateMAll will change SlaterElm, InvM (including PfM)
-          StartTimer(63);
-          BFTransactionCommit(&transaction,projBFCntNew);
-          //          UpdateMAll_real(mi,s,TmpEleIdx,qpStart,qpEnd);
-          //            UpdateMAll(mi,s,TmpEleIdx,qpStart,qpEnd);
-          StopTimer(63);
-          if (rebuildChk.enabled) BFSamplerCheckAccept_fcmp(&rebuildChk);
-
-          for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-          for (i = 0; i < 16 * Nsite * Nrange; i++) TmpEleProjBFCnt[i] = projBFCntNew[i];
-          bfMultiQPSampleAuditAfterAccept(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, projCntNew, TmpEleProjBFCnt, projBFCntNew,
-              fullCandidateSlater, pfMNew, fullCandidateInv,
-              NULL, NULL, NULL);
-          logIpOld = logIpNew;
-          nAccept++;
-          Counter[1]++;
-          BFPfCheckAccept(&pfCheck, BF_PF_CHECK_KIND_HOP, qpStart, rank);
-        } else { /* reject */
-          revertEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          if(!BFUseCanonicalNonFszPath()) {
-            StartTimer(64);
-            UpdateSlaterElmBF_fcmp(mi, rj, ri, s, TmpEleCfg, TmpEleNum,
-                                   TmpEleProjBFCnt, msaTmp, icount,
-                                   SlaterElmBF);
-            StopTimer(64);
-          }
-          if (rebuildChk.enabled) BFSamplerCheckReject_fcmp(&rebuildChk);
-          bfMultiQPSampleAuditAfterReject(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, TmpEleProjBFCnt);
-          BFPfCheckReject(&pfCheck, BF_PF_CHECK_KIND_HOP, TmpEleProjCnt, TmpEleProjBFCnt, rank);
-        }
-        StopTimer(32);
-
-      } else if (updateType == EXCHANGE) { /* exchange */
-        Counter[2]++;
-        /* Unlike the real sampler, the complex sampler carries no hopping
-           profile counters; the exchange counters are wired here so tests can
-           assert non-vacuous exchange coverage on both samplers. */
-        AddBFProfileCounter(BFPROF_EXCHANGE_TRY, 1);
-
-        StartTimer(31);
-        makeCandidate_exchange(&mi, &ri, &rj, &s, &rejectFlag,
-                               TmpEleIdx, TmpEleCfg, TmpEleNum);
-        StopTimer(31);
-
-        if (rejectFlag) {
-          AddBFProfileCounter(BFPROF_EXCHANGE_CANDIDATE_REJECT, 1);
-          continue;
-        }
-        AddBFProfileCounter(BFPROF_EXCHANGE_VALID, 1);
-        BFPfCheckSnapshot(&pfCheck, TmpEleProjCnt, TmpEleProjBFCnt);
-
-        StartTimer(33);
-        bfMultiQPSampleAuditCaptureBase(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-            TmpEleProjCnt, TmpEleProjBFCnt);
-        StartTimer(65);
-
-        /* The mi-th electron with spin s exchanges with the electron on site rj with spin 1-s.
-           On the incremental path, only sites ri and rj change occupation, so the BackFlow
-           Slater-element update for the hop (ri -> rj) covers every affected element; the
-           second moved electron is added to the Pfaffian update rows explicitly.  On the
-           canonical path the candidate is rebuilt in full, exactly as for hopping. */
-        t = 1 - s;
-        mj = TmpEleCfg[rj + t * Nsite];
-
-        /* The mi-th electron with spin s hops to rj */
-        updateEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, s, projCntNew, TmpEleProjCnt, TmpEleNum);
-        /* The mj-th electron with spin t hops to ri */
-        updateEleConfig(mj, rj, ri, t, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(rj, ri, t, projCntNew, projCntNew, TmpEleNum);
-        MakeProjBFCnt(projBFCntNew, TmpEleNum);
-        bfMultiQPSampleAuditCaptureCandidate(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum);
-
-        StopTimer(65);
-        StartTimer(64);
-        if(BFUseCanonicalNonFszPath()) {
-          fullCandidateStatus = BFTransactionFullPf(&transaction,projBFCntNew);
-          bfMultiQPSampleAuditAfterCandidate(&sampleAudit);
-        } else {
-          UpdateSlaterElmBF_fcmp(mi, ri, rj, s, TmpEleCfg, TmpEleNum, projBFCntNew, msaTmp, icount,
-                                 SlaterElmBF);
-          AppendBFUpdateRow(msaTmp, icount, mj + Ne * t);
-          fullCandidateStatus = 0;
-        }
-        StopTimer(64);
-        StartTimer(66);
-
-        if(!BFUseCanonicalNonFszPath()) {
-          if(qpEnd > qpStart) AddBFProfileCounter(BFPROF_LEGACY_NONFSZ_PROPOSAL,1);
-          fullCandidateStatus = CalculateNewPfMBFCheckedWorkspace(icount,
-              msaTmp,pfMNew,TmpEleIdx,qpStart,qpEnd,SlaterElmBF,
-              &transaction.stableC);
-        }
-        logIpNew = BFTransactionProposal(&transaction,projBFCntNew,fullCandidateStatus);
-        BFPfCheckProposal(&pfCheck, BF_PF_CHECK_KIND_EXCH, pfMNew, TmpEleIdx, qpStart, qpEnd, rank);
-        StopTimer(66);
-        StartTimer(67);
-
-        /* calculate inner product <phi|L|x> */
-        /* logIpNew was computed collectively after status agreement. */
-
-        StopTimer(67);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        w = genrand_real2();
-        double complex preparedLog = logIpNew;
-        const int accept = BFTransactionAccept(&transaction,projBFCntNew,icount,msaTmp,
-            x,logIpOld,&preparedLog,w);
-        logIpNew = preparedLog;
-        if (accept) { /* commit the prepared state */
-          StartTimer(68);
-          BFTransactionCommit(&transaction,projBFCntNew);
-          StopTimer(68);
-
-          for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-          for (i = 0; i < 16 * Nsite * Nrange; i++) TmpEleProjBFCnt[i] = projBFCntNew[i];
-          bfMultiQPSampleAuditAfterAccept(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, projCntNew, TmpEleProjBFCnt, projBFCntNew,
-              fullCandidateSlater, pfMNew, fullCandidateInv,
-              NULL, NULL, NULL);
-          logIpOld = logIpNew;
-          nAccept++;
-          Counter[3]++;
-          AddBFProfileCounter(BFPROF_EXCHANGE_ACCEPT, 1);
-          BFPfCheckAccept(&pfCheck, BF_PF_CHECK_KIND_EXCH, qpStart, rank);
-        } else { /* reject */
-          AddBFProfileCounter(BFPROF_EXCHANGE_METROPOLIS_REJECT, 1);
-          revertEleConfig(mj, rj, ri, t, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          revertEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          if(!BFUseCanonicalNonFszPath()) {
-            StartTimer(64);
-            UpdateSlaterElmBF_fcmp(mi, rj, ri, s, TmpEleCfg, TmpEleNum, TmpEleProjBFCnt, msaTmp, icount,
-                                   SlaterElmBF);
-            StopTimer(64);
-          }
-          bfMultiQPSampleAuditAfterReject(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, TmpEleProjBFCnt);
-          BFPfCheckReject(&pfCheck, BF_PF_CHECK_KIND_EXCH, TmpEleProjCnt, TmpEleProjBFCnt, rank);
-        }
-        StopTimer(33);
-      }
-
-      BFTransactionTrace(&transaction,updateType,w,logIpOld,logIpNew);
-      if (nAccept > Nsite) {
-        StartTimer(34);
-        /* recal PfM and InvM */
-        //CalculateMAll_real(TmpEleIdx,qpStart,qpEnd);
-        //printf("DEBUG: maker3: PfM=%lf\n",creal(PfM[0]));
-        logIpOld = BFTransactionRefresh(&transaction,TmpEleProjBFCnt);
-        StopTimer(34);
-        nAccept = 0;
-      }
-    } /* end of instep */
-
-    StartTimer(35);
-    /* save Electron Configuration */
-    if (outStep >= nOutStep - NVMCSample) {
-      sample = outStep - (nOutStep - NVMCSample);
-      saveEleConfigBF(sample, logIpOld, TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleProjBFCnt);
-    }
-    StopTimer(35);
-  } /* end of outstep */
-
-  BFSamplerRebuildCheckFinish(&rebuildChk, "complex");
-  copyToBurnSampleBF(TmpEleIdx);
-  BurnFlag = 1;
-  if(rank == 0) fprintf(stderr,
-      "BackFlow recovery: proposal=%lld accept=%lld periodic=%lld zero=%lld\n",
-      transaction.proposalRecovery,transaction.acceptRecovery,
-      transaction.periodicRecovery,transaction.zeroProposal);
-  BFPfCheckReport("complex");
-  BFPfCheckFree(&pfCheck);
-  BFTransactionFinish(&transaction);
-  bfMultiQPSampleAuditFinalize(&sampleAudit, comm, rank);
-  bfMultiQPSampleAuditFree(&sampleAudit);
-  free(fullCandidateSlater);
-  free(fullCandidateInv);
-  return;
-}
-int makeInitialSampleBF(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt, int *eleProjBFCnt,
-                        const int qpStart, const int qpEnd, MPI_Comm comm)
-{
-  const int nsite2 = Nsite2;
-  int flag = 1, flagRdc, loop = 0;
-  int ri, mi, si, rsi;
-  int rank, size;
-
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-
-  do {
-    /* initialize and local spin */
-    initSampleWithLocalSpin(eleIdx,eleCfg,NULL);
-
-    /* itinerant electron */
-    for (si = 0; si < 2; si++) {
-      for (mi = 0; mi < Ne; mi++) {
-        if (eleIdx[mi + si * Ne] == -1) {
-          do {
-            ri = gen_rand32() % Nsite;
-          } while (eleCfg[ri + si * Nsite] != -1 || LocSpn[ri] == 1);
-          eleCfg[ri + si * Nsite] = mi;
-          eleIdx[mi + si * Ne] = ri;
-        }
-      }
-    }
-
-    /* EleNum */
-#pragma omp parallel for default(shared) private(rsi)
-#pragma loop noalias
-    for (rsi = 0; rsi < nsite2; rsi++) {
-      eleNum[rsi] = (eleCfg[rsi] < 0) ? 0 : 1;
-    }
-
-    MakeProjCnt(eleProjCnt, eleNum);
-    MakeProjBFCnt(eleProjBFCnt, eleNum);
-
-    MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
-
-    flag = CalculateMAll_BF_fcmp(eleIdx, qpStart, qpEnd);
-    //printf("DEBUG: maker4: PfM=%lf\n",creal(PfM[0]));
-    if (size > 1) {
-      MPI_Allreduce(&flag, &flagRdc, 1, MPI_INT, MPI_MAX, comm);
-      flag = flagRdc;
-    }
-
-    loop++;
-    if (loop > 100) {
-      if (rank == 0) fprintf(stderr, "error: makeInitialSample: Too many loops\n");
-      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
-    }
-  } while (flag > 0);
-  return 0;
-}
-
 void copyFromBurnSampleBF(int *eleIdx) {
   int i, n;
   const int *burnEleIdx = BurnEleIdx;
@@ -1505,483 +1088,192 @@ static void UpdateSlaterElmBF_real_checked(const char *label,
 }
 #endif
 
-void VMC_BF_MakeSample_real(MPI_Comm comm) {
-  int outStep, nOutStep;
-  int inStep, nInStep;
-  UpdateType updateType;
-  int mi, mj, ri, rj, s, t, i;
-  int nAccept = 0;
-  int sample;
-  int tmp_i;
-
-  double logIpOld, logIpNew; /* logarithm of inner product <phi|L|x> */ // is this ok ? TBC
-  int projCntNew[NProj > 0 ? NProj : 1];
-  int projBFCntNew[16 * Nsite * Nrange]; // For BackFlow
-  int msaTmp[NQPFull * Nsize], icount[NQPFull]; // For BackFlow
+/* Only the sites of the first hop change occupation. For an exchange the
+ * second electron also contributes an update row to the Pfaffian. */
+static void BFUpdateCandidateSlater(const BFSampleTransaction *tx, int mi,
+    int ri, int rj, int spin, const int *oldCounts, const int *newCounts,
+    int *rows, int *count, int exchange, int undo) {
+  if (!tx->real) {
+    UpdateSlaterElmBF_fcmp(mi, ri, rj, spin, TmpEleCfg, TmpEleNum,
+                           newCounts, rows, count, SlaterElmBF);
+    return;
+  }
 #ifdef MVMC_DEBUG_BF_REAL_UPDATE
-  int msaRef[NQPFull * Nsize], icountRef[NQPFull];
+  int refRows[NQPFull * Nsize], refCount[NQPFull];
+  const char *label = exchange
+      ? (undo ? "exchange reject" : "exchange proposal")
+      : (undo ? "hopping reject" : "hopping proposal");
+  UpdateSlaterElmBF_real_checked(label, mi, ri, rj, spin, TmpEleCfg, TmpEleNum,
+                                 oldCounts, newCounts, rows, count,
+                                 refRows, refCount, tx->rank);
+#else
+  (void)exchange;
+  (void)undo;
+  UpdateSlaterElmBF_real(mi, ri, rj, spin, TmpEleCfg, TmpEleNum, oldCounts,
+                         newCounts, rows, count, SlaterElmBF_real);
 #endif
-  double pfMNew_real[NQPFull];
-  double complex pfMNewComplex[NQPFull];
-  double complex *fullCandidateSlater = NULL;
-  double complex *fullCandidateInv = NULL;
-  double *fullCandidateSlaterReal = NULL;
-  double *fullCandidateInvReal = NULL;
-  size_t fullSlaterCount = 0;
-  size_t fullInvCount = 0;
-  int fullCandidateStatus = 0;
-  BFMultiQPSampleAudit sampleAudit = {0};
-  BFSampleTransaction transaction = {0};
-  int proposalIdx[Nsize];
-  double x, w; // TBC x will be complex number
+}
+
+static void RunBackFlowSampler(MPI_Comm comm, double *pfReal) {
+  int proj[NProj > 0 ? NProj : 1];
+  int bf[16 * Nsite * Nrange];
+  int rows[NQPFull * Nsize], count[NQPFull], proposalIdx[Nsize];
+  double complex pf[NQPFull], currentLog;
+  BFMultiQPSampleAudit audit = {0};
+  BFSamplerRebuildCheck check = {0};
   BFPfCheckState pfCheck;
-
-  int qpStart, qpEnd;
-  int rejectFlag;
-  int rank, size;
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-
-  BFSamplerRebuildCheck rebuildChk;
-  SplitLoop(&qpStart, &qpEnd, NQPFull, rank, size);
-  memset(&rebuildChk, 0, sizeof(rebuildChk));
-  if(!BFUseCanonicalNonFszPath()) {
-    BFSamplerRebuildCheckInit(&rebuildChk, 1, qpStart, qpEnd, rank, size);
-  }
-  BFPfCheckInit(&pfCheck, qpStart, qpEnd, 1);
-
-  {
-    if(BFUseCanonicalNonFszPath() && bfMultiQPSampleAuditInit(
-           &sampleAudit, 1, qpEnd-qpStart) != 0) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: failed to allocate real non-FSZ multi-QP BackFlow sample audit.\n");
+  BFSampleTransaction tx = {.comm = comm, .proposalIdx = proposalIdx,
+                             .pf = pf, .pfR = pfReal};
+  const int intervals = BeginBackFlowIntervals(&tx, &audit, &check, &pfCheck, &currentLog);
+  const int start = tx.qpStart, end = tx.qpEnd;
+  int accepted = 0;
+  FOR_EACH_INTERVAL(out, intervals) {
+    FOR_EACH_PROPOSAL(in) {
+      const UpdateType type = getUpdateType(NExUpdatePath);
+      const int exchange = type == EXCHANGE;
+      const int kind = exchange ? BF_PF_CHECK_KIND_EXCH : BF_PF_CHECK_KIND_HOP;
+      const int timer = exchange ? 65 : 60;
+      const int moveTimer = exchange ? 33 : 32;
+      const int auditHop = !exchange && check.enabled;
+      int mi, ri, rj, spin, reject;
+      Counter[exchange ? 2 : 0]++;
+      /* Historical hopping profile counters are specific to real arithmetic. */
+      if (exchange) AddBFProfileCounter(BFPROF_EXCHANGE_TRY, 1);
+      else if (tx.real) AddBFProfileCounter(BFPROF_HOP_TRY, 1);
+      StartTimer(31);
+      if (exchange)
+        makeCandidate_exchange(&mi, &ri, &rj, &spin, &reject, TmpEleIdx, TmpEleCfg, TmpEleNum);
+      else
+        makeCandidate_hopping(&mi, &ri, &rj, &spin, &reject, TmpEleIdx, TmpEleCfg);
+      StopTimer(31);
+      if (reject) {
+        if (exchange) AddBFProfileCounter(BFPROF_EXCHANGE_CANDIDATE_REJECT, 1);
+        else if (tx.real) AddBFProfileCounter(BFPROF_HOP_CANDIDATE_REJECT, 1);
+        continue;
       }
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-    fullSlaterCount = (size_t)NQPFull*(size_t)Nsite2*(size_t)Nsite2;
-    fullInvCount = (size_t)(qpEnd-qpStart)*(size_t)Nsize*(size_t)Nsize;
-    fullCandidateSlater = (double complex *)malloc(
-        fullSlaterCount*sizeof(double complex));
-    fullCandidateInv = (double complex *)malloc(
-        (fullInvCount > 0 ? fullInvCount : 1)*sizeof(double complex));
-    fullCandidateSlaterReal = (double *)malloc(
-        fullSlaterCount*sizeof(double));
-    fullCandidateInvReal = (double *)malloc(
-        (fullInvCount > 0 ? fullInvCount : 1)*sizeof(double));
-    if(fullCandidateSlater == NULL || fullCandidateInv == NULL
-       || fullCandidateSlaterReal == NULL || fullCandidateInvReal == NULL) {
-      if(rank == 0) {
-        fprintf(stderr,
-                "Error: failed to allocate real non-FSZ multi-QP BackFlow candidate workspace.\n");
+      if (exchange) AddBFProfileCounter(BFPROF_EXCHANGE_VALID, 1);
+      else if (tx.real) AddBFProfileCounter(BFPROF_HOP_VALID, 1);
+      (tx.real ? BFPfCheckSnapshot_real : BFPfCheckSnapshot)(
+          &pfCheck, TmpEleProjCnt, TmpEleProjBFCnt);
+
+      StartTimer(moveTimer);
+      if (auditHop) (tx.real ? BFSamplerCheckSave_real : BFSamplerCheckSave_fcmp)(&check);
+      bfMultiQPSampleAuditCaptureBase(&audit, TmpEleIdx, TmpEleCfg, TmpEleNum,
+                                      TmpEleProjCnt, TmpEleProjBFCnt);
+      StartTimer(timer);
+      const int other = 1 - spin;
+      const int mj = exchange ? TmpEleCfg[rj + other * Nsite] : -1;
+      updateEleConfig(mi, ri, rj, spin, TmpEleIdx, TmpEleCfg, TmpEleNum);
+      UpdateProjCnt(ri, rj, spin, proj, TmpEleProjCnt, TmpEleNum);
+      if (exchange) {
+        updateEleConfig(mj, rj, ri, other, TmpEleIdx, TmpEleCfg, TmpEleNum);
+        UpdateProjCnt(rj, ri, other, proj, proj, TmpEleNum);
       }
-      free(fullCandidateSlater);
-      free(fullCandidateInv);
-      free(fullCandidateSlaterReal);
-      free(fullCandidateInvReal);
-      MPI_Abort(comm, EXIT_FAILURE);
-    }
-  }
+      MakeProjBFCnt(bf, TmpEleNum);
+      bfMultiQPSampleAuditCaptureCandidate(&audit, TmpEleIdx, TmpEleCfg, TmpEleNum);
+      StopTimer(timer);
 
-  transaction.proposalIdx=proposalIdx;
-  transaction.comm=comm; transaction.rank=rank;
-  transaction.real=1; transaction.qpStart=qpStart; transaction.qpEnd=qpEnd;
-  transaction.slater=fullCandidateSlater; transaction.inv=fullCandidateInv;
-  transaction.pf=pfMNewComplex;
-  transaction.slaterCount=fullSlaterCount; transaction.invCount=fullInvCount;
-  transaction.slaterR=fullCandidateSlaterReal; transaction.invR=fullCandidateInvReal; transaction.pfR=pfMNew_real;
-
-  BFTransactionInit(&transaction);
-  StartTimer(30);
-  if (BurnFlag == 0) {
-    makeInitialSampleBF_real(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleProjBFCnt,
-                             qpStart, qpEnd, comm);
-    //makeInitialSample(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,
-    //                  qpStart,qpEnd,comm);
-  } else {
-    //copyFromBurnSample(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt);
-    copyFromBurnSampleBF(TmpEleIdx);
-    MakeSlaterElmBF_fcmp(TmpEleNum, TmpEleProjBFCnt);
-#pragma omp parallel for default(shared) private(tmp_i)
-    for(tmp_i=0;tmp_i<NQPFull*(2*Nsite)*(2*Nsite);tmp_i++) SlaterElmBF_real[tmp_i]= creal(SlaterElmBF[tmp_i]);
-  }
-
-  logIpOld = BFTransactionRefresh(&transaction,TmpEleProjBFCnt);
-  if (!isfinite(logIpOld)) {
-    if (rank == 0) fprintf(stderr, "waring: VMCMakeSample remakeSample logIpOld=%e\n", creal(logIpOld)); //TBC
-    //    makeInitialSample(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,
-    //                    qpStart,qpEnd,comm);
-    makeInitialSampleBF_real(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleProjBFCnt,
-                             qpStart, qpEnd, comm);
-
-    logIpOld = BFTransactionRefresh(&transaction,TmpEleProjBFCnt);
-    BurnFlag = 0;
-  }
-  StopTimer(30);
-  transaction.started=1;
-  memcpy(proposalIdx,TmpEleIdx,(size_t)Nsize*sizeof(int));
-  BFTransactionTrace(&transaction,-1,0.0,logIpOld,logIpOld);
-
-  nOutStep = (BurnFlag == 0) ? NVMCWarmUp + NVMCSample : NVMCSample + 1;
-  nInStep = NVMCInterval * Nsite;
-
-  for (i = 0; i < Counter_max; i++) Counter[i] = 0;  /* reset counter */
-
-  for (outStep = 0; outStep < nOutStep; outStep++) {
-    for (inStep = 0; inStep < nInStep; inStep++) {
-
-      updateType = getUpdateType(NExUpdatePath);
-
-      if (updateType == HOPPING) { /* hopping */
-        Counter[0]++;
-        AddBFProfileCounter(BFPROF_HOP_TRY, 1);
-
-        StartTimer(31);
-        makeCandidate_hopping(&mi, &ri, &rj, &s, &rejectFlag,
-                              TmpEleIdx, TmpEleCfg);
-        StopTimer(31);
-
-        if (rejectFlag) {
-          AddBFProfileCounter(BFPROF_HOP_CANDIDATE_REJECT, 1);
-          continue;
+      const int full = BFUseCanonicalNonFszPath();
+      int status = BF_PF_OK;
+      StartTimer(64);
+      if (full) {
+        status = BFTransactionFullPf(&tx, bf);
+        bfMultiQPSampleAuditAfterCandidate(&audit);
+        if (!exchange && audit.injectFailure && !audit.injected) {
+          status = BF_FSZ_MALL_LAPACK_FAILURE;
+          audit.injected++;
         }
-        AddBFProfileCounter(BFPROF_HOP_VALID, 1);
-        BFPfCheckSnapshot_real(&pfCheck, TmpEleProjCnt, TmpEleProjBFCnt);
+      } else {
+        BFUpdateCandidateSlater(&tx, mi, ri, rj, spin, TmpEleProjBFCnt, bf,
+                                rows, count, exchange, 0);
+        if (exchange) AppendBFUpdateRow(rows, count, mj + Ne * other);
+      }
+      StopTimer(64);
 
-        StartTimer(32);
-        if (rebuildChk.enabled) BFSamplerCheckSave_real(&rebuildChk);
-        bfMultiQPSampleAuditCaptureBase(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-            TmpEleProjCnt, TmpEleProjBFCnt);
-        StartTimer(60);
-        /* The mi-th electron with spin s hops to site rj */
-        updateEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, s, projCntNew, TmpEleProjCnt, TmpEleNum);
-        MakeProjBFCnt(projBFCntNew, TmpEleNum);
-        bfMultiQPSampleAuditCaptureCandidate(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        StopTimer(60);
-        StartTimer(64);
-        if(BFUseCanonicalNonFszPath()) {
-          fullCandidateStatus = BFTransactionFullPf(&transaction,projBFCntNew);
-          bfMultiQPSampleAuditAfterCandidate(&sampleAudit);
-          if(sampleAudit.injectFailure && !sampleAudit.injected) {
-            fullCandidateStatus = BF_FSZ_MALL_LAPACK_FAILURE;
-            sampleAudit.injected++;
-          }
-        } else {
-#ifdef MVMC_DEBUG_BF_REAL_UPDATE
-          UpdateSlaterElmBF_real_checked("hopping proposal", mi, ri, rj, s, TmpEleCfg, TmpEleNum,
-                                         TmpEleProjBFCnt, projBFCntNew, msaTmp, icount, msaRef, icountRef, rank);
-#else
-          /* The legacy single-QP real hot path updates only the real matrix. */
-          UpdateSlaterElmBF_real(mi, ri, rj, s, TmpEleCfg, TmpEleNum,
-                                 TmpEleProjBFCnt, projBFCntNew, msaTmp,
-                                 icount, SlaterElmBF_real);
-#endif
-          fullCandidateStatus = 0;
-        }
-        StopTimer(64);
+      StartTimer(timer + 1);
+      if (!full) {
+        if (end > start) AddBFProfileCounter(BFPROF_LEGACY_NONFSZ_PROPOSAL, 1);
+        status = tx.real
+            ? CalculateNewPfMBF_realCheckedWorkspace(count, rows, tx.pfR, TmpEleIdx,
+                  start, end, SlaterElmBF_real, &tx.stableR)
+            : CalculateNewPfMBFCheckedWorkspace(count, rows, tx.pf, TmpEleIdx,
+                  start, end, SlaterElmBF, &tx.stableC);
+      }
+      double complex candidateLog = BFTransactionProposal(&tx, bf, status);
+      if (tx.real) {
+        if (auditHop) BFSamplerCheckCandidate_real(&check, TmpEleIdx, TmpEleNum,
+                                                  bf, tx.pfR, start, end);
+        BFPfCheckProposal_real(&pfCheck, kind, tx.pfR, TmpEleIdx, start, end, tx.rank);
+      } else {
+        if (auditHop) BFSamplerCheckCandidate_fcmp(&check, TmpEleIdx, TmpEleNum,
+                                                  bf, tx.pf, start, end);
+        BFPfCheckProposal(&pfCheck, kind, tx.pf, TmpEleIdx, start, end, tx.rank);
+      }
+      StopTimer(timer + 1);
+      /* The collective amplitude was already computed with the proposal. */
+      StartTimer(timer + 2);
+      StopTimer(timer + 2);
 
-        StartTimer(61);
-        //CalculateNewPfM2(mi,s,pfMNew,TmpEleIdx,qpStart,qpEnd);
-        //CalculateNewPfM2_real(mi,s,pfMNew_real,TmpEleIdx,qpStart,qpEnd);
-        if(!BFUseCanonicalNonFszPath()) {
-          if(qpEnd > qpStart) AddBFProfileCounter(BFPROF_LEGACY_NONFSZ_PROPOSAL,1);
-          fullCandidateStatus = CalculateNewPfMBF_realCheckedWorkspace(icount,
-              msaTmp,pfMNew_real,TmpEleIdx,qpStart,qpEnd,SlaterElmBF_real,
-              &transaction.stableR);
-        }
-        logIpNew = BFTransactionProposal(&transaction,projBFCntNew,fullCandidateStatus);
-        if (rebuildChk.enabled) BFSamplerCheckCandidate_real(&rebuildChk, TmpEleIdx, TmpEleNum, projBFCntNew, pfMNew_real, qpStart, qpEnd);
-        BFPfCheckProposal_real(&pfCheck, BF_PF_CHECK_KIND_HOP, pfMNew_real, TmpEleIdx, qpStart, qpEnd, rank);
-
-        //printf("DEBUG: out %d in %d pfMNew=%lf \n",outStep,inStep,creal(pfMNew[0]));
-        StopTimer(61);
-
-        StartTimer(62);
-        /* calculate inner product <phi|L|x> */
-        //logIpNew = CalculateLogIP_fcmp(pfMNew,qpStart,qpEnd,comm);
-        /* logIpNew was computed collectively after status agreement. */
-        StopTimer(62);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        w = genrand_real2();
-        double complex preparedLog = logIpNew;
-        const int accept = BFTransactionAccept(&transaction,projBFCntNew,icount,msaTmp,
-            x,logIpOld,&preparedLog,w);
-        logIpNew = preparedLog;
-        if (accept) { /* commit the prepared state */
-          // UpdateMAll will change SlaterElm, InvM (including PfM)
-          StartTimer(63);
-          BFTransactionCommit(&transaction,projBFCntNew);
-          //          UpdateMAll_real(mi,s,TmpEleIdx,qpStart,qpEnd);
-          //            UpdateMAll(mi,s,TmpEleIdx,qpStart,qpEnd);
-          StopTimer(63);
-          if (rebuildChk.enabled) BFSamplerCheckAccept_real(&rebuildChk);
-
-          for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-          for (i = 0; i < 16 * Nsite * Nrange; i++) TmpEleProjBFCnt[i] = projBFCntNew[i];
-          bfMultiQPSampleAuditAfterAccept(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, projCntNew, TmpEleProjBFCnt, projBFCntNew,
-              fullCandidateSlater, pfMNewComplex, fullCandidateInv,
-              fullCandidateSlaterReal, pfMNew_real,
-              fullCandidateInvReal);
-          logIpOld = logIpNew;
-          nAccept++;
-          Counter[1]++;
-          AddBFProfileCounter(BFPROF_HOP_ACCEPT, 1);
-          BFPfCheckAccept_real(&pfCheck, BF_PF_CHECK_KIND_HOP, qpStart, rank);
-        } else { /* reject */
-          AddBFProfileCounter(BFPROF_HOP_METROPOLIS_REJECT, 1);
-          revertEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          if(!BFUseCanonicalNonFszPath()) {
-            StartTimer(64);
-#ifdef MVMC_DEBUG_BF_REAL_UPDATE
-            UpdateSlaterElmBF_real_checked("hopping reject", mi, rj, ri, s, TmpEleCfg, TmpEleNum,
-                                           projBFCntNew, TmpEleProjBFCnt, msaTmp, icount, msaRef, icountRef, rank);
-#else
-            UpdateSlaterElmBF_real(mi, rj, ri, s, TmpEleCfg, TmpEleNum,
-                                   projBFCntNew, TmpEleProjBFCnt, msaTmp,
-                                   icount, SlaterElmBF_real);
-#endif
-            StopTimer(64);
-          }
-          if (rebuildChk.enabled) BFSamplerCheckReject_real(&rebuildChk);
-          bfMultiQPSampleAuditAfterReject(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, TmpEleProjBFCnt);
-          BFPfCheckReject_real(&pfCheck, BF_PF_CHECK_KIND_HOP, TmpEleProjCnt, TmpEleProjBFCnt, rank);
-        }
-        StopTimer(32);
-
-      } else if (updateType == EXCHANGE) { /* exchange */
-        Counter[2]++;
-        AddBFProfileCounter(BFPROF_EXCHANGE_TRY, 1);
-
-        StartTimer(31);
-        makeCandidate_exchange(&mi, &ri, &rj, &s, &rejectFlag,
-                               TmpEleIdx, TmpEleCfg, TmpEleNum);
-        StopTimer(31);
-
-        if (rejectFlag) {
-          AddBFProfileCounter(BFPROF_EXCHANGE_CANDIDATE_REJECT, 1);
-          continue;
-        }
-        AddBFProfileCounter(BFPROF_EXCHANGE_VALID, 1);
-        BFPfCheckSnapshot_real(&pfCheck, TmpEleProjCnt, TmpEleProjBFCnt);
-
-        StartTimer(33);
-        bfMultiQPSampleAuditCaptureBase(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-            TmpEleProjCnt, TmpEleProjBFCnt);
-        StartTimer(65);
-
-        /* The mi-th electron with spin s exchanges with the electron on site rj with spin 1-s.
-           On the incremental path, only sites ri and rj change occupation, so the BackFlow
-           Slater-element update for the hop (ri -> rj) covers every affected element; the
-           second moved electron is added to the Pfaffian update rows explicitly.  On the
-           canonical path the candidate is rebuilt in full, exactly as for hopping. */
-        t = 1 - s;
-        mj = TmpEleCfg[rj + t * Nsite];
-
-        /* The mi-th electron with spin s hops to rj */
-        updateEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(ri, rj, s, projCntNew, TmpEleProjCnt, TmpEleNum);
-        /* The mj-th electron with spin t hops to ri */
-        updateEleConfig(mj, rj, ri, t, TmpEleIdx, TmpEleCfg, TmpEleNum);
-        UpdateProjCnt(rj, ri, t, projCntNew, projCntNew, TmpEleNum);
-        MakeProjBFCnt(projBFCntNew, TmpEleNum);
-        bfMultiQPSampleAuditCaptureCandidate(
-            &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum);
-
-        StopTimer(65);
-        StartTimer(64);
-        if(BFUseCanonicalNonFszPath()) {
-          fullCandidateStatus = BFTransactionFullPf(&transaction,projBFCntNew);
-          bfMultiQPSampleAuditAfterCandidate(&sampleAudit);
-        } else {
-#ifdef MVMC_DEBUG_BF_REAL_UPDATE
-          UpdateSlaterElmBF_real_checked("exchange proposal", mi, ri, rj, s, TmpEleCfg, TmpEleNum,
-                                         TmpEleProjBFCnt, projBFCntNew, msaTmp, icount, msaRef, icountRef, rank);
-#else
-          UpdateSlaterElmBF_real(mi, ri, rj, s, TmpEleCfg, TmpEleNum, TmpEleProjBFCnt, projBFCntNew, msaTmp, icount,
-                                 SlaterElmBF_real);
-#endif
-          AppendBFUpdateRow(msaTmp, icount, mj + Ne * t);
-          fullCandidateStatus = 0;
-        }
-        StopTimer(64);
-        StartTimer(66);
-
-        if(!BFUseCanonicalNonFszPath()) {
-          if(qpEnd > qpStart) AddBFProfileCounter(BFPROF_LEGACY_NONFSZ_PROPOSAL,1);
-          fullCandidateStatus = CalculateNewPfMBF_realCheckedWorkspace(icount,
-              msaTmp,pfMNew_real,TmpEleIdx,qpStart,qpEnd,SlaterElmBF_real,
-              &transaction.stableR);
-        }
-        logIpNew = BFTransactionProposal(&transaction,projBFCntNew,fullCandidateStatus);
-        BFPfCheckProposal_real(&pfCheck, BF_PF_CHECK_KIND_EXCH, pfMNew_real, TmpEleIdx, qpStart, qpEnd, rank);
-        StopTimer(66);
-        StartTimer(67);
-
-        /* calculate inner product <phi|L|x> */
-        /* logIpNew was computed collectively after status agreement. */
-
-        StopTimer(67);
-
-        /* Metroplis */
-        x = LogProjRatio(projCntNew, TmpEleProjCnt);
-        w = genrand_real2();
-        double complex preparedLog = logIpNew;
-        const int accept = BFTransactionAccept(&transaction,projBFCntNew,icount,msaTmp,
-            x,logIpOld,&preparedLog,w);
-        logIpNew = preparedLog;
-        if (accept) { /* commit the prepared state */
-          StartTimer(68);
-          BFTransactionCommit(&transaction,projBFCntNew);
-          StopTimer(68);
-
-          for (i = 0; i < NProj; i++) TmpEleProjCnt[i] = projCntNew[i];
-          for (i = 0; i < 16 * Nsite * Nrange; i++) TmpEleProjBFCnt[i] = projBFCntNew[i];
-          bfMultiQPSampleAuditAfterAccept(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, projCntNew, TmpEleProjBFCnt, projBFCntNew,
-              fullCandidateSlater, pfMNewComplex, fullCandidateInv,
-              fullCandidateSlaterReal, pfMNew_real,
-              fullCandidateInvReal);
-          logIpOld = logIpNew;
-          nAccept++;
-          Counter[3]++;
-          AddBFProfileCounter(BFPROF_EXCHANGE_ACCEPT, 1);
-          BFPfCheckAccept_real(&pfCheck, BF_PF_CHECK_KIND_EXCH, qpStart, rank);
-        } else { /* reject */
+      const double projection = LogProjRatio(proj, TmpEleProjCnt);
+      const double uniform = genrand_real2();
+      if (BFTransactionAccept(&tx, bf, count, rows, projection,
+                              currentLog, &candidateLog, uniform)) {
+        StartTimer(timer + 3);
+        BFTransactionCommit(&tx, bf);
+        StopTimer(timer + 3);
+        if (auditHop) (tx.real ? BFSamplerCheckAccept_real : BFSamplerCheckAccept_fcmp)(&check);
+        BFAcceptCounts(&tx, &audit, proj, bf);
+        currentLog = candidateLog;
+        ++accepted;
+        Counter[exchange ? 3 : 1]++;
+        if (exchange) AddBFProfileCounter(BFPROF_EXCHANGE_ACCEPT, 1);
+        else if (tx.real) AddBFProfileCounter(BFPROF_HOP_ACCEPT, 1);
+        (tx.real ? BFPfCheckAccept_real : BFPfCheckAccept)(&pfCheck, kind, start, tx.rank);
+      } else {
+        if (exchange) {
           AddBFProfileCounter(BFPROF_EXCHANGE_METROPOLIS_REJECT, 1);
-          revertEleConfig(mj, rj, ri, t, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          revertEleConfig(mi, ri, rj, s, TmpEleIdx, TmpEleCfg, TmpEleNum);
-          if(!BFUseCanonicalNonFszPath()) {
-            StartTimer(64);
-#ifdef MVMC_DEBUG_BF_REAL_UPDATE
-            UpdateSlaterElmBF_real_checked("exchange reject", mi, rj, ri, s, TmpEleCfg, TmpEleNum,
-                                           projBFCntNew, TmpEleProjBFCnt, msaTmp, icount, msaRef, icountRef, rank);
-#else
-            UpdateSlaterElmBF_real(mi, rj, ri, s, TmpEleCfg, TmpEleNum, projBFCntNew, TmpEleProjBFCnt, msaTmp, icount,
-                                   SlaterElmBF_real);
-#endif
-            StopTimer(64);
-          }
-          bfMultiQPSampleAuditAfterReject(
-              &sampleAudit, TmpEleIdx, TmpEleCfg, TmpEleNum,
-              TmpEleProjCnt, TmpEleProjBFCnt);
-          BFPfCheckReject_real(&pfCheck, BF_PF_CHECK_KIND_EXCH, TmpEleProjCnt, TmpEleProjBFCnt, rank);
+          revertEleConfig(mj, rj, ri, other, TmpEleIdx, TmpEleCfg, TmpEleNum);
+        } else if (tx.real) AddBFProfileCounter(BFPROF_HOP_METROPOLIS_REJECT, 1);
+        revertEleConfig(mi, ri, rj, spin, TmpEleIdx, TmpEleCfg, TmpEleNum);
+        if (!full) {
+          StartTimer(64);
+          BFUpdateCandidateSlater(&tx, mi, rj, ri, spin, bf, TmpEleProjBFCnt,
+                                  rows, count, exchange, 1);
+          StopTimer(64);
         }
-        StopTimer(33);
+        if (auditHop) (tx.real ? BFSamplerCheckReject_real : BFSamplerCheckReject_fcmp)(&check);
+        bfMultiQPSampleAuditAfterReject(&audit, TmpEleIdx, TmpEleCfg, TmpEleNum,
+                                        TmpEleProjCnt, TmpEleProjBFCnt);
+        (tx.real ? BFPfCheckReject_real : BFPfCheckReject)(
+            &pfCheck, kind, TmpEleProjCnt, TmpEleProjBFCnt, tx.rank);
       }
-
-      BFTransactionTrace(&transaction,updateType,w,logIpOld,logIpNew);
-      if (nAccept > Nsite) {
+      StopTimer(moveTimer);
+      BFTransactionTrace(&tx, type, uniform, currentLog, candidateLog);
+      if (accepted > Nsite) {
         StartTimer(34);
-        /* recal PfM and InvM */
-        //CalculateMAll_real(TmpEleIdx,qpStart,qpEnd);
-        //printf("DEBUG: maker3: PfM=%lf\n",creal(PfM[0]));
-        logIpOld = BFTransactionRefresh(&transaction,TmpEleProjBFCnt);
+        currentLog = BFTransactionRefresh(&tx, TmpEleProjBFCnt);
         StopTimer(34);
-        nAccept = 0;
+        accepted = 0;
       }
-    } /* end of instep */
-
+    }
     StartTimer(35);
-    /* save Electron Configuration */
-    if (outStep >= nOutStep - NVMCSample) {
-      sample = outStep - (nOutStep - NVMCSample);
-      saveEleConfigBF(sample, logIpOld, TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt, TmpEleProjBFCnt);
-      //      saveEleConfig(sample,logIpOld,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt);
-    }
+    const int sample = out - (intervals - NVMCSample);
+    if (sample >= 0)
+      saveEleConfigBF(sample, creal(currentLog), TmpEleIdx, TmpEleCfg, TmpEleNum,
+                      TmpEleProjCnt, TmpEleProjBFCnt);
     StopTimer(35);
-
-  } /* end of outstep */
-
-  //copyToBurnSample(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt);
-  BFSamplerRebuildCheckFinish(&rebuildChk, "real");
-  copyToBurnSampleBF(TmpEleIdx);
-  BurnFlag = 1;
-  if(rank == 0) fprintf(stderr,
-      "BackFlow recovery: proposal=%lld accept=%lld periodic=%lld zero=%lld\n",
-      transaction.proposalRecovery,transaction.acceptRecovery,
-      transaction.periodicRecovery,transaction.zeroProposal);
-  BFPfCheckReport("real");
-  BFPfCheckFree(&pfCheck);
-  BFTransactionFinish(&transaction);
-  bfMultiQPSampleAuditFinalize(&sampleAudit, comm, rank);
-  bfMultiQPSampleAuditFree(&sampleAudit);
-  free(fullCandidateSlater);
-  free(fullCandidateInv);
-  free(fullCandidateSlaterReal);
-  free(fullCandidateInvReal);
-  return;
+  }
+  EndBackFlowIntervals(&tx, &audit, &check, &pfCheck);
 }
 
-int makeInitialSampleBF_real(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt, int *eleProjBFCnt,
-                             const int qpStart, const int qpEnd, MPI_Comm comm) {
-  const int nsite2 = Nsite2;
-  int flag = 1, flagRdc, loop = 0;
-  int ri, mi, si, rsi;
-  int rank, size;
-  int tmp_i;
-
-  MPI_Comm_size(comm, &size);
-  MPI_Comm_rank(comm, &rank);
-
-  do {
-    /* initialize and local spin */
-    initSampleWithLocalSpin(eleIdx,eleCfg,NULL);
-
-    /* itinerant electron */
-    for (si = 0; si < 2; si++) {
-      for (mi = 0; mi < Ne; mi++) {
-        if (eleIdx[mi + si * Ne] == -1) {
-          do {
-            ri = gen_rand32() % Nsite;
-          } while (eleCfg[ri + si * Nsite] != -1 || LocSpn[ri] == 1);
-          eleCfg[ri + si * Nsite] = mi;
-          eleIdx[mi + si * Ne] = ri;
-        }
-      }
-    }
-
-    /* EleNum */
-#pragma omp parallel for default(shared) private(rsi)
-#pragma loop noalias
-    for (rsi = 0; rsi < nsite2; rsi++) {
-      eleNum[rsi] = (eleCfg[rsi] < 0) ? 0 : 1;
-    }
-
-    MakeProjCnt(eleProjCnt, eleNum);
-    MakeProjBFCnt(eleProjBFCnt, eleNum);
-
-    MakeSlaterElmBF_fcmp(eleNum, eleProjBFCnt);
-#pragma omp parallel for default(shared) private(tmp_i)
-    for(tmp_i=0;tmp_i<NQPFull*(2*Nsite)*(2*Nsite);tmp_i++) SlaterElmBF_real[tmp_i]= creal(SlaterElmBF[tmp_i]);
-
-    flag = CalculateMAll_BF_real(eleIdx, qpStart, qpEnd);
-    //printf("DEBUG: maker4: PfM=%lf\n",creal(PfM[0]));
-    if (size > 1) {
-      MPI_Allreduce(&flag, &flagRdc, 1, MPI_INT, MPI_MAX, comm);
-      flag = flagRdc;
-    }
-
-    loop++;
-    if (loop > 100) {
-      if (rank == 0) fprintf(stderr, "error: makeInitialSample: Too many loops\n");
-      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
-    }
-  } while (flag > 0);
-
-  return 0;
+void VMC_BF_MakeSample(MPI_Comm comm) {
+  RunBackFlowSampler(comm, NULL);
 }
 
+void VMC_BF_MakeSample_real(MPI_Comm comm) {
+  double pfReal[NQPFull];
+  RunBackFlowSampler(comm, pfReal);
+}
 
 static void dumpBFIdentityCheck(const char *path, const int *eleIdx,
                                 const int qpStart, const int qpEnd) {

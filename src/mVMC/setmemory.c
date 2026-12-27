@@ -35,6 +35,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "global.h"
 #include "physcal_lanczos2.h"
 #include "setmemory.h"
+#include "splitloop.h"
 
 #ifndef _SRC_SETMEMORY
 #define _SRC_SETMEMORY
@@ -453,7 +454,18 @@ void FreeMemoryDef() {
   return;
 }
 
-void SetMemory(MPI_Comm comm) {
+/* Sample indices remain global within a chain, including in diagnostics.
+ * Only the saved arrays use local slots. Replay and Lanczos paths can
+ * inspect other samples and keep their existing full-chain storage. */
+static struct {
+  int start, end, offset, count;
+} sampleStorage;
+
+static size_t sampleSlot(int sample) {
+  return (size_t)(sample - sampleStorage.offset);
+}
+
+void SetMemory(MPI_Comm comm, int rank, int size) {
   int i;
   int bfWorkIntCount;
   size_t nbfwork;
@@ -485,7 +497,16 @@ void SetMemory(MPI_Comm comm) {
                              GCCheckedMulSize(5, ngauss));
   nsite2 = GCNonnegativeSize(Nsite2, "Nsite2");
   nsizeMax = GCNonnegativeSize(NsizeMax, "NsizeMax");
-  nsample = GCNonnegativeSize(NVMCSample, "NVMCSample");
+  SplitLoop(&sampleStorage.start, &sampleStorage.end, NVMCSample, rank, size);
+  const int local = !FlagGrandCanonical && !NProjBF && !NLanczosMode;
+  sampleStorage.offset = local ? sampleStorage.start : 0;
+  sampleStorage.count = local ? sampleStorage.end - sampleStorage.start : NVMCSample;
+  nsample = GCNonnegativeSize(sampleStorage.count, "saved sample count");
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (getenv("MVMC_TEST_REPORT_STORAGE"))
+    printf("MVMC_SAMPLE_STORAGE %d %d %d %d\n", rank, sampleStorage.start,
+           sampleStorage.end, sampleStorage.count);
+#endif
   sampleActiveCount = GCCheckedMulSize(nsample, nsizeMax);
   sampleSiteCount = GCCheckedMulSize(nsample, nsite2);
   sampleProjCount = GCCheckedMulSize(nsample, nproj);
@@ -506,8 +527,8 @@ void SetMemory(MPI_Comm comm) {
     EleNumSample = NULL;
   }
 //[s] MERGE BY TM
-  EleSpn = (int *)GCCheckedMalloc(
-      GCCheckedMulSize(sizeof(int), sampleActiveCount), "EleSpn");
+  EleSpn = iFlgOrbitalGeneral ? GCCheckedMalloc(
+      GCCheckedMulSize(sizeof(*EleSpn), sampleActiveCount), "EleSpn") : NULL;
 //[e] MERGE BY TM
   logSqPfFullSlater = (double *)GCCheckedMalloc(
       GCCheckedMulSize(sizeof(double), nsample), "logSqPfFullSlater");
@@ -539,7 +560,9 @@ void SetMemory(MPI_Comm comm) {
 
 //RBM
   if (FlagRBM) {
-    RBMCnt = (double complex*)malloc( sizeof(double complex)*( NVMCSample*(NRBM_PhysLayerIdx+Nneuron) ) );
+    const size_t width = GCCheckedAddSize(NRBM_PhysLayerIdx, Nneuron);
+    RBMCnt = GCCheckedMalloc(GCCheckedMulSize(GCCheckedMulSize(nsample, width),
+                                              sizeof(*RBMCnt)), "saved RBM counts");
     TmpRBMCnt = (double complex*)malloc( sizeof(double complex)*(NRBM_PhysLayerIdx+Nneuron) );
     BurnRBMCnt = (double complex*)malloc( sizeof(double complex)*(NRBM_PhysLayerIdx+Nneuron) );
   }

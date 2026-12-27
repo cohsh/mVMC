@@ -49,6 +49,15 @@ def exercise(vmc, work):
     if checked["NPara"] != 17 or not checked["complex_arithmetic"]:
         raise AssertionError(checked)
     check("unverified", *options, "--build", work / "missing")
+    original = modpara.read_text()
+    for name, value in (("NVMCWarmUp", -1), ("NVMCWarmUp", 0.5),
+                        ("NVMCWarmUp", 2147483647), ("NVMCInterval", 536870912),
+                        ("NExUpdatePath", 7), ("NExUpdatePath", 3)):
+        update_modpara(modpara, {name: value})
+        check("failed", *options)
+        modpara.write_text(original)
+    update_modpara(modpara, {"NVMCWarmUp": 0})
+    check("passed", *options)
     update_modpara(modpara, {"NMPTrans": 2})
     check("failed", *options)
     update_modpara(modpara, {"NMPTrans": 1})

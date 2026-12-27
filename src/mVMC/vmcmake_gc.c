@@ -1158,8 +1158,8 @@ void VMCMakeSampleGC(MPI_Comm comm) {
     BurnFlag = 0;
   }
 
-  nOutStep = (BurnFlag == 0) ? NVMCWarmUp + NVMCSample : NVMCSample + 1;
-  nInStep = NVMCInterval * Nsite;
+  nOutStep = (int)SamplingIntervals(BurnFlag);
+  nInStep = (int)ProposalsPerInterval();
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   GCB0Begin();
 #endif

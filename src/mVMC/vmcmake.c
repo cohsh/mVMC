@@ -114,9 +114,9 @@ static CanonicalProposal BeginCanonicalSample(MPI_Comm comm, int *rank,
 #ifdef _pf_block_update
   proposal.updator = AllocateSamplerBlocks(proposal.end - proposal.start,
                                           pf_real != NULL, 0);
-  for (int mi = 0; mi < Nsize; ++mi) EleSpn[mi] = mi >= Ne;
+  for (int mi = 0; mi < Nsize; ++mi) TmpEleSpn[mi] = mi >= Ne;
   InitSamplerBlocks(proposal.start, proposal.end, pf_real != NULL,
-                    EleSpn, proposal.updator);
+                    TmpEleSpn, proposal.updator);
 #endif
   return proposal;
 }
@@ -128,7 +128,7 @@ static int RebuildCanonicalMatrices(CanonicalProposal *proposal) {
 #ifdef _pf_block_update
   const int real_mode = proposal->pf_real != NULL;
   ReleaseSamplerBlocks(end - start, real_mode, proposal->updator);
-  InitSamplerBlocks(start, end, real_mode, EleSpn, proposal->updator);
+  InitSamplerBlocks(start, end, real_mode, TmpEleSpn, proposal->updator);
   return 0;
 #else
   return (proposal->pf_real ? CalculateMAll_real : CalculateMAll_fcmp)(
@@ -204,13 +204,44 @@ static int AttemptPairHop(CanonicalProposal *proposal, double complex old_log) {
   return accepted;
 }
 
+/* Evaluate BurnFlag after any failed initial state has been replaced. */
+/* Preserve the global index of each saved sample, including skipped
+ * warmup intervals and the first interval of a continued chain. */
+#define FOR_EACH_INTERVAL(step, count) \
+  for (int step = 0; step < (count); ++step)
+#define FOR_EACH_PROPOSAL(step) \
+  for (int step = 0, limit = (int)ProposalsPerInterval(); step < limit; ++step)
+
+static int BeginCanonicalIntervals(void) {
+  StopTimer(30);
+  for (int i = 0; i < Counter_max; ++i) Counter[i] = 0;
+  return (int)SamplingIntervals(BurnFlag);
+}
+
+/* Each inner rank follows the same chain. Saving a row performs no
+ * draws or collectives, so only its measurement owner needs the copy. */
+static void saveCanonicalSample(int sample, double complex logIp) {
+  if (sample < sampleStorage.offset ||
+      sample - sampleStorage.offset >= sampleStorage.count) return;
+  const size_t slot = sampleSlot(sample);
+  StartTimer(35);
+  memcpy(EleIdx + slot*Nsize, TmpEleIdx, (size_t)Nsize*sizeof(*EleIdx));
+  memcpy(EleCfg + slot*Nsite2, TmpEleCfg, (size_t)Nsite2*sizeof(*EleCfg));
+  memcpy(EleNum + slot*Nsite2, TmpEleNum, (size_t)Nsite2*sizeof(*EleNum));
+  if (NProj)
+    memcpy(EleProjCnt + slot*NProj, TmpEleProjCnt, (size_t)NProj*sizeof(*EleProjCnt));
+  if (iFlgOrbitalGeneral)
+    memcpy(EleSpn + slot*Nsize, TmpEleSpn, (size_t)Nsize*sizeof(*EleSpn));
+  logSqPfFullSlater[slot] = 2.0 * (LogProjVal(TmpEleProjCnt) + creal(logIp));
+  if (FlagRBM) saveRBMCnt((int)slot, TmpRBMCnt);
+  StopTimer(35);
+}
+
 void VMCMakeSample(MPI_Comm comm) {
-  int outStep,nOutStep;
-  int inStep,nInStep;
+  int nOutStep;
   UpdateType updateType;
   int mi,mj,ri,rj,s,t,i;
   int nAccept=0;
-  int sample;
 
   double complex logIpOld;
   int projCntNew[NProj > 0 ? NProj : 1];
@@ -243,15 +274,10 @@ void VMCMakeSample(MPI_Comm comm) {
     logIpOld = CalculateLogIP_fcmp(PfM,qpStart,qpEnd,comm);
     BurnFlag = 0;
   }
-  StopTimer(30);
+  nOutStep = BeginCanonicalIntervals();
 
-  nOutStep = (BurnFlag==0) ? NVMCWarmUp+NVMCSample : NVMCSample+1;
-  nInStep = NVMCInterval * Nsite;
-
-  for(i=0;i<Counter_max;i++) Counter[i]=0;  /* reset counter */
-
-  for(outStep=0;outStep<nOutStep;outStep++) {
-    for(inStep=0;inStep<nInStep;inStep++) {
+  FOR_EACH_INTERVAL(outStep, nOutStep) {
+    FOR_EACH_PROPOSAL(inStep) {
 
       updateType = getUpdateType(NExUpdatePath);
 
@@ -410,16 +436,7 @@ void VMCMakeSample(MPI_Comm comm) {
       }
     } /* end of instep */
 
-    StartTimer(35);
-    /* save Electron Configuration */
-    if(outStep >= nOutStep-NVMCSample) {
-      sample = outStep-(nOutStep-NVMCSample);
-      saveEleConfig(sample,logIpOld,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt);
-      if (FlagRBM) {
-        saveRBMCnt(sample,TmpRBMCnt);
-      }
-    }
-    StopTimer(35);
+    saveCanonicalSample(outStep - (nOutStep - NVMCSample), logIpOld);
 
   } /* end of outstep */
 
@@ -540,32 +557,6 @@ void copyToBurnSample(const int *eleIdx, const int *eleCfg, const int *eleNum, c
   n = Nsize + 2*Nsite + 2*Nsite + NProj;
   #pragma loop noalias
   for(i=0;i<n;i++) burnEleIdx[i] = eleIdx[i];
-  return;
-}
-
-void saveEleConfig(const int sample, const double complex logIp,
-                   const int *eleIdx, const int *eleCfg, const int *eleNum, const int *eleProjCnt) {
-  int i,offset;
-  double x;
-  const int nsize=Nsize;
-  const int nsite2 = Nsite2;
-  const int nProj = NProj;
-
-  offset = sample*nsize;
-  #pragma loop noalias
-  for(i=0;i<nsize;i++) EleIdx[offset+i] = eleIdx[i];
-  offset = sample*nsite2;
-  #pragma loop noalias
-  for(i=0;i<nsite2;i++) EleCfg[offset+i] = eleCfg[i];
-  #pragma loop noalias
-  for(i=0;i<nsite2;i++) EleNum[offset+i] = eleNum[i];
-  offset = sample*nProj;
-  #pragma loop noalias
-  for(i=0;i<nProj;i++) EleProjCnt[offset+i] = eleProjCnt[i];
-  
-  x = LogProjVal(eleProjCnt);
-  logSqPfFullSlater[sample] = 2.0*(x+creal(logIp));//TBC
-  
   return;
 }
 

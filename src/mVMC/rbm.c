@@ -24,6 +24,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * RBM factors
  *-------------------------------------------------------------*/
 #include "./include/global.h"
+#include <string.h>
 #include "math.h"
 #include "./include/rbm.h"
 
@@ -306,14 +307,9 @@ void copyToBurnSampleRBM(double complex *rbmCnt) {
 }
 
 void saveRBMCnt(const int sample, const double complex *rbmCnt) {
-  int i,offset;
+  const size_t n = (size_t)NRBM_PhysLayerIdx + Nneuron;
+  memcpy(RBMCnt + sample*n, rbmCnt, n*sizeof(*rbmCnt));
   double complex x;
-  const int n=NRBM_PhysLayerIdx + Nneuron;
-
-  offset = sample*n;
-  #pragma loop noalias
-  for(i=0;i<n;i++) RBMCnt[offset+i] = rbmCnt[i];
-  
   x = LogWeightRBM(rbmCnt);
   logSqPfFullSlater[sample] += 2.0*creal(x);
   

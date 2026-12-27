@@ -111,8 +111,6 @@ typedef struct {
 static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
                                          BFNBodyOracle *oracle) {
   MeasurementBatch batch = {0};
-  int size;
-  MPI_Comm_size(child, &size);
   MPI_Comm_rank(child, &batch.rank);
   MPI_Comm_size(parent, &batch.parentSize);
   MPI_Comm_rank(parent, &batch.parentRank);
@@ -123,7 +121,8 @@ static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
             iFlgOrbitalGeneral ? "BF-FSZ" : "BackFlow", batch.parentRank);
     MPI_Abort(parent, EXIT_FAILURE);
   }
-  SplitLoop(&batch.start, &batch.end, NVMCSample, batch.rank, size);
+  batch.start = sampleStorage.start;
+  batch.end = sampleStorage.end;
   StartTimer(24);
   clearPhysQuantity();
   StopTimer(24);
@@ -150,7 +149,8 @@ typedef struct {
   double complex *rbm;
 } MeasurementSample;
 
-static MeasurementSample measurementSample(size_t sample) {
+static MeasurementSample measurementSample(int index) {
+  const size_t sample = sampleSlot(index);
   MeasurementSample s = {0};
   s.idx = EleIdx + sample * NsizeMax;
   s.cfg = EleCfg + sample * Nsite2;
@@ -174,7 +174,7 @@ static double measurementWeight(int sample, double complex ip, double projection
   if (reweight != 1) return 1.0;
   double logWeight = 2.0 * (log(cabs(ip)) + projection);
   if (rbm) logWeight += 2.0 * creal(LogWeightRBM(rbm));
-  return exp(logWeight - logSqPfFullSlater[sample]);
+  return exp(logWeight - logSqPfFullSlater[sampleSlot(sample)]);
 }
 
 static void accumulateLocalVector(double weight) {
@@ -378,7 +378,7 @@ static void accumulateMeasurement(MeasurementBatch *batch, int sample,
     else
       calculateOO(SROptOO, SROptHO, SROptO, w, e, SROptSize);
   } else {
-    const size_t offset = (size_t)sample * rows;
+    const size_t offset = sampleSlot(sample) * rows;
     const double sqrtw = sqrt(w);
     const double complex we = w * e;
 #pragma omp parallel for
@@ -835,7 +835,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #endif
     x = LogProjVal(s.proj);
     if (Sr.logging)
-      SamplerRepairMeasure(log(cabs(ip)), x, logSqPfFullSlater[sample]);
+      SamplerRepairMeasure(log(cabs(ip)), x, logSqPfFullSlater[sampleSlot(sample)]);
     /* calculate reweight */
     if(FlagLanczosGuide) {
       NearZeroGuide guide;
@@ -853,7 +853,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         continue;
       }
       w = NearZeroGuideWeight(guide.log_abs_ip, x,
-                              logSqPfFullSlater[sample]);
+                              logSqPfFullSlater[sampleSlot(sample)]);
       guideRatio = guide.abs_sum / guide.abs_ip;
       guideFloored = guide.floored;
     } else {
@@ -1258,7 +1258,7 @@ void calculateOptTransDiff(double complex *srOptO, const double complex ipAll) {
 static void calculateStoredOO(int start, int count) {
   const int real = AllComplexFlag == 0;
   const int rows = SRRows();
-  const size_t offset = (size_t)start * rows;
+  const size_t offset = sampleSlot(start) * rows;
   if (NSRCG == 0) {
     char normal = 'N';
     if (real) {

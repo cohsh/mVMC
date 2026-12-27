@@ -5,7 +5,7 @@
 
 void SetMemoryDef();
 void FreeMemoryDef();
-void SetMemory(MPI_Comm comm);
+void SetMemory(MPI_Comm comm, int rank, int size);
 void FreeMemory();
 
 #endif

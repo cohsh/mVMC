@@ -375,3 +375,120 @@ static void BFTransactionFinish(BFSampleTransaction *tx) {
   memset(&tx->stableC,0,sizeof(tx->stableC));
   memset(&tx->stableR,0,sizeof(tx->stableR));
 }
+
+static void BFInitialSample(const BFSampleTransaction *tx, int size) {
+  int status;
+  int attempts = 0;
+  do {
+    initSampleWithLocalSpin(TmpEleIdx, TmpEleCfg, NULL);
+    /* Preserve the spin-major order of the random draws. */
+    for (int spin = 0; spin < 2; ++spin) {
+      int *idx = TmpEleIdx + spin * Ne;
+      int *cfg = TmpEleCfg + spin * Nsite;
+      for (int m = 0; m < Ne; ++m) {
+        if (idx[m] != -1) continue;
+        int site;
+        do {
+          site = gen_rand32() % Nsite;
+        } while (cfg[site] != -1 || LocSpn[site] == 1);
+        cfg[site] = m;
+        idx[m] = site;
+      }
+    }
+#pragma omp parallel for
+    for (int i = 0; i < Nsite2; ++i) TmpEleNum[i] = TmpEleCfg[i] >= 0;
+    MakeProjCnt(TmpEleProjCnt, TmpEleNum);
+    MakeProjBFCnt(TmpEleProjBFCnt, TmpEleNum);
+    MakeSlaterElmBF_fcmp(TmpEleNum, TmpEleProjBFCnt);
+    status = rebuildBackFlow(TmpEleIdx, tx->qpStart, tx->qpEnd);
+    if (size > 1)
+      MPI_Allreduce(MPI_IN_PLACE, &status, 1, MPI_INT, MPI_MAX, tx->comm);
+    if (++attempts > 100) {
+      if (tx->rank == 0) fprintf(stderr, "error: makeInitialSample: Too many loops\n");
+      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
+  } while (status > 0);
+}
+
+/* Start a fresh chain or refresh the continued state at the new parameters. */
+static int BeginBackFlowIntervals(BFSampleTransaction *tx, BFMultiQPSampleAudit *audit,
+                                  BFSamplerRebuildCheck *check, BFPfCheckState *pfCheck,
+                                  double complex *logIp) {
+  int size;
+  MPI_Comm_size(tx->comm, &size);
+  MPI_Comm_rank(tx->comm, &tx->rank);
+  SplitLoop(&tx->qpStart, &tx->qpEnd, NQPFull, tx->rank, size);
+  tx->real = tx->pfR != NULL;
+  const int nqp = tx->qpEnd - tx->qpStart;
+  if (!BFUseCanonicalNonFszPath())
+    BFSamplerRebuildCheckInit(check, tx->real, tx->qpStart, tx->qpEnd, tx->rank, size);
+  BFPfCheckInit(pfCheck, tx->qpStart, tx->qpEnd, tx->real);
+  if (BFUseCanonicalNonFszPath() && bfMultiQPSampleAuditInit(audit, tx->real, nqp)) {
+    if (!tx->rank) fprintf(stderr, "Error: failed to allocate %snon-FSZ multi-QP BackFlow sample audit.\n",
+                           tx->real ? "real " : "");
+    MPI_Abort(tx->comm, EXIT_FAILURE);
+  }
+  tx->slaterCount = (size_t)NQPFull * Nsite2 * Nsite2;
+  tx->invCount = (size_t)nqp * Nsize * Nsize;
+  const size_t invSize = tx->invCount ? tx->invCount : 1;
+  tx->slater = malloc(tx->slaterCount * sizeof(*tx->slater));
+  tx->inv = malloc(invSize * sizeof(*tx->inv));
+  if (tx->real) {
+    tx->slaterR = malloc(tx->slaterCount * sizeof(*tx->slaterR));
+    tx->invR = malloc(invSize * sizeof(*tx->invR));
+  }
+  if (!tx->slater || !tx->inv || (tx->real && (!tx->slaterR || !tx->invR))) {
+    if (!tx->rank) fprintf(stderr, "Error: failed to allocate %snon-FSZ multi-QP BackFlow candidate workspace.\n",
+                           tx->real ? "real " : "");
+    free(tx->slater); free(tx->inv); free(tx->slaterR); free(tx->invR);
+    MPI_Abort(tx->comm, EXIT_FAILURE);
+  }
+  BFTransactionInit(tx);
+  StartTimer(30);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (BurnFlag == 0) {
+      BFInitialSample(tx, size);
+    } else {
+      copyFromBurnSampleBF(TmpEleIdx);
+      MakeSlaterElmBF_fcmp(TmpEleNum, TmpEleProjBFCnt);
+      if (tx->real) copySlaterElmBFToReal();
+    }
+    *logIp = BFTransactionRefresh(tx, TmpEleProjBFCnt);
+    if (finite_complex(*logIp)) break;
+    if (tx->rank == 0)
+      fprintf(stderr, "warning: invalid initial BackFlow amplitude on attempt %d.\n", attempt+1);
+    BurnFlag = 0;
+  }
+  if (!finite_complex(*logIp)) BFAbortAfterDiagnostic(tx->comm);
+  const int intervals = BeginCanonicalIntervals();
+  tx->started = 1;
+  memcpy(tx->proposalIdx, TmpEleIdx, (size_t)Nsize * sizeof(int));
+  BFTransactionTrace(tx, -1, 0.0, *logIp, *logIp);
+  return intervals;
+}
+
+static void BFAcceptCounts(const BFSampleTransaction *tx, BFMultiQPSampleAudit *audit,
+                           const int *proj, const int *bf) {
+  for (int i = 0; i < NProj; ++i) TmpEleProjCnt[i] = proj[i];
+  for (int i = 0; i < 16 * Nsite * Nrange; ++i) TmpEleProjBFCnt[i] = bf[i];
+  bfMultiQPSampleAuditAfterAccept(audit, TmpEleIdx, TmpEleCfg, TmpEleNum,
+      TmpEleProjCnt, proj, TmpEleProjBFCnt, bf, tx->slater, tx->pf, tx->inv,
+      tx->slaterR, tx->pfR, tx->invR);
+}
+
+static void EndBackFlowIntervals(BFSampleTransaction *tx, BFMultiQPSampleAudit *audit,
+                                 BFSamplerRebuildCheck *check, BFPfCheckState *pfCheck) {
+  const char *label = tx->real ? "real" : "complex";
+  BFSamplerRebuildCheckFinish(check, label);
+  copyToBurnSampleBF(TmpEleIdx);
+  BurnFlag = 1;
+  if (tx->rank == 0) fprintf(stderr,
+      "BackFlow recovery: proposal=%lld accept=%lld periodic=%lld zero=%lld\n",
+      tx->proposalRecovery, tx->acceptRecovery, tx->periodicRecovery, tx->zeroProposal);
+  BFPfCheckReport(label);
+  BFPfCheckFree(pfCheck);
+  BFTransactionFinish(tx);
+  bfMultiQPSampleAuditFinalize(audit, tx->comm, tx->rank);
+  bfMultiQPSampleAuditFree(audit);
+  free(tx->slater); free(tx->inv); free(tx->slaterR); free(tx->invR);
+}

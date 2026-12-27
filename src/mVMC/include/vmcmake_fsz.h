@@ -12,8 +12,6 @@ int makeInitialSampleBF_fsz(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjC
                             const int qpStart, const int qpEnd, MPI_Comm comm);
 void copyFromBurnSample_fsz(int *eleIdx, int *eleCfg, int *eleNum, int *eleProjCnt,int *eleSpn);
 void copyToBurnSample_fsz(const int *eleIdx, const int *eleCfg, const int *eleNum, const int *eleProjCnt,const int *eleSpn);
-void saveEleConfig_fsz(const int sample, const double complex logIp,
-                   const int *eleIdx, const int *eleCfg, const int *eleNum, const int *eleProjCnt,const int *eleSpn);
 void copyFromBurnSampleBF_fsz(int *eleIdx, int *eleCfg, int *eleNum,
                               int *eleProjCnt, int *eleProjBFCnt,
                               int *eleSpn);

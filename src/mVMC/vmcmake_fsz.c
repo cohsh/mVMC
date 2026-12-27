@@ -157,12 +157,10 @@ static int AcceptFSZMove(FSZSampler *state, const int *projCntNew, int timer,
 }
 
 static void MakeSampleFSZ(MPI_Comm comm, int real_mode) {
-  int outStep,nOutStep;
-  int inStep,nInStep;
+  int nOutStep;
   UpdateType updateType;
   int mi,mj,ri,rj,s,t,i;
   int nAccept=0;
-  int sample;
   int projCntNew[NProj > 0 ? NProj : 1];
   int rejectFlag;
   int rank,size;
@@ -200,21 +198,16 @@ static void MakeSampleFSZ(MPI_Comm comm, int real_mode) {
     RebuildFSZSampler(&state);
     BurnFlag = 0;
   }
-  StopTimer(30);
-
-  nOutStep = (BurnFlag==0) ? NVMCWarmUp+NVMCSample : NVMCSample+1;
-  nInStep = NVMCInterval * Nsite;
-
-  for(i=0;i<Counter_max;i++) Counter[i]=0;  /* reset counter */
+  nOutStep = BeginCanonicalIntervals();
   // Counter[0] ->  Hopping  all,      Counter[1] ->  Hopping accept
   // Counter[2] ->  exchange all,      Counter[3] ->  exchange accept
   // Counter[4] ->  localspinflip all, Counter[5] ->  localspin flip accept
   // Counter[6] ->  pairspinflip all,  Counter[7] ->  pairspinflip accept
 
-  for(outStep=0;outStep<nOutStep;outStep++) {
-    for(inStep=0;inStep<nInStep;inStep++) {
+  FOR_EACH_INTERVAL(outStep, nOutStep) {
+    FOR_EACH_PROPOSAL(inStep) {
 #ifdef _DEBUG_DETAIL
-      fprintf(stdout, "instep=%d/%d, outstep=%d/%d\n", inStep,nInStep, outStep, nOutStep);
+      fprintf(stdout, "instep=%d/%d, outstep=%d/%d\n", inStep,(int)ProposalsPerInterval(), outStep, nOutStep);
 #endif
 //DEBUG
       //CheckEleConfig_fsz(TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleSpn,comm);
@@ -392,16 +385,7 @@ static void MakeSampleFSZ(MPI_Comm comm, int real_mode) {
       }
     } /* end of instep */
 
-    StartTimer(35);
-    /* save Electron Configuration */
-    if(outStep >= nOutStep-NVMCSample) {
-      sample = outStep-(nOutStep-NVMCSample);
-      #ifdef _DEBUG_DETAIL
-      fprintf(stdout, "Debug: save Electron Configuration.\n");
-      #endif
-      saveEleConfig_fsz(sample,state.log_ip,TmpEleIdx,TmpEleCfg,TmpEleNum,TmpEleProjCnt,TmpEleSpn);
-    }
-    StopTimer(35);
+    saveCanonicalSample(outStep - (nOutStep - NVMCSample), state.log_ip);
   } /* end of outstep */
 #ifdef _DEBUG_DETAIL
   fprintf(stdout, "Debug: finish step\n");
@@ -856,8 +840,7 @@ static void BF_FSZ_CheckSamplingRejectState(
 
 void VMC_BF_MakeSample_fsz(MPI_Comm comm) {
   const size_t bfSlaterSize = (size_t)NQPFull*(size_t)Nsite2*(size_t)Nsite2;
-  int outStep,nOutStep;
-  int inStep,nInStep;
+  int nOutStep;
   int mi,ri,rj,s,t,i;
   int flag_hop;
   int nAccept=0;
@@ -1104,15 +1087,10 @@ void VMC_BF_MakeSample_fsz(MPI_Comm comm) {
     logIpOld = CalculateLogIP_fcmp(PfM,qpStart,qpEnd,comm);
     BurnFlag = 0;
   }
-  StopTimer(30);
+  nOutStep = BeginCanonicalIntervals();
 
-  nOutStep = (BurnFlag==0) ? NVMCWarmUp+NVMCSample : NVMCSample+1;
-  nInStep = NVMCInterval * Nsite;
-
-  for(i=0;i<Counter_max;i++) Counter[i]=0;
-
-  for(outStep=0;outStep<nOutStep;outStep++) {
-    for(inStep=0;inStep<nInStep;inStep++) {
+  FOR_EACH_INTERVAL(outStep, nOutStep) {
+    FOR_EACH_PROPOSAL(inStep) {
       StartTimer(31);
       flag_hop = 0;
       if(TwoSz == -1) {
@@ -1839,34 +1817,7 @@ void copyToBurnSample_fsz(const int *eleIdx, const int *eleCfg, const int *eleNu
   return;
 }
 
-void saveEleConfig_fsz(const int sample, const double complex logIp,
-                   const int *eleIdx, const int *eleCfg, const int *eleNum, const int *eleProjCnt,const int *eleSpn) {
-  int i,offset;
-  double x;
-  const int nsize=Nsize;
-  const int nsite2 = Nsite2;
-  const int nProj = NProj;
 
-  offset = sample*nsize;
-  #pragma loop noalias
-  for(i=0;i<nsize;i++) EleIdx[offset+i] = eleIdx[i];
-  offset = sample*nsite2;
-  #pragma loop noalias
-  for(i=0;i<nsite2;i++) EleCfg[offset+i] = eleCfg[i];
-  #pragma loop noalias
-  for(i=0;i<nsite2;i++) EleNum[offset+i] = eleNum[i];
-  offset = sample*nProj;
-  #pragma loop noalias
-  for(i=0;i<nProj;i++) EleProjCnt[offset+i] = eleProjCnt[i];
-  offset = sample*nsize;
-  #pragma loop noalias
-  for(i=0;i<nsize;i++) EleSpn[offset+i] = eleSpn[i];
-  
-  x = LogProjVal(eleProjCnt);
-  logSqPfFullSlater[sample] = 2.0*(x+creal(logIp));//TBC
-  
-  return;
-}
 
 void copyFromBurnSampleBF_fsz(int *eleIdx, int *eleCfg, int *eleNum,
                               int *eleProjCnt, int *eleProjBFCnt,

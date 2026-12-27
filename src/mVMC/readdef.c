@@ -1666,10 +1666,6 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput) {
   }
 
   NVMCCalMode = bufInt[IdxVMCCalcMode];
-  if (NVMCCalMode != 0 && NVMCCalMode != 1) {
-    if (rank == 0) fprintf(stderr, "Error: NVMCCalMode must be 0 or 1.\n");
-    MPI_Abort(comm, EXIT_FAILURE);
-  }
   NLanczosMode = bufInt[IdxLanczosMode];
   NLanczosStep = bufInt[IdxLanczosStep];
   NLanczosEstimatorMode = bufInt[IdxLanczosEstimatorMode];
@@ -1677,12 +1673,6 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput) {
   NGCInitNelec = bufInt[IdxNGCInitNelec];
   NAnomalousTerm = bufInt[IdxNAnomalousTerm];
   NAnomalousG = bufInt[IdxNAnomalousG];
-  if (NLanczosSupportMode != 0 && NLanczosSupportMode != 1) {
-    if (rank == 0) {
-      fprintf(stderr, "Error: NLanczosSupportMode must be 0 or 1.\n");
-    }
-    MPI_Abort(comm, EXIT_FAILURE);
-  }
   NDataIdxStart = bufInt[IdxDataIdxStart];
   NDataQtySmp = bufInt[IdxDataQtySmp];
   Nsite = bufInt[IdxNsite];
@@ -1696,6 +1686,19 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput) {
   NVMCWarmUp = bufInt[IdxVMCWarmUp];
   NVMCInterval = bufInt[IdxVMCInterval];
   NVMCSample = bufInt[IdxVMCSample];
+  const char *badMode = (NVMCCalMode < 0 || NVMCCalMode > 1) ? "NVMCCalMode" :
+      (NLanczosSupportMode < 0 || NLanczosSupportMode > 1) ? "NLanczosSupportMode" : NULL;
+  /* Check the larger of the new and continued interval counts. */
+  const long long longest = SamplingIntervals(NVMCWarmUp == 0);
+  if (badMode || longest > INT_MAX || ProposalsPerInterval() > INT_MAX) {
+    if (rank == 0) {
+      if (badMode) fprintf(stderr, "Error: %s must be 0 or 1.\n", badMode);
+      else fprintf(stderr, "Error: sampling loop count exceeds the int range "
+                   "(warmup=%d, samples=%d, interval=%d, sites=%d).\n",
+                   NVMCWarmUp, NVMCSample, NVMCInterval, Nsite);
+    }
+    MPI_Abort(comm, EXIT_FAILURE);
+  }
   NExUpdatePath = bufInt[IdxExUpdatePath];
   RndSeed = bufInt[IdxRndSeed];
   NSplitSize = bufInt[IdxSplitSize];
@@ -3872,22 +3875,23 @@ int GetInfoFromModPara(int *bufInt, double *bufDouble, int createOutput) {
               bufInt[IdxSROptCGMaxIter] = (int) dtmp;
             } else if (CheckWords(ctmp, "DSROptCGTol") == 0) {
               bufDouble[IdxSROptCGTol] = (double) dtmp;
-            } else if (CheckWords(ctmp, "NVMCWarmUp") == 0) {
-              bufInt[IdxVMCWarmUp] = (int) dtmp;
-            } else if (CheckWords(ctmp, "NVMCInterval") == 0 ||
-                       CheckWords(ctmp, "NVMCSample") == 0) {
-              if (*valueEnd != '\0' || !isfinite(dtmp) || dtmp < 1 ||
-                  dtmp > INT_MAX || trunc(dtmp) != dtmp) {
-                fprintf(stderr, "Error: %s must be a positive integer in int range (got %s).\n",
-                        ctmp, valueText);
+            } else if (CheckWords(ctmp, "NVMCWarmUp") == 0 ||
+                       CheckWords(ctmp, "NVMCInterval") == 0 ||
+                       CheckWords(ctmp, "NVMCSample") == 0 ||
+                       CheckWords(ctmp, "NExUpdatePath") == 0) {
+              const int index = CheckWords(ctmp, "NVMCWarmUp") == 0 ? IdxVMCWarmUp :
+                                CheckWords(ctmp, "NVMCInterval") == 0 ? IdxVMCInterval :
+                                CheckWords(ctmp, "NVMCSample") == 0 ? IdxVMCSample :
+                                IdxExUpdatePath;
+              const int minimum = index == IdxVMCWarmUp || index == IdxExUpdatePath ? 0 : 1;
+              if (valueEnd == valueText || *valueEnd != '\0' || !isfinite(dtmp) ||
+                  dtmp < minimum || dtmp > INT_MAX || trunc(dtmp) != dtmp) {
+                fprintf(stderr, "Error: %s must be a %s integer in int range (got %s).\n",
+                        ctmp, minimum ? "positive" : "nonnegative", valueText);
                 fclose(fp);
                 return 1;
               }
-              const int index = CheckWords(ctmp, "NVMCInterval") == 0
-                                ? IdxVMCInterval : IdxVMCSample;
               bufInt[index] = (int)dtmp;
-            } else if (CheckWords(ctmp, "NExUpdatePath") == 0) {
-              bufInt[IdxExUpdatePath] = (int) dtmp;
             } else if (CheckWords(ctmp, "RndSeed") == 0) {
               bufInt[IdxRndSeed] = (int) dtmp;
             } else if (CheckWords(ctmp, "NSplitSize") == 0) {

@@ -88,14 +88,12 @@ static int AcceptCanonicalProposal(CanonicalProposal *proposal,
 }
 
 void VMCMakeSample_real(MPI_Comm comm) {
-  int outStep, nOutStep;
-  int inStep, nInStep;
+  int nOutStep;
   UpdateType updateType;
   int mi, mj, ri, rj, s, t, i;
   int nAccept = 0;
   int recomputeInfo = 0;
   int accepted, rebuiltAccepted;
-  int sample;
 
   double logIpOld, logIpNew; /* logarithm of inner product <phi|L|x> */ // is this ok ? TBC
   int projCntNew[NProj > 0 ? NProj : 1];
@@ -130,16 +128,11 @@ void VMCMakeSample_real(MPI_Comm comm) {
     BurnFlag = 0;
   }
   SamplerRepairRequireCurrent(logIpOld, recomputeInfo, "abort-initial");
-  StopTimer(30);
+  nOutStep = BeginCanonicalIntervals();
   SamplerRepairRecompute();
 
-  nOutStep = (BurnFlag == 0) ? NVMCWarmUp + NVMCSample : NVMCSample + 1;
-  nInStep = NVMCInterval * Nsite;
-
-  for (i = 0; i < Counter_max; i++) Counter[i] = 0;  /* reset counter */
-
-  for (outStep = 0; outStep < nOutStep; outStep++) {
-    for (inStep = 0; inStep < nInStep; inStep++) {
+  FOR_EACH_INTERVAL(outStep, nOutStep) {
+    FOR_EACH_PROPOSAL(inStep) {
 
       updateType = getUpdateType(NExUpdatePath);
 
@@ -346,14 +339,7 @@ void VMCMakeSample_real(MPI_Comm comm) {
       }
     } /* end of instep */
 
-    StartTimer(35);
-    /* save Electron Configuration */
-    if (outStep >= nOutStep - NVMCSample) {
-      sample = outStep - (nOutStep - NVMCSample);
-      saveEleConfig(sample, logIpOld, TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
-      if (FlagRBM) saveRBMCnt(sample, TmpRBMCnt);
-    }
-    StopTimer(35);
+    saveCanonicalSample(outStep - (nOutStep - NVMCSample), logIpOld);
 
   } /* end of outstep */
 

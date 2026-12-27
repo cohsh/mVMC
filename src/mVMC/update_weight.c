@@ -142,6 +142,14 @@ int ValidateUpdateWeightContract(
     int enabled, int updatePath, int twoSz, int nsite, int nLocSpn, int ne,
     int orbitalGeneral, const double weights[UpdateWeightCount],
     char *error, size_t errorSize) {
+  if (updatePath < 0 || updatePath > 6)
+    return SetUpdateWeightError(error, errorSize, "NExUpdatePath must be in [0, 6]");
+  /* Drawing a local spin by rejection cannot terminate on an empty set. */
+  if (nLocSpn == 0 && (updatePath == 3 ||
+      (updatePath == 2 && orbitalGeneral && twoSz == -1 &&
+       (!enabled || (weights && weights[UpdateWeightLocalSpinFlip] > 0.0)))))
+    return SetUpdateWeightError(error, errorSize,
+                                "LocalSpinFlip requires at least one localized spin");
   if (!enabled) return 0;
   if (weights == NULL) {
     return SetUpdateWeightError(error, errorSize,
