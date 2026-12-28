@@ -300,7 +300,7 @@ static int measuredAmplitude(MeasurementBatch *batch, int sample,
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (measurementFault(batch, sample, "rebuild")) info = 1;
 #endif
-  if (info == 0 && real) {
+  if (info == 0 && real && !useRealDirectGreen()) {
     const size_t count = (size_t)NQPFull * ((size_t)Nsize * Nsize + 1);
 #pragma omp parallel for
     for (size_t i = 0; i < count; ++i) InvM[i] = InvM_real[i];

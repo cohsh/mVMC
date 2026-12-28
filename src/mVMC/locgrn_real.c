@@ -31,25 +31,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifndef _SRC_LOCGRN_REAL
 #define _SRC_LOCGRN_REAL
 
-/* The fixed-Sz reduction and state transitions are shared with the
- * complex estimators in locgrn.c. */
-double GreenFunc1_real(int ri, int rj, int s, double ip,
-                       int *idx, const int *cfg, int *num, const int *proj,
-                       int *nextProj, const double complex *rbm,
-                       double complex *nextRbm, double *buffer) {
-  const int to = ri + s * Nsite, from = rj + s * Nsite;
-  return creal(fixedSzGreenTerm(1, &to, &from, ip, idx, cfg, num, proj, nextProj,
-                                rbm, nextRbm, buffer, NULL, NULL, NULL));
-}
-
-double GreenFunc2_real(int ri, int rj, int rk, int rl, int s, int t,
-                       double ip, int *idx, const int *cfg, int *num,
-                       const int *proj, int *nextProj, const double complex *rbm,
-                       double complex *nextRbm, double *buffer) {
-  return creal(fixedSzGreenPair(ri, rj, rk, rl, s, t, ip, idx, cfg, num, proj,
-                                nextProj, rbm, nextRbm, buffer, NULL, NULL));
-}
-
+/* Short real and complex products share the wrappers in locgrn.c. */
 double GreenFuncN_real(int n, int *rsi, int *rsj, double ip,
                        int *idx, const int *cfg, int *num, const int *proj,
                        double *buffer, int *nextProj) {

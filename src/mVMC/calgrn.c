@@ -51,6 +51,17 @@ static int DirectGreenAllowed(const int *row, int pairs) {
   return 1;
 }
 
+/* A real wave function may still use complex projection weights. Only
+ * bypass the complex inverse when every consumer uses real proposals. */
+static int useRealDirectGreen(void) {
+  if (NVMCCalMode != 1 || AllComplexFlag || FlagGrandCanonical ||
+      iFlgOrbitalGeneral || NProjBF || FlagRBM || NLanczosMode ||
+      FlagLanczosGuide || reweight) return 0;
+  for (int q = 0; q < NQPFull; ++q)
+    if (cimag(QPFullWeight[q]) != 0.0) return 0;
+  return 1;
+}
+
 int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int *eleCfg,
                         int *eleNum, int *eleProjCnt, const double complex *rbmCnt) {
 
@@ -68,16 +79,17 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
   double Wx, Wy, Wz;
   double weight;
   int maxNBodyG = (NBodyGMaxN > 2) ? NBodyGMaxN : 2;
-  int needNBodyRWork = (NNBodyG > 0 && NBodyGMaxN > 2);
+  const int real = useRealDirectGreen();
+  const int length = NQPFull + maxNBodyG*Nsize;
+  const int needNBodyRWork = !real && NNBodyG > 0 && NBodyGMaxN > 2;
   int invalid = 0;
 
-
-
   RequestWorkSpaceThreadInt(Nsize+Nsite2+NProj+2*maxNBodyG);
-  RequestWorkSpaceThreadComplex(NQPFull+maxNBodyG*Nsize + FlagRBM*NRBM_PhysLayerIdx+Nneuron);
-  if (needNBodyRWork) RequestWorkSpaceThreadDouble(LapackLWork);
-  //RequestWorkSpaceThreadComplex(NQPFull+2*Nsize);
-  /* GreenFunc1: NQPFull, GreenFunc2/NBodyG: NQPFull+maxNBodyG*Nsize */
+  if (real) RequestWorkSpaceThreadDouble(length);
+  else {
+    RequestWorkSpaceThreadComplex(length + FlagRBM*NRBM_PhysLayerIdx+Nneuron);
+    if (needNBodyRWork) RequestWorkSpaceThreadDouble(LapackLWork);
+  }
 
 #pragma omp parallel default(shared) reduction(|:invalid) \
   private(myRBMCntNew, myEleIdx,myEleNum,myProjCntNew,myRsi,myRsj,myBuffer,myRWork,idx)
@@ -90,8 +102,9 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
     myProjCntNew = GetWorkSpaceThreadInt(NProj);
     myRsi = GetWorkSpaceThreadInt(maxNBodyG);
     myRsj = GetWorkSpaceThreadInt(maxNBodyG);
-    myBuffer = GetWorkSpaceThreadComplex(NQPFull+maxNBodyG*Nsize);
-    myRBMCntNew  = GetWorkSpaceThreadComplex(NRBM_PhysLayerIdx+Nneuron);
+    double *realBuffer = real ? GetWorkSpaceThreadDouble(length) : NULL;
+    myBuffer = real ? NULL : GetWorkSpaceThreadComplex(length);
+    myRBMCntNew = FlagRBM ? GetWorkSpaceThreadComplex(NRBM_PhysLayerIdx+Nneuron) : NULL;
     myRWork = needNBodyRWork ? GetWorkSpaceThreadDouble(LapackLWork) : NULL;
 
     #pragma loop noalias
@@ -111,8 +124,8 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       ri = CisAjsIdx[idx][0];
       rj = CisAjsIdx[idx][2];
       s  = CisAjsIdx[idx][3];
-      tmp = GreenFunc1(ri,rj,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                       myProjCntNew,rbmCnt,myRBMCntNew, myBuffer);
+      tmp = fixedSzGreenShort((FixedSzHop){ri,rj,s},NULL,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
+                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked);
       LocalCisAjs[idx] = tmp;
     }
     #pragma omp master
@@ -137,12 +150,13 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       const int exchange = s != row[3];
       if (exchange && rj == rk) {
         tmp = myEleNum[rj+t*Nsite] ? 0.0 :
-            GreenFunc1(ri,rl,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                       myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
+            fixedSzGreenShort((FixedSzHop){ri,rl,s},NULL,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
+                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked);
       } else {
-        tmp = fixedSzGreenPair(ri,exchange ? rl : rj,rk,exchange ? rj : rl,s,t,
+        tmp = fixedSzGreenShort((FixedSzHop){ri,exchange ? rl : rj,s},
+                                &(FixedSzHop){rk,exchange ? rj : rl,t},
                                ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                               myProjCntNew,rbmCnt,myRBMCntNew,NULL,myBuffer,&checked);
+                               myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked);
         if (exchange) tmp = -tmp;
       }
       LocalCisAjsCktAltDC[idx] = tmp;
@@ -216,7 +230,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       }
       tmp = fixedSzGreenTerm(nbody,myRsi,myRsj,ip,myEleIdx,eleCfg,myEleNum,
                              eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,
-                             NULL,myBuffer,myRWork,&checked);
+                             realBuffer,myBuffer,myRWork,&checked);
       PhysNBodyG[idx] += w*tmp;
       invalid |= !finite_complex(PhysNBodyG[idx]);
     }
@@ -226,8 +240,8 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
   }
 
   ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  if (needNBodyRWork) ReleaseWorkSpaceThreadDouble();
+  if (!real) ReleaseWorkSpaceThreadComplex();
+  if (real || needNBodyRWork) ReleaseWorkSpaceThreadDouble();
   return !invalid;
 }
 

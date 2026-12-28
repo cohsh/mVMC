@@ -160,34 +160,48 @@ static double complex fixedSzGreenTerm(
   return value;
 }
 
-static double complex fixedSzGreenPair(
-    int ri, int rj, int rk, int rl, int s, int t, double complex ip,
+typedef struct {
+  int create, destroy, spin;
+} FixedSzHop;
+
+/* Both local energies and direct measurements use this conversion. */
+static double complex fixedSzGreenShort(
+    FixedSzHop first, const FixedSzHop *second, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
     double *buffer, double complex *zbuffer, NBodyOccupationCheck *checked) {
-  const int to[] = {ri + s * Nsite, rk + t * Nsite};
-  const int from[] = {rj + s * Nsite, rl + t * Nsite};
-  return fixedSzGreenTerm(2, to, from, ip, idx, cfg, num, proj, nextProj,
+  int to[2] = {first.create + first.spin * Nsite};
+  int from[2] = {first.destroy + first.spin * Nsite};
+  if (second) {
+    to[1] = second->create + second->spin * Nsite;
+    from[1] = second->destroy + second->spin * Nsite;
+  }
+  return fixedSzGreenTerm(second ? 2 : 1, to, from, ip, idx, cfg, num, proj, nextProj,
                           rbm, nextRbm, buffer, zbuffer, NULL, checked);
 }
 
-double complex GreenFunc1(int ri, int rj, int s, double complex ip,
-                          int *idx, const int *cfg, int *num, const int *proj,
-                          int *nextProj, const double complex *rbm,
-                          double complex *nextRbm, double complex *buffer) {
-  const int to = ri + s * Nsite, from = rj + s * Nsite;
-  return fixedSzGreenTerm(1, &to, &from, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, NULL, buffer, NULL, NULL);
-}
+/* Keep the four public signatures and a single conversion to orbital
+ * labels. The buffer type selects the existing proposal kernel. */
+#define MVMC_ONE_HOP int ri, int rj, int s
+#define MVMC_TWO_HOPS int ri, int rj, int rk, int rl, int s, int t
+#define MVMC_SECOND_HOP (&(FixedSzHop){rk, rl, t})
+#define MVMC_GREEN_SHORT(name, type, sites, second, realWork, complexWork) \
+  type name(sites, type ip, int *idx, const int *cfg, int *num, const int *proj, \
+            int *nextProj, const double complex *rbm, double complex *nextRbm, \
+            type *work) { \
+    return (type)fixedSzGreenShort((FixedSzHop){ri, rj, s}, second, ip, \
+                                   idx, cfg, num, proj, nextProj, rbm, nextRbm, \
+                                   realWork, complexWork, NULL); \
+  }
 
-double complex GreenFunc2(int ri, int rj, int rk, int rl, int s, int t,
-                          double complex ip, int *idx, const int *cfg,
-                          int *num, const int *proj, int *nextProj,
-                          const double complex *rbm, double complex *nextRbm,
-                          double complex *buffer) {
-  return fixedSzGreenPair(ri, rj, rk, rl, s, t, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, NULL, buffer, NULL);
-}
+MVMC_GREEN_SHORT(GreenFunc1, double complex, MVMC_ONE_HOP, NULL, NULL, work)
+MVMC_GREEN_SHORT(GreenFunc2, double complex, MVMC_TWO_HOPS, MVMC_SECOND_HOP, NULL, work)
+MVMC_GREEN_SHORT(GreenFunc1_real, double, MVMC_ONE_HOP, NULL, work, NULL)
+MVMC_GREEN_SHORT(GreenFunc2_real, double, MVMC_TWO_HOPS, MVMC_SECOND_HOP, work, NULL)
+#undef MVMC_GREEN_SHORT
+#undef MVMC_SECOND_HOP
+#undef MVMC_TWO_HOPS
+#undef MVMC_ONE_HOP
 
 double complex GreenFuncN(int n, int *rsi, int *rsj, double complex ip,
                           int *idx, const int *cfg, int *num, const int *proj,
