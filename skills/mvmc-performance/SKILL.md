@@ -37,7 +37,7 @@ python3 benchmarks/bench.py auto standard @settings.args \
 | Compare sample space against direct SR | Use [`--candidate-option sr-auto-direct`](../../benchmarks/README.md#stored-sr-columns) with the original direct inputs on `standard` and `large`. Use `bench.py solvers` to count accepted steps and dense retries. Compare full updates and acceptance histories before interpreting time and peak RSS. |
 | Test CPU kernels | Use [`small-skew` or `cg-panels`](../../benchmarks/README.md#isolate-an-experimental-algorithm) on eligible cases. For both direct SR and CG, run `trajectory` on the paired trial directories. For CG, compare active dimensions, iterations and termination on every step. Confirm panel widths in the run log. |
 | Diagnose repeated SR rebuilds | Follow [streaming diagnostics](../../benchmarks/README.md#streaming-diagnostics). Compare `stream` and `no-reuse` separately and together. Request `reuse` for buffered visit counts. Run `visits` on trial directories and verify the sampling trajectory before interpreting timer 40 or peak memory. |
-| Reanalyze | Use `report` on one campaign or `study` on several. Check costs, profiles, regressions, timers and target precision separately. |
+| Reanalyze | Use `report` on one campaign or `study` on several. Check costs, timers and target precision separately. The single-seed large run needs a separate [mixing check](../../benchmarks/README.md#fixed-state-mixing-check) for statistical claims. |
 | Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Verify scatter points against table medians and inspect generated files before publication. |
 
 Label reused controls with their original dates. Reserve stable and

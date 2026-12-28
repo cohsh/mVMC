@@ -495,6 +495,34 @@ mismatch prevents a comparable result. Exit statuses are 0 for within
 budget, 1 for regression, 2 for invalid evidence and 3 for inconclusive
 evidence. Inspect individual rows even when another case failed.
 
+### Fixed-state mixing check
+
+The v2 `hubbard-8x8-fixed` row times a single seed with two bins.
+A passing time and memory check leaves equilibration open. Even short
+autocorrelation times within individual chains can miss slow transitions.
+
+To reproduce a separate diagnostic, use the [paired CPU setup](../docs/data/2026-12-28-large-ed9e0c37df09e6b7.json)
+and the [large input](v1/large.json). Keep the same v2 `initial.def`,
+four projection angles and 64 warmup intervals. In fresh directories
+set `RndSeed` to each of the 12 [replica seeds](v1/protocol.json).
+Run both solvers with default options. Keep these runs outside the
+versioned timing set.
+
+- With `NDataQtySmp=128` and `NVMCSample=8`, the density correlation
+  had a standard error of 0.119 across replicas. The individual chains
+  predicted only 0.00592 for the average. The target of 0.015 remained
+  unresolved.
+- With `NDataQtySmp=32` and the original `NVMCSample=512`, seven chains
+  stayed above 0.7 in every bin, three stayed below 0.1 and two visited
+  both ranges. Both versions produced the same bin values. The ranges
+  describe this run only.
+
+Read the real part of the selected `density` operator from each
+`zvo_cisajscktalt_*.dat` in bin order using [the measurement reader](observables.py).
+Keep one scalar trace per seed. Compare the replica means and use the
+[ordered-chain diagnostics](../skills/mvmc-sampling/references/cli.md#ordered-chains).
+Do not quote a time to matched precision while mixing is unresolved.
+
 ## Maintain the public record
 
 Keep raw outputs, deployment settings and local paths out of the public

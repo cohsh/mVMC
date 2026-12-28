@@ -61,7 +61,9 @@ identify which measurements were collected together.
 In the [paired report](../../benchmarks/README.md#interpret-the-report),
 quote measured seconds only for an achieved target. Check the correlation
 observable as well as the energy. Preserve unresolved equilibration and
-short chains in the result.
+short chains in the result. For a [fixed-state mixing check](../../benchmarks/README.md#fixed-state-mixing-check),
+compare the range of density bin means across seeds. A short within-chain
+autocorrelation time can coexist with very different replica means.
 
 Use the [diagnostic CLI](scripts/diagnose.py) from the repository root with
 Python and NumPy. Start with `python3 skills/mvmc-sampling/scripts/diagnose.py acceptance output/zvo_time_001.dat --json`.
