@@ -54,6 +54,16 @@ static int check_boundaries(void) {
       cmp.yReal - cmp.imag != 1073741824ULL ||
       cmp.partialSum - cmp.yImag != 65536) return 1;
 
+  /* A 6 by 48 matrix fits either orientation. Four CG iterations pay
+   * for a parameter solve but not the two additional Woodbury products. */
+  if (!SRAutoGramFits(6, 48, 0, 4) || SRAutoGramFits(6, 48, 1, 4) ||
+      !SRAutoGramFits(6, 48, 1, 5)) return 1;
+  if (SRAutoGramFits(0, 48, 1, 5) || SRAutoGramFits(6, 11, 0, 100) ||
+      !SRAutoGramFits(6, 12, 0, 100)) return 1;
+  if (SRAutoGramFits(32, 1962, 1, 16) || !SRAutoGramFits(32, 1962, 1, 2048) ||
+      !SRAutoGramFits(128, 6176, 1, 4096) ||
+      !SRAutoGramFits(INT_MAX / 2, INT_MAX, 1, INT_MAX)) return 1;
+
   zeroAllocation = GCCheckedMalloc(0, "logical zero allocation");
   if (zeroAllocation == NULL) return 1;
   free(zeroAllocation);

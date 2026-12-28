@@ -149,9 +149,9 @@ def stored_solvers(rootdir, refdir, workroot):
             raise AssertionError("{}: unexpected solver reports {}".format(name, reports))
         return values, int(history[0, 1]), reports[0] if reports else None
 
-    def fallback(reason, updates):
+    def fallback(reason, updates, mode="sample"):
         reference, active, _ = step(reason + "_cg", updates, 1)
-        actual, _, report = step(reason, updates, 1, "sample")
+        actual, _, report = step(reason, updates, 1, mode)
         expected = "SR solver: cg active={} samples={} reason={}".format(
             active, updates["NVMCSample"], reason)
         if report != expected or compare(reason, reference, actual, 1e-12):
@@ -184,6 +184,9 @@ def stored_solvers(rootdir, refdir, workroot):
     # must match the ordinary CG trajectory even after the matrix was reused.
     fallback("residual", one_iteration)
     fallback("shift", dict(one_iteration, DSROptStaDel=0))
+    # Six samples pass the original dimension and iteration guards. The
+    # two Woodbury products and residual check exceed this short CG budget.
+    fallback("cost", dict(one_iteration, NSROptCGMaxIter=4), mode="auto")
 
 
 def main():

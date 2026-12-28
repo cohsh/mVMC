@@ -38,4 +38,21 @@ static inline SRCGLayout SRCGWorkspaceLayout(size_t active, size_t samples,
   return l;
 }
 
+/* Bound automatic selection by both storage and arithmetic. The order is
+ * the smaller dimension, so the square factor may use at most half as
+ * many entries as the columns. Keep the original CG iteration guard.
+ * Estimate dense work in floating-point operations, not elapsed time.
+ * Convert dimensions before products, which can exceed even SIZE_MAX. */
+static inline int SRAutoGramFits(int order, int inner, int sample, int limit) {
+  if (order < 1 || order > inner / 2 || order / 2 >= limit) return 0;
+  const double q = order, k = inner;
+  const double matvec = 4.0 * q * k;  /* two rectangular matrix-vector products */
+  const double triangle = q * (q + 1.0) * k;
+  const double factorSolve = q * q * (q / 3.0 + 2.0);
+  /* Center and scale the columns, then check the original residual.
+   * Woodbury also projects the RHS and applies the correction. */
+  const double dense = triangle + factorSolve + (sample ? 3.0 : 2.0) * matvec;
+  return dense < matvec * limit;
+}
+
 #endif

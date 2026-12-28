@@ -228,14 +228,13 @@ static int SRTryStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
   const int sample = automatic ? m < n : !strcmp(mode, "sample");
   const int order = sample ? m : n, inner = sample ? n : m;
   const char *reason = NULL;
-  /* Never allocate a square system larger than the packed columns.
-   * Auto reserves at most half their size and skips the dense solve
-   * if forming the Gram costs as much as the CG matvec budget. */
+  /* A forced method retains its existing size guard. Only auto compares
+   * arithmetic estimates with the configured CG iteration budget. */
   if (!automatic && !sample && strcmp(mode, "direct")) reason = "unknown-mode";
   else if (work->imag || FlagGrandCanonical || size != 1 || NSplitSize != 1)
     reason = "unsupported";
   else if (order < 1 || order > inner) reason = "dimensions";
-  else if (automatic && (order > inner / 2 || order / 2 >= limit))
+  else if (automatic && !SRAutoGramFits(order, inner, sample, limit))
     reason = "cost";
   else if (!isfinite(DSROptStaDel) || DSROptStaDel <= 0.0)
     reason = "shift";
