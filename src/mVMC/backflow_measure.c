@@ -39,6 +39,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "locgrn_real.h"
 #include "calham.h"
 #include "calham_real.h"
+#include "hamiltonian_diagonal.h"
 #include "calgrn.h"
 #include "workspace.h"
 #include <limits.h>
@@ -922,11 +923,62 @@ static void AbortBFNBodyLoopFailure(const char *context,
   BFAbortAfterDiagnostic(MPI_COMM_SELF);
 }
 
+/* All workers must observe a failed binding before any of them starts
+ * the work-sharing loops. Keep the private Slater snapshot until the
+ * final N-body evaluation reuses it. */
+static int prepareBFMeasurement(const BFNBodyScratchSizes *sizes,
+                                BFNBodyScratch *scratch, BFStableWorkspaceFcmp *stable,
+                                const int *eleIdx, const int *eleCfg, const int *eleNum,
+                                BFNBodyLoopFailure *failure, int *failed) {
+  int *ints = GetWorkSpaceThreadInt((int)sizes->intCount);
+  double complex *values = GetWorkSpaceThreadComplex((int)sizes->complexCount);
+  double *reals = GetWorkSpaceThreadDouble((int)sizes->doubleCount);
+  int *iwork = GetWorkSpaceThreadInt(Nsize);
+  double complex *factor = GetWorkSpaceThreadComplex(Ne*Ne);
+  *stable = (BFStableWorkspaceFcmp){factor,NULL,iwork,0};
+  const int status = BindBFNBodyScratch(sizes, ints, sizes->intCount,
+      values, sizes->complexCount, reals, sizes->doubleCount, scratch);
+  if (status != BF_NBODY_OK) {
+    const BFNBodyResult result = {
+        BF_NBODY_WORKSPACE_ERROR, BF_NBODY_STAGE_NONE, status, 0, 0.0+0.0*I
+    };
+    RecordBFNBodyLoopFailure(failure, -1, &result);
+#pragma omp atomic write
+    *failed = 1;
+  }
+#pragma omp barrier
+  if (*failed) return 0;
+  hamiltonianCopyState(scratch->eleIdx, eleIdx, scratch->eleNum, eleNum,
+                       NULL, NULL, scratch->eleCfg, eleCfg);
+  StoreSlaterElmBF_fcmp(scratch->slater);
+  return 1;
+}
+
+static inline double complex measurementGreen2BF(
+    int ri, int rj, int rk, int rl, int s, int t, double complex ip,
+    BFNBodyScratch *scratch, const int *eleProjCnt, const int *eleProjBFCnt,
+    int *status, BFStableWorkspaceFcmp *stable) {
+  return GreenFunc2BFWorkspace(ri,rj,rk,rl,s,t,ip,scratch->slater,
+      scratch->eleIdx,scratch->eleCfg,scratch->eleNum,eleProjCnt,
+      scratch->projCnt,eleProjBFCnt,scratch->projBFCnt,scratch->greenBuffer,
+      status,stable);
+}
+
+static inline double complex measurementBFPair(
+    const int *sites, int exchange, double complex ip, BFNBodyScratch *scratch,
+    const int *proj, const int *projBF, int *status, BFStableWorkspaceFcmp *stable) {
+  const int i = sites[0], j = sites[1];
+  double complex value = measurementGreen2BF(i,j,exchange ? j : i,exchange ? i : j,
+                                             0,1,ip,scratch,proj,projBF,status,stable);
+  if (exchange && *status == BF_PF_OK) {
+    value += measurementGreen2BF(i,j,j,i,1,0,ip,scratch,proj,projBF,status,stable);
+  }
+  return value;
+}
+
 double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx, const int *eleCfg,
                               int *eleNum, const int *eleProjCnt, const int *eleProjBFCnt)
 {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
   const int maxNBody =
       NBodyInterAllMaxN > 2 ? NBodyInterAllMaxN : 2;
   BFNBodyScratchSizes scratchSizes;
@@ -935,24 +987,15 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
   };
   BFGreenLoopFailure greenFailure = {BF_PF_OK, -1};
   BFGreenLoopFailure twoBodyFailure = {BF_PF_OK, -1};
-  double complex e=0.0, tmp;
+  double complex e=0.0;
   double complex greenValue;
-  int idx, k, offset, nbody;
+  int idx;
   int ri,rj,s,rk,rl,t;
   int workspaceBindingFailed = 0;
-  int *myEleIdx, *myEleNum, *myEleCfg, *myProjCntNew, *myProjBFCntNew;
-  int *myIntBase;
-  double complex *mySltBFTmp;
-  double complex *myBuffer;
-  double complex *myComplexBase;
-  double complex *myStableFactor;
-  double *myDoubleBase;
-  int *myStableIWork;
   BFStableWorkspaceFcmp stable;
   double complex myEnergy;
   BFNBodyScratch scratch;
   BFNBodyResult result;
-  int bindStatus;
   int greenStatus;
 
   if(GetBFNBodyScratchSizes(maxNBody, 0, &scratchSizes) != BF_NBODY_OK) {
@@ -966,96 +1009,21 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
   RequestWorkSpaceThreadDouble((int)scratchSizes.doubleCount);
 
 #pragma omp parallel default(shared)\
-  private(myEleIdx,myEleNum,myEleCfg,myProjCntNew,myProjBFCntNew,myIntBase,\
-          myBuffer,mySltBFTmp,myComplexBase,myDoubleBase,myEnergy,scratch,\
-          result,bindStatus,greenStatus,greenValue,idx,myStableIWork,\
-          myStableFactor,stable)\
-  reduction(+:e)
+  private(myEnergy,scratch,result,greenStatus,greenValue,idx,stable) reduction(+:e)
   {
     myEnergy = 0.0;
-    myIntBase = GetWorkSpaceThreadInt((int)scratchSizes.intCount);
-    myComplexBase =
-        GetWorkSpaceThreadComplex((int)scratchSizes.complexCount);
-    myDoubleBase = GetWorkSpaceThreadDouble((int)scratchSizes.doubleCount);
-    myStableIWork = GetWorkSpaceThreadInt(Nsize);
-    myStableFactor = GetWorkSpaceThreadComplex(Ne*Ne);
-    stable=(BFStableWorkspaceFcmp){myStableFactor,NULL,myStableIWork,0};
-    bindStatus = BindBFNBodyScratch(
-        &scratchSizes, myIntBase, scratchSizes.intCount,
-        myComplexBase, scratchSizes.complexCount,
-        myDoubleBase, scratchSizes.doubleCount, &scratch);
-    if(bindStatus != BF_NBODY_OK) {
-      BFNBodyResult bindResult = {
-          BF_NBODY_WORKSPACE_ERROR, BF_NBODY_STAGE_NONE,
-          bindStatus, 0, 0.0+0.0*I
-      };
-      RecordBFNBodyLoopFailure(&nbodyFailure, -1, &bindResult);
-#pragma omp atomic write
-      workspaceBindingFailed = 1;
-    }
-#pragma omp barrier
-
-    if(!workspaceBindingFailed) {
-      myEleIdx = scratch.eleIdx;
-      myEleNum = scratch.eleNum;
-      myEleCfg = scratch.eleCfg;
-      myProjCntNew = scratch.projCnt;
-      myProjBFCntNew = scratch.projBFCnt;
-      myBuffer = scratch.greenBuffer;
-      mySltBFTmp = scratch.slater;
-
-#pragma loop noalias
-      for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-#pragma loop noalias
-      for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-#pragma loop noalias
-      for(idx=0;idx<Nsite2;idx++) myEleCfg[idx] = eleCfg[idx];
-
-      StoreSlaterElmBF_fcmp(mySltBFTmp);
-#pragma omp barrier
-
-#pragma omp master
-      {StartTimer(70);}
-
-      /* CoulombIntra */
-#pragma omp for private(idx,ri) nowait
-      for(idx=0;idx<NCoulombIntra;idx++) {
-        ri = CoulombIntra[idx];
-        myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-      }
-
-      /* CoulombInter */
-#pragma omp for private(idx,ri,rj) nowait
-      for(idx=0;idx<NCoulombInter;idx++) {
-        ri = CoulombInter[idx][0];
-        rj = CoulombInter[idx][1];
-        myEnergy +=
-            ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-      }
-
-      /* HundCoupling */
-#pragma omp for private(idx,ri,rj) nowait
-      for(idx=0;idx<NHundCoupling;idx++) {
-        ri = HundCoupling[idx][0];
-        rj = HundCoupling[idx][1];
-        myEnergy -=
-            ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-        /* Caution: negative sign */
-      }
-
-#pragma omp master
-      {StopTimer(70);StartTimer(71);}
+    if (prepareBFMeasurement(&scratchSizes, &scratch, &stable, eleIdx, eleCfg,
+                             eleNum, &nbodyFailure, &workspaceBindingFailed)) {
+      myEnergy = hamiltonianStart(eleNum, 1, 0);
 
       /* Transfer */
 #pragma omp for private(idx,ri,rj,s) schedule(dynamic) nowait
       for(idx=0;idx<NTransfer;idx++) {
-        ri = Transfer[idx][0];
-        rj = Transfer[idx][2];
-        s  = Transfer[idx][3];
+        const HamiltonianTransfer hop = hamiltonianTransfer(idx);
 
         greenValue = GreenFunc1BFWorkspace(
-            ri,rj,s,ip,mySltBFTmp,myEleIdx,myEleCfg,myEleNum,eleProjCnt,
-            myProjCntNew,eleProjBFCnt,myProjBFCntNew,myBuffer,
+            hop.ri,hop.rj,hop.t,ip,scratch.slater,scratch.eleIdx,scratch.eleCfg,scratch.eleNum,eleProjCnt,
+            scratch.projCnt,eleProjBFCnt,scratch.projBFCnt,scratch.greenBuffer,
             &greenStatus,&stable);
         if(greenStatus == BF_PF_OK) {
           myEnergy -= ParaTransfer[idx]*greenValue;
@@ -1068,16 +1036,10 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
 #pragma omp master
       {StopTimer(71);StartTimer(72);}
 
-      /* Pair Hopping (BackFlow two-body Green function) */
-#pragma omp for private(idx,ri,rj) schedule(dynamic) nowait
+#pragma omp for schedule(dynamic) nowait
       for(idx=0;idx<NPairHopping;idx++) {
-        ri = PairHopping[idx][0];
-        rj = PairHopping[idx][1];
-
-        greenValue = GreenFunc2BFWorkspace(ri,rj,ri,rj,0,1,ip,mySltBFTmp,
-                                 myEleIdx,myEleCfg,myEleNum,eleProjCnt,
-                                 myProjCntNew,eleProjBFCnt,myProjBFCntNew,
-                                 myBuffer,&greenStatus,&stable);
+        greenValue = measurementBFPair(PairHopping[idx], 0, ip, &scratch,
+                                       eleProjCnt, eleProjBFCnt, &greenStatus, &stable);
         if(greenStatus == BF_PF_OK) {
           myEnergy += ParaPairHopping[idx] * greenValue;
         } else {
@@ -1085,27 +1047,14 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
         }
       }
 
-      /* Exchange Coupling (BackFlow two-body Green function) */
-#pragma omp for private(idx,ri,rj,tmp) schedule(dynamic) nowait
+#pragma omp for schedule(dynamic) nowait
       for(idx=0;idx<NExchangeCoupling;idx++) {
-        ri = ExchangeCoupling[idx][0];
-        rj = ExchangeCoupling[idx][1];
-
-        tmp = GreenFunc2BFWorkspace(ri,rj,rj,ri,0,1,ip,mySltBFTmp,
-                           myEleIdx,myEleCfg,myEleNum,eleProjCnt,
-                           myProjCntNew,eleProjBFCnt,myProjBFCntNew,
-                           myBuffer,&greenStatus,&stable);
+        greenValue = measurementBFPair(ExchangeCoupling[idx], 1, ip, &scratch,
+                                       eleProjCnt, eleProjBFCnt, &greenStatus, &stable);
         if(greenStatus == BF_PF_OK) {
-          tmp += GreenFunc2BFWorkspace(ri,rj,rj,ri,1,0,ip,mySltBFTmp,
-                              myEleIdx,myEleCfg,myEleNum,eleProjCnt,
-                              myProjCntNew,eleProjBFCnt,myProjBFCntNew,
-                              myBuffer,&greenStatus,&stable);
-        }
-        if(greenStatus == BF_PF_OK) {
-          myEnergy += ParaExchangeCoupling[idx] * tmp;
+          myEnergy += ParaExchangeCoupling[idx] * greenValue;
         } else {
-          RecordBFGreenLoopFailure(&twoBodyFailure,
-                                   NPairHopping+idx, greenStatus);
+          RecordBFGreenLoopFailure(&twoBodyFailure, NPairHopping+idx, greenStatus);
         }
       }
 
@@ -1118,10 +1067,8 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
         rk = InterAll[idx][4];
         rl = InterAll[idx][6];
         t  = InterAll[idx][7];
-        greenValue = GreenFunc2BFWorkspace(ri,rj,rk,rl,s,t,ip,mySltBFTmp,
-                                 myEleIdx,myEleCfg,myEleNum,eleProjCnt,
-                                 myProjCntNew,eleProjBFCnt,myProjBFCntNew,
-                                 myBuffer,&greenStatus,&stable);
+        greenValue = measurementGreen2BF(ri,rj,rk,rl,s,t,ip,&scratch,
+                                  eleProjCnt,eleProjBFCnt,&greenStatus,&stable);
         if(greenStatus == BF_PF_OK) {
           myEnergy += ParaInterAll[idx] * greenValue;
         } else {
@@ -1132,31 +1079,15 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
       }
 
       /*
-       * scratch.slater aliases mySltBFTmp. N>=2 evaluation replaces that
+       * N>=2 evaluation replaces the scratch.slater
        * base snapshot, so this loop must remain after all legacy consumers.
        * GreenFuncNBF reconstructs the state needed by every term.
        */
-#pragma omp for private(idx,k,offset,nbody,result) schedule(dynamic)
+#pragma omp for private(idx,result) schedule(dynamic)
       for(idx=0;idx<NNBodyInterAll;idx++) {
-        scratch.termIndex = idx;
-        nbody = NBodyInterAllN[idx];
-        offset = NBodyInterAllOffset[idx];
-        for(k=0;k<nbody;k++) {
-          scratch.inputRsi[k] =
-              NBodyInterAllIdx[offset+k][0]
-              + NBodyInterAllIdx[offset+k][1]*Nsite;
-          scratch.inputRsj[k] =
-              NBodyInterAllIdx[offset+k][2]
-              + NBodyInterAllIdx[offset+k][3]*Nsite;
-        }
-        result = GreenFuncNBF(
-            nbody, scratch.inputRsi, scratch.inputRsj, ip,
-            eleIdx, eleCfg, eleNum, eleProjCnt, eleProjBFCnt,
-            &scratch);
-        if(result.status == BF_NBODY_OK
-           || result.status == BF_NBODY_PHYSICAL_ZERO) {
-          myEnergy += ParaNBodyInterAll[idx] * result.value;
-        } else {
+        MVMC_BF_NBODY_TERM(result, idx, scratch, GreenFuncNBF,
+                           ip, eleIdx, eleCfg, eleNum, eleProjCnt, eleProjBFCnt);
+        if (!addBFNBodyEnergy(&myEnergy, idx, &result)) {
           RecordBFNBodyLoopFailure(&nbodyFailure, idx, &result);
         }
       }
@@ -1185,8 +1116,6 @@ double complex CalculateHamiltonianBF_fcmp(const double complex ip, int *eleIdx,
 }
 double CalculateHamiltonianBF_real(const double ip, int *eleIdx, const int *eleCfg,
                                    int *eleNum, const int *eleProjCnt, const int *eleProjBFCnt) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
   BFGreenLoopFailure greenFailure = {BF_PF_OK, -1};
   double e=0.0, tmp;
   double greenValue;
@@ -1254,47 +1183,9 @@ double CalculateHamiltonianBF_real(const double ip, int *eleIdx, const int *eleC
     myStableFactor = GetWorkSpaceThreadDouble(Ne*Ne);
     stable=(BFStableWorkspaceReal){myStableFactor,NULL,myStableIWork,0};
 
-#pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-#pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-#pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleCfg[idx] = eleCfg[idx];
-
-#pragma omp barrier
-
-
-    myEnergy = 0.0;
-
-#pragma omp master
-    {StartTimer(70);}
-
-    /* CoulombIntra */
-#pragma omp for private(idx,ri) nowait
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-
-    /* CoulombInter */
-#pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-    /* HundCoupling */
-#pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-#pragma omp master
-    {StopTimer(70);StartTimer(71);}
+    hamiltonianCopyState(myEleIdx, eleIdx, myEleNum, eleNum,
+                         NULL, NULL, myEleCfg, eleCfg);
+    myEnergy = hamiltonianStart(eleNum, 1, 0);
 
     /* Transfer */
 #pragma omp for private(idx,ri,rj,s) schedule(dynamic) nowait
@@ -1305,13 +1196,11 @@ double CalculateHamiltonianBF_real(const double ip, int *eleIdx, const int *eleC
       batchCount = 0;
 
       for(idx=batchStart;idx<batchEnd;idx++) {
-        ri = Transfer[idx][0];
-        rj = Transfer[idx][2];
-        s  = Transfer[idx][3];
+        const HamiltonianTransfer hop = hamiltonianTransfer(idx);
 
         if(BFUseCanonicalNonFszPath()) {
           greenValue = GreenFunc1BF_realWorkspace(
-              ri, rj, s, ip, SlaterElmBF_real,
+              hop.ri, hop.rj, hop.t, ip, SlaterElmBF_real,
               myEleIdx, myEleCfg, myEleNum, eleProjCnt,
               myProjCntNew, eleProjBFCnt, myProjBFCntNew, myBuffer,
               &greenStatus,&stable);
@@ -1323,7 +1212,7 @@ double CalculateHamiltonianBF_real(const double ip, int *eleIdx, const int *eleC
           continue;
         }
 
-        if(GreenFunc1BF_real_prepare(ri,rj,s,myBatchGreen+batchCount,myBatchProj+batchCount,
+        if(GreenFunc1BF_real_prepare(hop.ri,hop.rj,hop.t,myBatchGreen+batchCount,myBatchProj+batchCount,
                                      myBatchVec + batchCount*NQPFull*Nsize*Nsize,
                                      myBatchMsa + batchCount*NQPFull*Nsize,
                                      myBatchIcount + batchCount*NQPFull,
@@ -1443,18 +1332,9 @@ void CalculateGreenFuncBF(const double w, const double complex ip, int *eleIdx, 
   int ri,rj,s,rk,rl,t;
   int workspaceBindingFailed = 0;
   double complex tmp;
-  int *myEleIdx, *myEleNum, *myEleCfg, *myProjCntNew, *myProjBFCntNew;
-  int *myIntBase;
-  double complex* mySltBFTmp;
-  double complex* myBuffer;
-  double complex *myComplexBase;
-  double complex *myStableFactor;
-  double *myDoubleBase;
-  int *myStableIWork;
   BFStableWorkspaceFcmp stable;
   BFNBodyScratch scratch;
   BFNBodyResult result;
-  int bindStatus;
   int greenStatus;
 
   if(GetBFNBodyScratchSizes(maxNBody, 0, &scratchSizes) != BF_NBODY_OK) {
@@ -1468,49 +1348,10 @@ void CalculateGreenFuncBF(const double w, const double complex ip, int *eleIdx, 
   RequestWorkSpaceThreadDouble((int)scratchSizes.doubleCount);
 
 #pragma omp parallel default(shared)\
-  private(myEleIdx,myEleNum,myEleCfg,myProjCntNew,myProjBFCntNew,myIntBase,\
-          myBuffer,mySltBFTmp,myComplexBase,myDoubleBase,scratch,result,\
-          bindStatus,greenStatus,idx,myStableFactor,myStableIWork,stable)
+  private(scratch,result,greenStatus,idx,stable)
   {
-    myIntBase = GetWorkSpaceThreadInt((int)scratchSizes.intCount);
-    myComplexBase =
-        GetWorkSpaceThreadComplex((int)scratchSizes.complexCount);
-    myDoubleBase = GetWorkSpaceThreadDouble((int)scratchSizes.doubleCount);
-    myStableIWork = GetWorkSpaceThreadInt(Nsize);
-    myStableFactor = GetWorkSpaceThreadComplex(Ne*Ne);
-    stable=(BFStableWorkspaceFcmp){myStableFactor,NULL,myStableIWork,0};
-    bindStatus = BindBFNBodyScratch(
-        &scratchSizes, myIntBase, scratchSizes.intCount,
-        myComplexBase, scratchSizes.complexCount,
-        myDoubleBase, scratchSizes.doubleCount, &scratch);
-    if(bindStatus != BF_NBODY_OK) {
-      BFNBodyResult bindResult = {
-          BF_NBODY_WORKSPACE_ERROR, BF_NBODY_STAGE_NONE,
-          bindStatus, 0, 0.0+0.0*I
-      };
-      RecordBFNBodyLoopFailure(&nbodyFailure, -1, &bindResult);
-#pragma omp atomic write
-      workspaceBindingFailed = 1;
-    }
-#pragma omp barrier
-
-    if(!workspaceBindingFailed) {
-      myEleIdx = scratch.eleIdx;
-      myEleNum = scratch.eleNum;
-      myEleCfg = scratch.eleCfg;
-      myProjCntNew = scratch.projCnt;
-      myProjBFCntNew = scratch.projBFCnt;
-      myBuffer = scratch.greenBuffer;
-      mySltBFTmp = scratch.slater;
-
-#pragma loop noalias
-      for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-#pragma loop noalias
-      for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-#pragma loop noalias
-      for(idx=0;idx<Nsite2;idx++) myEleCfg[idx] = eleCfg[idx];
-
-      StoreSlaterElmBF_fcmp(mySltBFTmp);
+    if (prepareBFMeasurement(&scratchSizes, &scratch, &stable, eleIdx, eleCfg,
+                             eleNum, &nbodyFailure, &workspaceBindingFailed)) {
 #pragma omp master
       {StartTimer(50);}
 
@@ -1519,9 +1360,9 @@ void CalculateGreenFuncBF(const double w, const double complex ip, int *eleIdx, 
         ri = CisAjsIdx[idx][0];
         rj = CisAjsIdx[idx][2];
         s  = CisAjsIdx[idx][3];
-        tmp = GreenFunc1BFWorkspace(ri,rj,s,ip,mySltBFTmp,myEleIdx,myEleCfg,
-                           myEleNum,eleProjCnt,myProjCntNew,
-                           eleProjBFCnt,myProjBFCntNew,myBuffer,
+        tmp = GreenFunc1BFWorkspace(ri,rj,s,ip,scratch.slater,scratch.eleIdx,scratch.eleCfg,
+                           scratch.eleNum,eleProjCnt,scratch.projCnt,
+                           eleProjBFCnt,scratch.projBFCnt,scratch.greenBuffer,
                            &greenStatus,&stable);
         if(greenStatus == BF_PF_OK) {
           LocalCisAjs[idx] = tmp;
@@ -1542,10 +1383,8 @@ void CalculateGreenFuncBF(const double w, const double complex ip, int *eleIdx, 
         rk = CisAjsCktAltDCIdx[idx][4];
         rl = CisAjsCktAltDCIdx[idx][6];
         t  = CisAjsCktAltDCIdx[idx][5];
-        tmp = GreenFunc2BFWorkspace(ri,rj,rk,rl,s,t,ip,mySltBFTmp,
-                           myEleIdx,myEleCfg,myEleNum,eleProjCnt,
-                           myProjCntNew,eleProjBFCnt,myProjBFCntNew,
-                           myBuffer,&greenStatus,&stable);
+        tmp = measurementGreen2BF(ri,rj,rk,rl,s,t,ip,&scratch,
+                                  eleProjCnt,eleProjBFCnt,&greenStatus,&stable);
         if(greenStatus == BF_PF_OK) {
           LocalCisAjsCktAltDC[idx] = tmp;
         } else {
@@ -1582,7 +1421,7 @@ void CalculateGreenFuncBF(const double w, const double complex ip, int *eleIdx, 
       {StopTimer(53);StartTimer(54);}
 
       /*
-       * scratch.slater aliases mySltBFTmp. N>=2 evaluation replaces that
+       * N>=2 evaluation replaces the scratch.slater
        * base snapshot, so this loop must remain after every legacy and
        * derived-observable consumer. GreenFuncNBF reconstructs the state
        * needed by every term.

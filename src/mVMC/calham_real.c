@@ -32,27 +32,89 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "slater.h"
 #include "locgrn_real.h"
 #include "calham_real.h"
+#include "hamiltonian_diagonal.h"
 
+/* Only the full Hamiltonian needs work buffers and off-diagonal terms. */
+typedef struct {
+  double ip;
+  const int *eleIdx, *eleCfg, *eleProjCnt;
+  const double complex *rbmCnt;
+  int maskWords, nRBMCntWorkspace;
+} RealHamiltonianInput;
 
-///
-/// \param ip
-/// \param eleIdx
-/// \param eleCfg
-/// \param eleNum
-/// \param eleProjCnt
-/// \return myEnergy
-double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg,
-                             int *eleNum, const int *eleProjCnt,
-                             const double complex *rbmCnt) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  double e=0.0, tmp;
-  int idx;
-  int ri,rj,s,rk,rl,t;
+#define MVMC_REAL_HOPS(count, ...) \
+  MVMC_HAMILTONIAN_TERMS(threaded, count, "omp for schedule(dynamic) nowait", __VA_ARGS__)
+
+static double realHamiltonianWorker(const int *eleNum, const RealHamiltonianInput *input,
+                                    int threaded) {
+  if (!input) {
+    return hamiltonianDiagonal(eleNum, threaded ? MVMC_DIAGONAL_BARRIER : MVMC_DIAGONAL_SERIAL, 0);
+  }
+  const int master = !threaded || omp_get_thread_num() == 0;
   int *myEleIdx, *myEleNum, *myProjCntNew;
-  double complex *myRBMCntNew;
-  double  *myBuffer;
-  double  myEnergy;
+  hamiltonianThreadState(input->eleIdx, eleNum, NULL, &myEleIdx, &myEleNum, NULL, &myProjCntNew);
+  unsigned *changed = input->maskWords ? (unsigned *)GetWorkSpaceThreadInt(input->maskWords) : NULL;
+  double complex *myRBMCntNew = input->nRBMCntWorkspace > 0
+                               ? GetWorkSpaceThreadComplex(input->nRBMCntWorkspace) : NULL;
+  double *myBuffer = GetWorkSpaceThreadDouble(NQPFull+2*Nsize);
+
+  double myEnergy = hamiltonianStart(eleNum, threaded, 1);
+  const double ip = input->ip;
+  const int *eleCfg = input->eleCfg, *eleProjCnt = input->eleProjCnt;
+  const double complex *rbmCnt = input->rbmCnt;
+#ifdef _DEBUG
+  if (master) printf("    Debug: Transfer\n");
+#endif
+  MVMC_REAL_HOPS(NTransfer,
+    const HamiltonianTransfer hop = hamiltonianTransfer(idx);
+
+    myEnergy -= creal(ParaTransfer[idx])
+      * creal(fixedSzGreenShort((FixedSzHop){hop.ri,hop.rj,hop.t},NULL,ip,myEleIdx,eleCfg,
+                                myEleNum,eleProjCnt,myProjCntNew,rbmCnt,
+                                myRBMCntNew,myBuffer,NULL,NULL,changed));
+  );
+
+  if (master) {
+    StopTimer(71);
+    StartTimer(72);
+  }
+#ifdef _DEBUG
+  if (master) printf("    Debug: PairHopping\n");
+#endif
+  MVMC_HAMILTONIAN_PAIRS(threaded, myEnergy, double, GreenFunc2_real,
+      ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myProjCntNew, rbmCnt, myRBMCntNew, myBuffer);
+
+#ifdef _DEBUG
+  if (master) printf("    Debug: InterAll, NInterAll=%d\n", NInterAll);
+#endif
+  MVMC_FIXED_INTERALL(threaded, myEnergy, GreenFunc2_real,
+      ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myProjCntNew, rbmCnt, myRBMCntNew, myBuffer);
+
+  if (master) StopTimer(72);
+#ifdef _DEBUG
+  printf("    Debug: myEnergy=%lf\n", myEnergy);
+#endif
+  return myEnergy;
+}
+
+#undef MVMC_REAL_HOPS
+
+static double realHamiltonianSum(const int *eleNum, const RealHamiltonianInput *input) {
+  double e = 0.0;
+  if (NThread == 1) {
+    e += realHamiltonianWorker(eleNum, input, 0);
+  } else {
+    #pragma omp parallel default(shared) reduction(+:e)
+    {
+      e += realHamiltonianWorker(eleNum, input, 1);
+    }
+  }
+  return e;
+}
+
+double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg,
+                                 int *eleNum, const int *eleProjCnt,
+                                 const double complex *rbmCnt) {
   const int nRBMCntWorkspace =
       rbmCnt != NULL ? (NRBM_PhysLayerIdx + Nneuron) : 0;
 
@@ -66,160 +128,10 @@ double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg
     RequestWorkSpaceThreadComplex(nRBMCntWorkspace);
   }
   /* GreenFunc1: NQPFull, GreenFunc2: NQPFull+2*Nsize */
-
-  // shared variables: eleCfg, eleProjCnt, eleIdx, eleNum
-  // implicitly shared variables: [ip].
-  // OpenMP =3.X does NOT allow specifying implicitly shared variable [ip]
-  // as shared(), while in OpenMP >4.0 [ip] MUST be specified.
-  // Hence we have to fall back to default(shared) here.
-  #pragma omp parallel default(shared) \
-    private(myEleIdx,myEleNum,myProjCntNew,myRBMCntNew,myBuffer,myEnergy, idx, ri, rj, rk, rl, s, t) \
-    firstprivate(Nsize, Nsite2, NProj, NQPFull, nRBMCntWorkspace, NCoulombIntra, CoulombIntra, ParaCoulombIntra,   \
-    NCoulombInter, CoulombInter, ParaCoulombInter, NHundCoupling, HundCoupling, ParaHundCoupling,    \
-    NTransfer, Transfer, ParaTransfer, NPairHopping, PairHopping, ParaPairHopping,    \
-    NExchangeCoupling, ExchangeCoupling, ParaExchangeCoupling, NInterAll, InterAll, ParaInterAll, n0, n1)\
-    shared(eleCfg, eleProjCnt, eleIdx, eleNum, rbmCnt) reduction(+:e)
-  {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
-    unsigned *changed = maskWords ? (unsigned *)GetWorkSpaceThreadInt(maskWords) : NULL;
-    myRBMCntNew = nRBMCntWorkspace > 0
-                    ? GetWorkSpaceThreadComplex(nRBMCntWorkspace)
-                    : NULL;
-    myBuffer = GetWorkSpaceThreadDouble(NQPFull+2*Nsize);
-
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-    #pragma omp barrier
-    
-    myEnergy = 0.0;
-
-    #pragma omp master
-    {StartTimer(70);}
+  const RealHamiltonianInput input = {ip, eleIdx, eleCfg, eleProjCnt, rbmCnt,
+                                      maskWords, nRBMCntWorkspace};
+  const double e = realHamiltonianSum(eleNum, &input);
 #ifdef _DEBUG
-#pragma omp master
-    printf("    Debug: CoulombIntra\n");
-#endif
-    /* CoulombIntra */
-    #pragma omp for private(idx,ri) nowait
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-
-#ifdef _DEBUG
-#pragma omp master
-    printf("    Debug: CoulombInter\n");
-#endif
-    /* CoulombInter */
-    #pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-#ifdef _DEBUG
-#pragma omp master
-    printf("    Debug: HundCoupling\n");
-#endif
-    /* HundCoupling */
-    #pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-    #pragma omp master
-    {StopTimer(70);StartTimer(71);}
-
-#ifdef _DEBUG
-#pragma omp master
-    printf("    Debug: Transfer\n");
-#endif
-    /* Transfer */
-#pragma omp for private(idx,ri,rj,s) schedule(dynamic) nowait
-    for(idx=0;idx<NTransfer;idx++) {
-      ri = Transfer[idx][0];
-      rj = Transfer[idx][2];
-      s  = Transfer[idx][3];
-      
-      myEnergy -= creal(ParaTransfer[idx])
-        * creal(fixedSzGreenShort((FixedSzHop){ri,rj,s},NULL,ip,myEleIdx,eleCfg,
-                                       myEleNum,eleProjCnt,myProjCntNew,rbmCnt,
-                                       myRBMCntNew,myBuffer,NULL,NULL,changed));
-      /* Caution: negative sign */
-    }
-
-    #pragma omp master
-    {StopTimer(71);StartTimer(72);}
-
-#ifdef _DEBUG
-#pragma omp master
-    printf("    Debug: PairHopping\n");
-#endif
-    /* Pair Hopping */
-    #pragma omp for private(idx,ri,rj) schedule(dynamic) nowait
-    for(idx=0;idx<NPairHopping;idx++) {
-      ri = PairHopping[idx][0];
-      rj = PairHopping[idx][1];
-    
-      myEnergy += ParaPairHopping[idx]
-        * GreenFunc2_real(ri,rj,ri,rj,0,1,ip,myEleIdx,eleCfg,myEleNum,
-                          eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-    }
-
-#ifdef _DEBUG
-//#pragma omp master
-    //printf("    Debug: ExchangeCoupling, NExchangeCoupling=%d\n", NExchangeCoulpling);
-#endif
-    /* Exchange Coupling */
-    #pragma omp for private(idx,ri,rj,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NExchangeCoupling;idx++) {
-      ri = ExchangeCoupling[idx][0];
-      rj = ExchangeCoupling[idx][1];
-    
-      tmp =  GreenFunc2_real(ri,rj,rj,ri,0,1,ip,myEleIdx,eleCfg,myEleNum,
-                             eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-      tmp += GreenFunc2_real(ri,rj,rj,ri,1,0,ip,myEleIdx,eleCfg,myEleNum,
-                             eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-      myEnergy += ParaExchangeCoupling[idx] * tmp;
-      //printf("XDEBUG: idx=%d tmp=%lf %lf\n",idx,tmp,ParaExchangeCoupling[idx]);
-    }
-    
-#ifdef _DEBUG
-#pragma omp master
-    printf("    Debug: InterAll, NInterAll=%d\n", NInterAll);
-#endif
-    /* Inter All */
-    #pragma omp for private(idx,ri,rj,s,rk,rl,t) schedule(dynamic) nowait
-    for(idx=0;idx<NInterAll;idx++) {
-      ri = InterAll[idx][0];
-      rj = InterAll[idx][2];
-      s  = InterAll[idx][3];
-      rk = InterAll[idx][4];
-      rl = InterAll[idx][6];
-      t  = InterAll[idx][7];
-      
-      myEnergy += ParaInterAll[idx]
-        * GreenFunc2_real(ri,rj,rk,rl,s,t,ip,myEleIdx,eleCfg,myEleNum,
-                          eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-    }
-
-    #pragma omp master
-    {StopTimer(72);}
-#ifdef _DEBUG    
-    printf("    Debug: myEnergy=%lf\n", myEnergy);
-#endif
-    e += myEnergy;
-  }
-#ifdef _DEBUG
-#pragma omp master
   printf("    Debug: Release\n");
 #endif
   ReleaseWorkSpaceThreadInt();
@@ -228,54 +140,13 @@ double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg
     ReleaseWorkSpaceThreadComplex();
   }
 #ifdef _DEBUG
-#pragma omp master
-  printf("    Debug: HamRealFinish\n", NInterAll);
+  printf("    Debug: HamRealFinish\n");
 #endif
   return e;
 }
 
-double CalculateHamiltonian0_real(const int *eleNum)
-{
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  double e=0.0;
-  int idx;
-  int ri,rj;
-  double myEnergy;
-
-#pragma omp parallel default(shared)\
-  private(myEnergy) reduction(+:e)
-  {
-    myEnergy = 0.0;
-
-    /* CoulombIntra */
-#pragma omp for private(idx,ri)
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-
-    /* CoulombInter */
-#pragma omp for private(idx,ri,rj)
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-    /* HundCoupling */
-#pragma omp for private(idx,ri,rj)
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-    e += myEnergy;
-  }
-
-  return e;
+double CalculateHamiltonian0_real(const int *eleNum) {
+  return realHamiltonianSum(eleNum, NULL);
 }
 
 #endif

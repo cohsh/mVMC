@@ -15,85 +15,23 @@ version.
 #include "include/gc_size.h"
 #include "include/global.h"
 #include "include/locgrn_gc.h"
-#include "include/workspace.h"
+#include "include/gc_measure_workspace.h"
 
 #ifndef _SRC_CALGRN_GC
 #define _SRC_CALGRN_GC
 
-static void GCGreenWorkspaceCounts(const int maxN, int *intCount,
-                                   int *complexCount, int *doubleCount,
-                                   int *smallCount, int *twiceMaxCount,
-                                   int *vecCount) {
-  const size_t maxNSize = (size_t)maxN;
-  const size_t twiceMax = GCCheckedMulSize(2, (size_t)maxN);
-  const size_t small = GCCheckedMulSize(twiceMax, twiceMax);
-  const size_t vec =
-      GCCheckedMulSize(maxNSize, (size_t)NsizeMax);
-  size_t ints = (size_t)NsizeMax;
-  size_t complexes = (size_t)NQPFull;
-  ints = GCCheckedAddSize(ints,
-                          GCCheckedMulSize(2, (size_t)Nsite2));
-  ints = GCCheckedAddSize(ints, (size_t)NProj);
-  ints = GCCheckedAddSize(ints, GCCheckedMulSize(5, (size_t)maxN));
-  complexes = GCCheckedAddSize(
-      complexes,
-      GCCheckedMulSize(GCCheckedAddSize(maxNSize, 1),
-                       (size_t)NsizeMax));
-  complexes = GCCheckedAddSize(complexes, GCCheckedMulSize(2, small));
-  *intCount = GCCheckedSizeToInt(ints, "GC measurement integer workspace");
-  *complexCount =
-      GCCheckedSizeToInt(complexes, "GC measurement complex workspace");
-  *doubleCount =
-      GCCheckedSizeToInt(small, "GC measurement real workspace");
-  *smallCount = GCCheckedSizeToInt(small, "GC measurement small matrix");
-  *twiceMaxCount =
-      GCCheckedSizeToInt(twiceMax, "GC measurement Pfaffian integer work");
-  *vecCount = GCCheckedSizeToInt(vec, "GC measurement vector workspace");
-}
-
 void CalculateGreenFuncGC(const double w, const double complex ip,
                           const int ncur, int *eleIdx, int *eleCfg,
                           int *eleNum, int *eleProjCnt) {
-  const int maxN = NBodyGMaxN > 2 ? NBodyGMaxN : 2;
   const double twoPi = 2.0 * acos(-1.0);
-  int intCount;
-  int complexCount;
-  int doubleCount;
-  int smallCount;
-  int twiceMaxCount;
-  int vecCount;
-
-  GCGreenWorkspaceCounts(maxN, &intCount, &complexCount, &doubleCount,
-                         &smallCount, &twiceMaxCount, &vecCount);
-  RequestWorkSpaceThreadInt(intCount);
-  RequestWorkSpaceThreadComplex(complexCount);
-  RequestWorkSpaceThreadDouble(doubleCount);
+  const GCMeasurePlan plan = requestGCMeasureWorkspace(NBodyGMaxN);
 
 #pragma omp parallel
   {
-    int *myEleIdx = GetWorkSpaceThreadInt(NsizeMax);
-    int *myEleCfg = GetWorkSpaceThreadInt(Nsite2);
-    int *myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    GCGreenScratch scratch;
+    int *myEleIdx, *myEleCfg, *myEleNum;
+    GCGreenScratch scratch = gcMeasureWorker(plan, eleIdx, eleCfg, eleNum,
+                                             &myEleIdx, &myEleCfg, &myEleNum);
     int idx;
-    scratch.maxN = maxN;
-    scratch.pfLWork = smallCount;
-    scratch.projCntNew = GetWorkSpaceThreadInt(NProj);
-    scratch.rsi = GetWorkSpaceThreadInt(maxN);
-    scratch.rsj = GetWorkSpaceThreadInt(maxN);
-    scratch.msa = GetWorkSpaceThreadInt(maxN);
-    scratch.pfIWork = GetWorkSpaceThreadInt(twiceMaxCount);
-    scratch.pfMNew = GetWorkSpaceThreadComplex(NQPFull);
-    scratch.vec = GetWorkSpaceThreadComplex(vecCount);
-    scratch.w = GetWorkSpaceThreadComplex(NsizeMax);
-    scratch.smallMat = GetWorkSpaceThreadComplex(smallCount);
-    scratch.pfWork = GetWorkSpaceThreadComplex(smallCount);
-    scratch.pfRWork = GetWorkSpaceThreadDouble(smallCount);
-    for (idx = 0; idx < NsizeMax; idx++) myEleIdx[idx] = eleIdx[idx];
-    for (idx = 0; idx < Nsite2; idx++) {
-      myEleCfg[idx] = eleCfg[idx];
-      myEleNum[idx] = eleNum[idx];
-    }
 
 #pragma omp master
     { StartTimer(50); }
@@ -211,9 +149,7 @@ void CalculateGreenFuncGC(const double w, const double complex ip,
     { StopTimer(54); }
   }
 
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  ReleaseWorkSpaceThreadDouble();
+  releaseGCMeasureWorkspace();
 }
 
 #endif

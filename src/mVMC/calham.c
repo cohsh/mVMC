@@ -26,6 +26,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #include "calham.h"
+#include "hamiltonian_diagonal.h"
 
 #pragma once
 
@@ -56,18 +57,25 @@ double CalculateDoubleOccupation(int *eleIdx, const int *eleCfg,
   return db;
 }
 
+static inline double complex hamiltonianTransferSum(
+    double complex energy, double complex ip, int *eleIdx, const int *eleCfg,
+    int *eleNum, const int *eleProjCnt, int *projCntNew,
+    const double complex *rbmCnt, double complex *rbmCntNew, double complex *buffer) {
+  #pragma omp for schedule(dynamic) nowait
+  for (int idx = 0; idx < NTransfer; ++idx) {
+    const HamiltonianTransfer hop = hamiltonianTransfer(idx);
+    energy -= ParaTransfer[idx] * GreenFunc1(hop.ri, hop.rj, hop.t, ip,
+        eleIdx, eleCfg, eleNum, eleProjCnt, projCntNew, rbmCnt, rbmCntNew, buffer);
+  }
+  return energy;
+}
+
 double complex CalculateHamiltonian(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt, const double complex *rbmCnt) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  double complex e=0.0, tmp;
-  int idx;
-  int ri,rj,s,rk,rl,t;
-  int k, offset, nbody;
-  int *myEleIdx, *myEleNum, *myProjCntNew, *myNBodyRsi, *myNBodyRsj;
+  double complex e=0.0;
+  int *myEleIdx, *myEleNum, *myProjCntNew;
   double complex *myRBMCntNew;
   double complex *myBuffer;
-  double *myRWork;
   double complex myEnergy;
   int maxNBodyInterAll = (NBodyInterAllMaxN > 2) ? NBodyInterAllMaxN : 2;
   int needNBodyInterAllRWork = (NNBodyInterAll > 0 && NBodyInterAllMaxN > 2);
@@ -83,141 +91,38 @@ double complex CalculateHamiltonian(const double complex ip, int *eleIdx, const 
   // as shared(), while in OpenMP >4.0 [ip] MUST be specified.
   // Hence we have to fall back to default(shared) here.
 #pragma omp parallel default(shared)                                      \
-  private(myRBMCntNew, myEleIdx,myEleNum,myProjCntNew,myNBodyRsi,myNBodyRsj,myBuffer,myRWork,myEnergy, idx, ri, rj, rk, rl, s, t) \
-  firstprivate(NRBM_PhysLayerIdx, Nneuron, Nsize, Nsite2, NProj, NQPFull, NCoulombIntra, CoulombIntra, ParaCoulombIntra, \
-               NCoulombInter, CoulombInter, ParaCoulombInter, NHundCoupling, HundCoupling, ParaHundCoupling, \
+  private(myRBMCntNew, myEleIdx,myEleNum,myProjCntNew,myBuffer,myEnergy) \
+  firstprivate(NRBM_PhysLayerIdx, Nneuron, Nsize, Nsite2, NProj, NQPFull, \
                NTransfer, Transfer, ParaTransfer, NPairHopping, PairHopping, ParaPairHopping, \
                NExchangeCoupling, ExchangeCoupling, ParaExchangeCoupling, NInterAll, InterAll, ParaInterAll, \
                maxNBodyInterAll, needNBodyInterAllRWork, LapackLWork, \
-               NNBodyInterAll, NBodyInterAllN, NBodyInterAllOffset, NBodyInterAllIdx, ParaNBodyInterAll, n0, n1) \
+               NNBodyInterAll, ParaNBodyInterAll) \
   shared(eleCfg, eleProjCnt, eleIdx, eleNum, rbmCnt, FlagRBM) reduction(+:e)
   {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
-    myNBodyRsi = GetWorkSpaceThreadInt(maxNBodyInterAll);
-    myNBodyRsj = GetWorkSpaceThreadInt(maxNBodyInterAll);
+    hamiltonianThreadState(eleIdx, eleNum, NULL, &myEleIdx, &myEleNum, NULL, &myProjCntNew);
+    HamiltonianNBodyWork work = hamiltonianNBodyWork(maxNBodyInterAll, needNBodyInterAllRWork);
     myRBMCntNew = NULL;
     if (FlagRBM) {
       myRBMCntNew  = GetWorkSpaceThreadComplex(NRBM_PhysLayerIdx+Nneuron);
     }
     myBuffer = GetWorkSpaceThreadComplex(NQPFull+maxNBodyInterAll*Nsize);
-    myRWork = needNBodyInterAllRWork ? GetWorkSpaceThreadDouble(LapackLWork) : NULL;
 
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-    #pragma omp barrier
-    
-    myEnergy = 0.0;
+    myEnergy = hamiltonianStart(eleNum, 1, 0);
 
-    #pragma omp master
-    {StartTimer(70);}
-
-    /* CoulombIntra */
-    #pragma omp for private(idx,ri) nowait
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-  
-    /* CoulombInter */
-    #pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-    /* HundCoupling */
-    #pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-    #pragma omp master
-    {StopTimer(70);StartTimer(71);}
-
-    /* Transfer */
-    #pragma omp for private(idx,ri,rj,s) schedule(dynamic) nowait
-    for(idx=0;idx<NTransfer;idx++) {
-      ri = Transfer[idx][0];
-      rj = Transfer[idx][2];
-      s  = Transfer[idx][3];
-      
-      myEnergy -= ParaTransfer[idx]
-        * GreenFunc1(ri,rj,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myProjCntNew,rbmCnt, myRBMCntNew, myBuffer);
-      /* Caution: negative sign */
-    }
+    myEnergy = hamiltonianTransferSum(myEnergy, ip, myEleIdx, eleCfg, myEleNum,
+        eleProjCnt, myProjCntNew, rbmCnt, myRBMCntNew, myBuffer);
 
     #pragma omp master
     {StopTimer(71);StartTimer(72);}
 
-    /* Pair Hopping */
-    #pragma omp for private(idx,ri,rj) schedule(dynamic) nowait
-    for(idx=0;idx<NPairHopping;idx++) {
-      ri = PairHopping[idx][0];
-      rj = PairHopping[idx][1];
-    
-      myEnergy += ParaPairHopping[idx]
-        * GreenFunc2(ri,rj,ri,rj,0,1,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-    }
+    MVMC_FIXED_TWO_BODY(myEnergy, double complex, GreenFunc2,
+        ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myProjCntNew, rbmCnt, myRBMCntNew, myBuffer);
 
-    /* Exchange Coupling */
-    #pragma omp for private(idx,ri,rj,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NExchangeCoupling;idx++) {
-      ri = ExchangeCoupling[idx][0];
-      rj = ExchangeCoupling[idx][1];
-
-      tmp =  GreenFunc2(ri,rj,rj,ri,0,1,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-      tmp += GreenFunc2(ri,rj,rj,ri,1,0,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-      myEnergy += ParaExchangeCoupling[idx] * tmp;
-    }
-
-    /* Inter All */
-    #pragma omp for private(idx,ri,rj,s,rk,rl,t) schedule(dynamic) nowait
-    for(idx=0;idx<NInterAll;idx++) {
-      ri = InterAll[idx][0];
-      rj = InterAll[idx][2];
-      s  = InterAll[idx][3];
-      rk = InterAll[idx][4];
-      rl = InterAll[idx][6];
-      t  = InterAll[idx][7];
-      
-      myEnergy += ParaInterAll[idx]
-        * GreenFunc2(ri,rj,rk,rl,s,t,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
-    }
-
-    /* NBodyInterAll */
-    #pragma omp for private(idx,k,offset,nbody,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NNBodyInterAll;idx++) {
-      nbody = NBodyInterAllN[idx];
-      offset = NBodyInterAllOffset[idx];
-      for(k=0;k<nbody;k++) {
-        myNBodyRsi[k] = NBodyInterAllIdx[offset+k][0]
-                      + NBodyInterAllIdx[offset+k][1]*Nsite;
-        myNBodyRsj[k] = NBodyInterAllIdx[offset+k][2]
-                      + NBodyInterAllIdx[offset+k][3]*Nsite;
-      }
-      tmp = GreenFuncN(nbody,myNBodyRsi,myNBodyRsj,ip,myEleIdx,eleCfg,myEleNum,
-                       eleProjCnt,rbmCnt,myRBMCntNew,myBuffer,
-                       myProjCntNew,myRWork);
-      myEnergy += ParaNBodyInterAll[idx] * tmp;
-    }
-
-    #pragma omp master
-    {StopTimer(72);}
-
-    e += myEnergy;
+    MVMC_HAMILTONIAN_FINISH(e, myEnergy, GreenFuncN, work,
+        ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, rbmCnt, myRBMCntNew, myBuffer, myProjCntNew);
   }
 
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  if (needNBodyInterAllRWork) ReleaseWorkSpaceThreadDouble();
+  releaseComplexHamiltonian(needNBodyInterAllRWork);
   return e;
 }
 
@@ -225,45 +130,11 @@ double complex CalculateHamiltonian(const double complex ip, int *eleIdx, const 
 /* which can be calculated by number operators. */
 /* This function will be used in the Lanczos mode */
 double complex CalculateHamiltonian0(const int *eleNum) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  double complex e=0.0;
-  int idx;
-  int ri,rj;
-  double complex myEnergy;
-
-#pragma omp parallel default(shared)\
-  private(myEnergy) reduction(+:e)
+  double complex e = 0.0;
+#pragma omp parallel default(shared) reduction(+:e)
   {
-    myEnergy = 0.0;
-
-    /* CoulombIntra */
-    #pragma omp for private(idx,ri)
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-  
-    /* CoulombInter */
-    #pragma omp for private(idx,ri,rj)
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-    /* HundCoupling */
-    #pragma omp for private(idx,ri,rj)
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-    e += myEnergy;
+    e += hamiltonianDiagonal(eleNum, MVMC_DIAGONAL_BARRIER, 0);
   }
-
   return e;
 }
 
@@ -273,46 +144,25 @@ double complex CalculateHamiltonian0(const int *eleNum) {
 double complex CalculateHamiltonian1(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt) {
   double complex e=0.0;
-  int idx;
-  int ri,rj,s;
   int *myEleIdx, *myEleNum, *myProjCntNew;
   double complex *myBuffer;
   double complex myEnergy;
-
-  const double complex *rbmCnt;
-  double complex *rbmCntNew;
 
   RequestWorkSpaceThreadInt(Nsize+Nsite2+NProj);
   RequestWorkSpaceThreadComplex(NQPFull);
   /* GreenFunc1: NQPFull */
 
 #pragma omp parallel default(shared)\
-  private(myEleIdx,myEleNum,myProjCntNew,myBuffer,myEnergy,idx)  \
+  private(myEleIdx,myEleNum,myProjCntNew,myBuffer,myEnergy)  \
   reduction(+:e)
   {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
+    hamiltonianThreadState(eleIdx, eleNum, NULL, &myEleIdx, &myEleNum, NULL, &myProjCntNew);
     myBuffer = GetWorkSpaceThreadComplex(NQPFull);
-
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
 
     myEnergy = 0.0;
 
-    /* Transfer */
-    #pragma omp for private(idx,ri,rj,s) schedule(dynamic) nowait
-    for(idx=0;idx<NTransfer;idx++) {
-      ri = Transfer[idx][0];
-      rj = Transfer[idx][2];
-      s  = Transfer[idx][3];
-      
-      myEnergy -= ParaTransfer[idx]
-        * GreenFunc1(ri,rj,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myProjCntNew,rbmCnt,rbmCntNew,myBuffer);
-      /* Caution: negative sign */
-    }
+    myEnergy = hamiltonianTransferSum(myEnergy, ip, myEleIdx, eleCfg, myEleNum,
+        eleProjCnt, myProjCntNew, NULL, NULL, myBuffer);
 
     e += myEnergy;
   }
@@ -327,74 +177,26 @@ double complex CalculateHamiltonian1(const double complex ip, int *eleIdx, const
 /* This function will be used in the Lanczos mode */
 double complex CalculateHamiltonian2(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt) {
-  double e=0.0, tmp;
-  int idx;
-  int ri,rj,s,rk,rl,t;
+  double e=0.0;
   int *myEleIdx, *myEleNum, *myProjCntNew;
   double complex *myBuffer;
   double complex myEnergy;
-
-  const double complex *rbmCnt;
-  double complex *rbmCntNew;
 
   RequestWorkSpaceThreadInt(Nsize+Nsite2+NProj);
   RequestWorkSpaceThreadComplex(NQPFull+2*Nsize);
   /* GreenFunc2: NQPFull+2*Nsize */
 
 #pragma omp parallel default(shared)\
-  private(myEleIdx,myEleNum,myProjCntNew,myBuffer,myEnergy,idx)  \
+  private(myEleIdx,myEleNum,myProjCntNew,myBuffer,myEnergy)  \
   reduction(+:e)
   {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
+    hamiltonianThreadState(eleIdx, eleNum, NULL, &myEleIdx, &myEleNum, NULL, &myProjCntNew);
     myBuffer = GetWorkSpaceThreadComplex(NQPFull+2*Nsize);
-
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
 
     myEnergy = 0.0;
 
-    /* Pair Hopping */
-    #pragma omp for private(idx,ri,rj) schedule(dynamic) nowait
-    for(idx=0;idx<NPairHopping;idx++) {
-      ri = PairHopping[idx][0];
-      rj = PairHopping[idx][1];
-    
-      myEnergy += ParaPairHopping[idx]
-        * GreenFunc2(ri,rj,ri,rj,0,1,ip,myEleIdx,eleCfg,myEleNum,
-                     eleProjCnt,myProjCntNew,rbmCnt,rbmCntNew,myBuffer);
-    }
-
-    /* Exchange Coupling */
-    #pragma omp for private(idx,ri,rj,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NExchangeCoupling;idx++) {
-      ri = ExchangeCoupling[idx][0];
-      rj = ExchangeCoupling[idx][1];
-
-      tmp =  GreenFunc2(ri,rj,rj,ri,0,1,ip,myEleIdx,eleCfg,myEleNum,
-                        eleProjCnt,myProjCntNew,rbmCnt,rbmCntNew,myBuffer);
-      tmp += GreenFunc2(ri,rj,rj,ri,1,0,ip,myEleIdx,eleCfg,myEleNum,
-                        eleProjCnt,myProjCntNew,rbmCnt,rbmCntNew,myBuffer);
-      myEnergy += ParaExchangeCoupling[idx] * tmp;
-    }
-
-    /* Inter All */
-    #pragma omp for private(idx,ri,rj,s,rk,rl,t) schedule(dynamic) nowait
-    for(idx=0;idx<NInterAll;idx++) {
-      ri = InterAll[idx][0];
-      rj = InterAll[idx][2];
-      s  = InterAll[idx][3];
-      rk = InterAll[idx][4];
-      rl = InterAll[idx][6];
-      t  = InterAll[idx][7];
-
-      myEnergy += ParaInterAll[idx]
-        * GreenFunc2(ri,rj,rk,rl,s,t,ip,myEleIdx,eleCfg,myEleNum,
-                     eleProjCnt,myProjCntNew,rbmCnt,rbmCntNew,myBuffer);
-    }
+    MVMC_FIXED_TWO_BODY(myEnergy, double, GreenFunc2,
+        ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myProjCntNew, NULL, NULL, myBuffer);
 
     e += myEnergy;
   }

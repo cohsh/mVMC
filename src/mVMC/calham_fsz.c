@@ -26,6 +26,8 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #include "calham_fsz.h"
+#include "calham.h"
+#include "hamiltonian_diagonal.h"
 #include "backflow_nbody.h"
 
 #pragma once
@@ -133,16 +135,9 @@ double CalculateSz_fsz(const double complex ip, int *eleIdx, const int *eleCfg,
 
 double complex CalculateHamiltonian_fsz(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt,int *eleSpn) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  double complex e=0.0, tmp;
-  int idx;
-  int ri,rj,s,rk,rl,t,u,v;
-  int k, offset, nbody;
+  double complex e=0.0;
   int *myEleIdx, *myEleNum, *myProjCntNew,*myEleSpn;
-  int *myNBodyRsi, *myNBodyRsj;
   double complex *myBuffer;
-  double *myRWork;
   double complex myEnergy;
   int maxNBodyInterAll = (NBodyInterAllMaxN > 2) ? NBodyInterAllMaxN : 2;
   int needNBodyInterAllRWork = (NNBodyInterAll > 0 && NBodyInterAllMaxN > 2);
@@ -158,165 +153,35 @@ double complex CalculateHamiltonian_fsz(const double complex ip, int *eleIdx, co
   reduction(+:e)
   */
 #pragma omp parallel default(none)                                      \
-  private(myEleIdx,myEleSpn,myEleNum,myProjCntNew,myNBodyRsi,myNBodyRsj,myBuffer,myRWork,myEnergy, idx, ri, rj, rk, rl, s, t,u,v) \
-  firstprivate(ip, Nsize, Nsite2, NProj, NQPFull, NCoulombIntra, CoulombIntra, ParaCoulombIntra, \
-               NCoulombInter, CoulombInter, ParaCoulombInter, NHundCoupling, HundCoupling, ParaHundCoupling, \
-               NTransfer, Transfer, ParaTransfer, NPairHopping, PairHopping, ParaPairHopping, \
+  private(myEleIdx,myEleSpn,myEleNum,myProjCntNew,myBuffer,myEnergy) \
+  firstprivate(ip, Nsize, Nsite2, NProj, NQPFull, \
+               NTransfer, ParaTransfer, NPairHopping, PairHopping, ParaPairHopping, \
                NExchangeCoupling, ExchangeCoupling, ParaExchangeCoupling, NInterAll, InterAll, ParaInterAll, \
                Nsite, maxNBodyInterAll, needNBodyInterAllRWork, LapackLWork, \
-               NNBodyInterAll, NBodyInterAllN, NBodyInterAllOffset, NBodyInterAllIdx, ParaNBodyInterAll, n0, n1) \
+               NNBodyInterAll, ParaNBodyInterAll) \
   shared(eleCfg, eleProjCnt, eleIdx, eleNum,eleSpn) reduction(+:e)
   {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleSpn = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
-    myNBodyRsi = GetWorkSpaceThreadInt(maxNBodyInterAll);
-    myNBodyRsj = GetWorkSpaceThreadInt(maxNBodyInterAll);
+    hamiltonianThreadState(eleIdx, eleNum, eleSpn, &myEleIdx, &myEleNum, &myEleSpn, &myProjCntNew);
+    HamiltonianNBodyWork work = hamiltonianNBodyWork(maxNBodyInterAll, needNBodyInterAllRWork);
     myBuffer = GetWorkSpaceThreadComplex(NQPFull+maxNBodyInterAll*Nsize);
-    myRWork = needNBodyInterAllRWork ? GetWorkSpaceThreadDouble(LapackLWork) : NULL;
 
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleSpn[idx] = eleSpn[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-    #pragma omp barrier
-    
-    myEnergy = 0.0;
+    MVMC_FSZ_ENERGY(myEnergy, double complex, eleNum,
+                    GreenFunc1_fsz, GreenFunc1_fsz2, GreenFunc2_fsz, GreenFunc2_fsz2,
+                    ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myEleSpn, myProjCntNew, myBuffer);
 
-    #pragma omp master
-    {StartTimer(70);}
-
-    /* CoulombIntra */
-    #pragma omp for private(idx,ri) nowait
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-  
-    /* CoulombInter */
-    #pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-    /* HundCoupling */
-    #pragma omp for private(idx,ri,rj) nowait
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-    #pragma omp master
-    {StopTimer(70);StartTimer(71);}
-
-    /* Transfer */
-    #pragma omp for private(idx,ri,rj,s,t) schedule(dynamic) nowait
-    for(idx=0;idx<NTransfer;idx++) {
-      ri = Transfer[idx][0];
-      s  = Transfer[idx][1];
-      rj = Transfer[idx][2];
-      t  = Transfer[idx][3];
-      if(s==t){
-        myEnergy -= ParaTransfer[idx]
-         * GreenFunc1_fsz(ri,rj,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      }else{ 
-        myEnergy -= ParaTransfer[idx]
-        * GreenFunc1_fsz2(ri,rj,s,t,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      }
-      /* Caution: negative sign */
-    }
-
-    #pragma omp master
-    {StopTimer(71);StartTimer(72);}
-
-    /* Pair Hopping */
-    #pragma omp for private(idx,ri,rj) schedule(dynamic) nowait
-    for(idx=0;idx<NPairHopping;idx++) {
-      ri = PairHopping[idx][0];
-      rj = PairHopping[idx][1];
-    
-      myEnergy += ParaPairHopping[idx]
-        * GreenFunc2_fsz(ri,rj,ri,rj,0,1,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-    }
-
-    /* Exchange Coupling */
-    #pragma omp for private(idx,ri,rj,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NExchangeCoupling;idx++) {
-      ri = ExchangeCoupling[idx][0];
-      rj = ExchangeCoupling[idx][1];
-    
-      tmp =  GreenFunc2_fsz(ri,rj,rj,ri,0,1,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      //printf("idx=%d ri=%d rj=%d:  tmp=%lf \n",idx,ri,rj,creal(tmp));
-      tmp += GreenFunc2_fsz(ri,rj,rj,ri,1,0,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      //tmp =  GreenFunc2_fsz2(ri,rj,rj,ri,0,0,1,1,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      //tmp += GreenFunc2_fsz2(ri,rj,rj,ri,1,1,0,0,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      myEnergy += ParaExchangeCoupling[idx] * tmp;
-    }
-
-    /* Inter All */
-    #pragma omp for private(idx,ri,rj,s,rk,rl,t) schedule(dynamic) nowait
-    for(idx=0;idx<NInterAll;idx++) {
-      ri = InterAll[idx][0];
-      s  = InterAll[idx][1];
-      rj = InterAll[idx][2];
-      t  = InterAll[idx][3];
-      rk = InterAll[idx][4];
-      u  = InterAll[idx][5];
-      rl = InterAll[idx][6];
-      v  = InterAll[idx][7];
-      
-      if(s==t && u==v){
-        myEnergy += ParaInterAll[idx]
-          * GreenFunc2_fsz(ri,rj,rk,rl,s,u,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      }else{
-        myEnergy += ParaInterAll[idx]
-          * GreenFunc2_fsz2(ri,rj,rk,rl,s,t,u,v,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      } 
-    }
-
-    /* NBodyInterAll */
-    #pragma omp for private(idx,k,offset,nbody,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NNBodyInterAll;idx++) {
-      nbody = NBodyInterAllN[idx];
-      offset = NBodyInterAllOffset[idx];
-      for(k=0;k<nbody;k++) {
-        myNBodyRsi[k] = NBodyInterAllIdx[offset+k][0]
-                      + NBodyInterAllIdx[offset+k][1]*Nsite;
-        myNBodyRsj[k] = NBodyInterAllIdx[offset+k][2]
-                      + NBodyInterAllIdx[offset+k][3]*Nsite;
-      }
-      tmp = GreenFuncN_fsz(nbody,myNBodyRsi,myNBodyRsj,ip,myEleIdx,eleCfg,
-                           myEleNum,eleProjCnt,myEleSpn,myBuffer,
-                           myProjCntNew,myRWork);
-      myEnergy += ParaNBodyInterAll[idx] * tmp;
-    }
-
-    #pragma omp master
-    {StopTimer(72);}
-
-    e += myEnergy;
+    MVMC_HAMILTONIAN_FINISH(e, myEnergy, GreenFuncN_fsz, work,
+        ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myEleSpn, myBuffer, myProjCntNew);
   }
 
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  if (needNBodyInterAllRWork) ReleaseWorkSpaceThreadDouble();
+  releaseComplexHamiltonian(needNBodyInterAllRWork);
   return e;
 }
 
 double complex CalculateHamiltonianBF_fsz(const double complex ip, int *eleIdx, int *eleCfg,
                              int *eleNum, const int *eleProjCnt, int *eleSpn,
                              const int *eleProjBFCnt) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
   double complex e=0.0,tmp;
-  int idx,k,offset,nbody;
+  int idx;
   int ri,rj,s,t,rk,rl,u,v;
   int *myEleIdx, *myEleCfg, *myEleNum, *myEleSpn;
   int *myProjCntNew, *myProjBFCntNew, *myAffected, *myHopIntWork;
@@ -511,44 +376,24 @@ double complex CalculateHamiltonianBF_fsz(const double complex ip, int *eleIdx, 
     interAllDetailContext.reuseCensus = &reuseCensus;
   }
 
-  for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-  for(idx=0;idx<Nsite2;idx++) myEleCfg[idx] = eleCfg[idx];
-  for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
-  for(idx=0;idx<Nsize;idx++) myEleSpn[idx] = eleSpn[idx];
+  hamiltonianCopyState(myEleIdx, eleIdx, myEleNum, eleNum,
+                       myEleSpn, eleSpn, myEleCfg, eleCfg);
 
   if(termDetailProfile != NULL) termStart = BFFSZC2DetailMonotonicSeconds();
-  for(idx=0;idx<NCoulombIntra;idx++) {
-    ri = CoulombIntra[idx];
-    e += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-  }
-
-  for(idx=0;idx<NCoulombInter;idx++) {
-    ri = CoulombInter[idx][0];
-    rj = CoulombInter[idx][1];
-    e += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-  }
-
-  for(idx=0;idx<NHundCoupling;idx++) {
-    ri = HundCoupling[idx][0];
-    rj = HundCoupling[idx][1];
-    e -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-  }
+  e = hamiltonianDiagonal(eleNum, MVMC_DIAGONAL_SERIAL, 0);
   if(termDetailProfile != NULL) {
     termDetailProfile->seconds[BFFSZ_C2_DETAIL_TERM_NUMBER]
         += BFFSZC2DetailMonotonicSeconds()-termStart;
     termStart = BFFSZC2DetailMonotonicSeconds();
   }
 
+#define BF_FSZ_GREEN_ARGS ip, myEleIdx, myEleCfg, myEleNum, eleProjCnt, myEleSpn, \
+    myProjCntNew, eleProjBFCnt, myProjBFCntNew, myBuffer, myAffected, myHopIntWork, \
+    bfHopIntSize, myPfIWork, myPfRWork, myPfBufM, myPfWork
   for(idx=0;idx<NTransfer;idx++) {
-    ri = Transfer[idx][0];
-    s  = Transfer[idx][1];
-    rj = Transfer[idx][2];
-    t  = Transfer[idx][3];
+    const HamiltonianTransfer hop = hamiltonianTransfer(idx);
     e -= ParaTransfer[idx]
-      * GreenFunc1BF_fsz2(ri,rj,s,t,ip,myEleIdx,myEleCfg,myEleNum,eleProjCnt,myEleSpn,
-                         myProjCntNew,eleProjBFCnt,myProjBFCntNew,myBuffer,
-                         myAffected,myHopIntWork,bfHopIntSize,
-                         myPfIWork,myPfRWork,myPfBufM,myPfWork);
+      * GreenFunc1BF_fsz2(hop.ri,hop.rj,hop.s,hop.t,BF_FSZ_GREEN_ARGS);
   }
   if(termDetailProfile != NULL) {
     termDetailProfile->seconds[BFFSZ_C2_DETAIL_TERM_TRANSFER]
@@ -560,11 +405,7 @@ double complex CalculateHamiltonianBF_fsz(const double complex ip, int *eleIdx, 
     ri = PairHopping[idx][0];
     rj = PairHopping[idx][1];
     e += ParaPairHopping[idx]
-      * GreenFunc2BF_fsz2WithProfile(ri,rj,ri,rj,0,0,1,1,ip,
-                          myEleIdx,myEleCfg,myEleNum,eleProjCnt,myEleSpn,
-                          myProjCntNew,eleProjBFCnt,myProjBFCntNew,myBuffer,
-                          myAffected,myHopIntWork,bfHopIntSize,
-                          myPfIWork,myPfRWork,myPfBufM,myPfWork,
+      * GreenFunc2BF_fsz2WithProfile(ri,rj,ri,rj,0,0,1,1,BF_FSZ_GREEN_ARGS,
                           pairHopDetailProfile);
   }
   if(termDetailProfile != NULL) {
@@ -576,17 +417,9 @@ double complex CalculateHamiltonianBF_fsz(const double complex ip, int *eleIdx, 
   for(idx=0;idx<NExchangeCoupling;idx++) {
     ri = ExchangeCoupling[idx][0];
     rj = ExchangeCoupling[idx][1];
-    tmp = GreenFunc2BF_fsz2WithProfile(ri,rj,rj,ri,0,0,1,1,ip,
-                            myEleIdx,myEleCfg,myEleNum,eleProjCnt,myEleSpn,
-                            myProjCntNew,eleProjBFCnt,myProjBFCntNew,myBuffer,
-                            myAffected,myHopIntWork,bfHopIntSize,
-                            myPfIWork,myPfRWork,myPfBufM,myPfWork,
+    tmp = GreenFunc2BF_fsz2WithProfile(ri,rj,rj,ri,0,0,1,1,BF_FSZ_GREEN_ARGS,
                             exchangeDetailProfile);
-    tmp += GreenFunc2BF_fsz2WithProfile(ri,rj,rj,ri,1,1,0,0,ip,
-                             myEleIdx,myEleCfg,myEleNum,eleProjCnt,myEleSpn,
-                             myProjCntNew,eleProjBFCnt,myProjBFCntNew,myBuffer,
-                             myAffected,myHopIntWork,bfHopIntSize,
-                             myPfIWork,myPfRWork,myPfBufM,myPfWork,
+    tmp += GreenFunc2BF_fsz2WithProfile(ri,rj,rj,ri,1,1,0,0,BF_FSZ_GREEN_ARGS,
                              exchangeDetailProfile);
     e += ParaExchangeCoupling[idx]*tmp;
   }
@@ -606,37 +439,18 @@ double complex CalculateHamiltonianBF_fsz(const double complex ip, int *eleIdx, 
     rl = InterAll[idx][6];
     v  = InterAll[idx][7];
     e += ParaInterAll[idx]
-      * GreenFunc2BF_fsz2WithProfile(ri,rj,rk,rl,s,t,u,v,ip,
-                          myEleIdx,myEleCfg,myEleNum,eleProjCnt,myEleSpn,
-                          myProjCntNew,eleProjBFCnt,myProjBFCntNew,myBuffer,
-                          myAffected,myHopIntWork,bfHopIntSize,
-                          myPfIWork,myPfRWork,myPfBufM,myPfWork,
+      * GreenFunc2BF_fsz2WithProfile(ri,rj,rk,rl,s,t,u,v,BF_FSZ_GREEN_ARGS,
                           interAllDetailProfile);
   }
   if(termDetailProfile != NULL) {
     termDetailProfile->seconds[BFFSZ_C2_DETAIL_TERM_INTER_ALL]
         += BFFSZC2DetailMonotonicSeconds()-termStart;
   }
+#undef BF_FSZ_GREEN_ARGS
   for(idx=0;idx<NNBodyInterAll;idx++) {
-    nbodyScratch.termIndex = idx;
-    nbody = NBodyInterAllN[idx];
-    offset = NBodyInterAllOffset[idx];
-    for(k=0;k<nbody;k++) {
-      nbodyScratch.inputRsi[k] =
-          NBodyInterAllIdx[offset+k][0]
-          + NBodyInterAllIdx[offset+k][1]*Nsite;
-      nbodyScratch.inputRsj[k] =
-          NBodyInterAllIdx[offset+k][2]
-          + NBodyInterAllIdx[offset+k][3]*Nsite;
-    }
-    nbodyResult = GreenFuncNBF_fsz(
-        nbody, nbodyScratch.inputRsi, nbodyScratch.inputRsj, ip,
-        eleIdx, eleCfg, eleNum, eleProjCnt, eleSpn,
-        eleProjBFCnt, &nbodyScratch);
-    if(nbodyResult.status == BF_NBODY_OK
-       || nbodyResult.status == BF_NBODY_PHYSICAL_ZERO) {
-      e += ParaNBodyInterAll[idx]*nbodyResult.value;
-    } else {
+    MVMC_BF_NBODY_TERM(nbodyResult, idx, nbodyScratch, GreenFuncNBF_fsz,
+                       ip, eleIdx, eleCfg, eleNum, eleProjCnt, eleSpn, eleProjBFCnt);
+    if (!addBFNBodyEnergy(&e, idx, &nbodyResult)) {
       RecordBFFSZHamiltonianNBodyFailure(
           &nbodyFailure, idx, &nbodyResult);
       break;
@@ -666,46 +480,7 @@ double complex CalculateHamiltonianBF_fsz(const double complex ip, int *eleIdx, 
 /* which can be calculated by number operators. */
 /* This function will be used in the Lanczos mode */
 double complex CalculateHamiltonian0_fsz(const int *eleNum) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  double complex e=0.0;
-  int idx;
-  int ri,rj;
-  double complex myEnergy;
-
-#pragma omp parallel default(shared)\
-  private(myEnergy) reduction(+:e)
-  {
-    myEnergy = 0.0;
-
-    /* CoulombIntra */
-    #pragma omp for private(idx,ri)
-    for(idx=0;idx<NCoulombIntra;idx++) {
-      ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-  
-    /* CoulombInter */
-    #pragma omp for private(idx,ri,rj)
-    for(idx=0;idx<NCoulombInter;idx++) {
-      ri = CoulombInter[idx][0];
-      rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri]+n1[ri]) * (n0[rj]+n1[rj]);
-    }
-
-    /* HundCoupling */
-    #pragma omp for private(idx,ri,rj)
-    for(idx=0;idx<NHundCoupling;idx++) {
-      ri = HundCoupling[idx][0];
-      rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] * (n0[ri]*n0[rj] + n1[ri]*n1[rj]);
-      /* Caution: negative sign */
-    }
-
-    e += myEnergy;
-  }
-
-  return e;
+  return CalculateHamiltonian0(eleNum);
 }
 
 /* Calculate the transfer terms, */
@@ -728,30 +503,18 @@ double complex CalculateHamiltonian1_fsz(const double complex ip, int *eleIdx, c
   private(myEleIdx,myEleSpn,myEleNum,myProjCntNew,myBuffer,myEnergy,idx)  \
   reduction(+:e)
   {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleSpn = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
+    hamiltonianThreadState(eleIdx, eleNum, eleSpn, &myEleIdx, &myEleNum, &myEleSpn, &myProjCntNew);
     myBuffer = GetWorkSpaceThreadComplex(NQPFull);
-
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleSpn[idx] = eleSpn[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
 
     myEnergy = 0.0;
 
     /* Transfer */
     #pragma omp for private(idx,ri,rj,s) schedule(dynamic) nowait
     for(idx=0;idx<NTransfer;idx++) {
-      ri = Transfer[idx][0];
-      s  = Transfer[idx][1];
-      rj = Transfer[idx][2];
+      const HamiltonianTransfer hop = hamiltonianTransfer(idx);
       
       myEnergy -= ParaTransfer[idx]
-        * GreenFunc1_fsz(ri,rj,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
+        * GreenFunc1_fsz(hop.ri,hop.rj,hop.s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
       /* Caution: negative sign */
     }
 
@@ -768,9 +531,7 @@ double complex CalculateHamiltonian1_fsz(const double complex ip, int *eleIdx, c
 /* This function will be used in the Lanczos mode */
 double complex CalculateHamiltonian2_fsz(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt,int *eleSpn) {
-  double e=0.0, tmp;
-  int idx;
-  int ri,rj,s,rk,rl,t;
+  double e=0.0;
   int *myEleIdx, *myEleNum, *myProjCntNew,*myEleSpn;
   double complex *myBuffer;
   double complex myEnergy;
@@ -780,62 +541,16 @@ double complex CalculateHamiltonian2_fsz(const double complex ip, int *eleIdx, c
   /* GreenFunc2: NQPFull+2*Nsize */
 
 #pragma omp parallel default(shared)\
-  private(myEleIdx,myEleSpn,myEleNum,myProjCntNew,myBuffer,myEnergy,idx)  \
+  private(myEleIdx,myEleSpn,myEleNum,myProjCntNew,myBuffer,myEnergy)  \
   reduction(+:e)
   {
-    myEleIdx = GetWorkSpaceThreadInt(Nsize);
-    myEleSpn = GetWorkSpaceThreadInt(Nsize);
-    myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    myProjCntNew = GetWorkSpaceThreadInt(NProj);
+    hamiltonianThreadState(eleIdx, eleNum, eleSpn, &myEleIdx, &myEleNum, &myEleSpn, &myProjCntNew);
     myBuffer = GetWorkSpaceThreadComplex(NQPFull+2*Nsize);
-
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleIdx[idx] = eleIdx[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsize;idx++) myEleSpn[idx] = eleSpn[idx];
-    #pragma loop noalias
-    for(idx=0;idx<Nsite2;idx++) myEleNum[idx] = eleNum[idx];
 
     myEnergy = 0.0;
 
-    /* Pair Hopping */
-    #pragma omp for private(idx,ri,rj) schedule(dynamic) nowait
-    for(idx=0;idx<NPairHopping;idx++) {
-      ri = PairHopping[idx][0];
-      rj = PairHopping[idx][1];
-    
-      myEnergy += ParaPairHopping[idx]
-        * GreenFunc2_fsz(ri,rj,ri,rj,0,1,ip,myEleIdx,eleCfg,myEleNum,
-                     eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-    }
-
-    /* Exchange Coupling */
-    #pragma omp for private(idx,ri,rj,tmp) schedule(dynamic) nowait
-    for(idx=0;idx<NExchangeCoupling;idx++) {
-      ri = ExchangeCoupling[idx][0];
-      rj = ExchangeCoupling[idx][1];
-    
-      tmp =  GreenFunc2_fsz(ri,rj,rj,ri,0,1,ip,myEleIdx,eleCfg,myEleNum,
-                        eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      tmp += GreenFunc2_fsz(ri,rj,rj,ri,1,0,ip,myEleIdx,eleCfg,myEleNum,
-                        eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-      myEnergy += ParaExchangeCoupling[idx] * tmp;
-    }
-
-    /* Inter All */
-    #pragma omp for private(idx,ri,rj,s,rk,rl,t) schedule(dynamic) nowait
-    for(idx=0;idx<NInterAll;idx++) {
-      ri = InterAll[idx][0];
-      rj = InterAll[idx][2];
-      s  = InterAll[idx][3];
-      rk = InterAll[idx][4];
-      rl = InterAll[idx][6];
-      t  = InterAll[idx][7];
-      
-      myEnergy += ParaInterAll[idx]
-        * GreenFunc2_fsz(ri,rj,rk,rl,s,t,ip,myEleIdx,eleCfg,myEleNum,
-                     eleProjCnt,myEleSpn,myProjCntNew,myBuffer);
-    }
+    MVMC_FIXED_TWO_BODY(myEnergy, double, GreenFunc2_fsz,
+        ip, myEleIdx, eleCfg, myEleNum, eleProjCnt, myEleSpn, myProjCntNew, myBuffer);
 
     e += myEnergy;
   }

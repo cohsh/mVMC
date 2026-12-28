@@ -12,41 +12,12 @@ version.
 
 #include "include/gc_size.h"
 #include "include/global.h"
+#include "include/hamiltonian_diagonal.h"
 #include "include/locgrn_gc.h"
-#include "include/workspace.h"
+#include "include/gc_measure_workspace.h"
 
 #ifndef _SRC_CALHAM_GC
 #define _SRC_CALHAM_GC
-
-static void GCHamiltonianWorkspaceCounts(
-    const int maxN, int *intCount, int *complexCount, int *doubleCount,
-    int *smallCount, int *twiceMaxCount, int *vecCount) {
-  const size_t maxNSize = (size_t)maxN;
-  const size_t twiceMax = GCCheckedMulSize(2, (size_t)maxN);
-  const size_t small = GCCheckedMulSize(twiceMax, twiceMax);
-  const size_t vec =
-      GCCheckedMulSize(maxNSize, (size_t)NsizeMax);
-  size_t ints = (size_t)NsizeMax;
-  size_t complexes = (size_t)NQPFull;
-  ints = GCCheckedAddSize(ints,
-                          GCCheckedMulSize(2, (size_t)Nsite2));
-  ints = GCCheckedAddSize(ints, (size_t)NProj);
-  ints = GCCheckedAddSize(ints, GCCheckedMulSize(5, (size_t)maxN));
-  complexes = GCCheckedAddSize(
-      complexes,
-      GCCheckedMulSize(GCCheckedAddSize(maxNSize, 1),
-                       (size_t)NsizeMax));
-  complexes = GCCheckedAddSize(complexes, GCCheckedMulSize(2, small));
-  *intCount = GCCheckedSizeToInt(ints, "GC Hamiltonian integer workspace");
-  *complexCount =
-      GCCheckedSizeToInt(complexes, "GC Hamiltonian complex workspace");
-  *doubleCount =
-      GCCheckedSizeToInt(small, "GC Hamiltonian real workspace");
-  *smallCount = GCCheckedSizeToInt(small, "GC Hamiltonian small matrix");
-  *twiceMaxCount =
-      GCCheckedSizeToInt(twiceMax, "GC Hamiltonian Pfaffian integer work");
-  *vecCount = GCCheckedSizeToInt(vec, "GC Hamiltonian vector workspace");
-}
 
 double CalculateSzGC(const int *eleNum) {
   double sz = 0.0;
@@ -61,72 +32,20 @@ double complex CalculateHamiltonianGC(const double complex ip,
                                       const int ncur, int *eleIdx,
                                       int *eleCfg, int *eleNum,
                                       const int *eleProjCnt) {
-  const int *n0 = eleNum;
-  const int *n1 = eleNum + Nsite;
-  const int maxN = NBodyInterAllMaxN > 2 ? NBodyInterAllMaxN : 2;
-  int intCount;
-  int complexCount;
-  int doubleCount;
-  int smallCount;
-  int twiceMaxCount;
-  int vecCount;
   double complex energy = 0.0;
-
-  GCHamiltonianWorkspaceCounts(
-      maxN, &intCount, &complexCount, &doubleCount, &smallCount,
-      &twiceMaxCount, &vecCount);
-  RequestWorkSpaceThreadInt(intCount);
-  RequestWorkSpaceThreadComplex(complexCount);
-  RequestWorkSpaceThreadDouble(doubleCount);
+  const GCMeasurePlan plan = requestGCMeasureWorkspace(NBodyInterAllMaxN);
 
 #pragma omp parallel reduction(+ : energy)
   {
-    int *myEleIdx = GetWorkSpaceThreadInt(NsizeMax);
-    int *myEleCfg = GetWorkSpaceThreadInt(Nsite2);
-    int *myEleNum = GetWorkSpaceThreadInt(Nsite2);
-    GCGreenScratch scratch;
-    double complex myEnergy = 0.0;
+    int *myEleIdx, *myEleCfg, *myEleNum;
+    GCGreenScratch scratch = gcMeasureWorker(plan, eleIdx, eleCfg, eleNum,
+                                             &myEleIdx, &myEleCfg, &myEleNum);
     int idx;
-    scratch.maxN = maxN;
-    scratch.pfLWork = smallCount;
-    scratch.projCntNew = GetWorkSpaceThreadInt(NProj);
-    scratch.rsi = GetWorkSpaceThreadInt(maxN);
-    scratch.rsj = GetWorkSpaceThreadInt(maxN);
-    scratch.msa = GetWorkSpaceThreadInt(maxN);
-    scratch.pfIWork = GetWorkSpaceThreadInt(twiceMaxCount);
-    scratch.pfMNew = GetWorkSpaceThreadComplex(NQPFull);
-    scratch.vec = GetWorkSpaceThreadComplex(vecCount);
-    scratch.w = GetWorkSpaceThreadComplex(NsizeMax);
-    scratch.smallMat = GetWorkSpaceThreadComplex(smallCount);
-    scratch.pfWork = GetWorkSpaceThreadComplex(smallCount);
-    scratch.pfRWork = GetWorkSpaceThreadDouble(smallCount);
-    for (idx = 0; idx < NsizeMax; idx++) myEleIdx[idx] = eleIdx[idx];
-    for (idx = 0; idx < Nsite2; idx++) {
-      myEleCfg[idx] = eleCfg[idx];
-      myEleNum[idx] = eleNum[idx];
-    }
+    double complex myEnergy;
 
 #pragma omp master
     { StartTimer(70); }
-#pragma omp for
-    for (idx = 0; idx < NCoulombIntra; idx++) {
-      const int ri = CoulombIntra[idx];
-      myEnergy += ParaCoulombIntra[idx] * n0[ri] * n1[ri];
-    }
-#pragma omp for
-    for (idx = 0; idx < NCoulombInter; idx++) {
-      const int ri = CoulombInter[idx][0];
-      const int rj = CoulombInter[idx][1];
-      myEnergy += ParaCoulombInter[idx] * (n0[ri] + n1[ri]) *
-                  (n0[rj] + n1[rj]);
-    }
-#pragma omp for
-    for (idx = 0; idx < NHundCoupling; idx++) {
-      const int ri = HundCoupling[idx][0];
-      const int rj = HundCoupling[idx][1];
-      myEnergy -= ParaHundCoupling[idx] *
-                  (n0[ri] * n0[rj] + n1[ri] * n1[rj]);
-    }
+    myEnergy = hamiltonianDiagonal(eleNum, MVMC_DIAGONAL_BARRIER, 0);
 #pragma omp master
     {
       StopTimer(70);
@@ -211,9 +130,7 @@ double complex CalculateHamiltonianGC(const double complex ip,
     energy += myEnergy;
   }
 
-  ReleaseWorkSpaceThreadInt();
-  ReleaseWorkSpaceThreadComplex();
-  ReleaseWorkSpaceThreadDouble();
+  releaseGCMeasureWorkspace();
   return energy;
 }
 
