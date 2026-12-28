@@ -11,7 +11,7 @@ from provenance import candidate_settings, digest, encoded, output, reference_id
 from baseline import Stored, conditions, inventory
 from regression import sha256_file, write_initial_parameter
 from history import stream_ids, verify_streams
-from observables import agree
+from observables import agree, trajectory
 from pages import device_title, select_results, statistics_rows, tables_by_device
 from results import evaluate, scaling
 from scatter import scatter
@@ -350,6 +350,35 @@ class Protocol(BenchmarkCase):
             self.evaluate()
         with self.assertRaises(ValueError):
             agree(sample(1), sample(float("nan")), self.plan["policy"])
+
+    def test_cg_trajectory(self):
+        base, candidate = self.workspace(), self.workspace()
+        for work in (base, candidate):
+            (work / "namelist.def").write_text("ModPara modpara.def\n")
+            (work / "modpara.def").write_text("NVMCCalMode 0\nNSRCG 1\nNSROptItrStep 2\n")
+            out = work / "output"
+            out.mkdir()
+            (out / "zvo_time_001.dat").write_text(
+                "00000 acc_hop acc_ex acc_lsf n_hop n_ex n_lsf\n"
+                "1 0.5 0 0 4 0 0\n2 0.5 0 0 4 0 0\n")
+            (out / "zvo_out_001.dat").write_text("1 0 1 0 0 0\n" * 2)
+            state = "1 0 0 1 0 0 1 0 0\n"
+            (out / "zvo_var_001.dat").write_text(state * 2)
+            (out / "zqp_opt.dat").write_text(state)
+        header = "# Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax info\n"
+        row = "1 1 0 0 1 1 0.01 0 "
+        prefix = header + row + "1\n" + row
+        (base / "output/zvo_SRinfo.dat").write_text(prefix + "1\n")
+        history = candidate / "output/zvo_SRinfo.dat"
+        history.write_text(prefix + "1\n")
+        self.assertTrue(trajectory(base, candidate, "v2")["matches"])
+        history.write_text(prefix + "2\n")
+        result = trajectory(base, candidate, "v2")
+        self.assertFalse(result["matches"])
+        self.assertEqual(result["errors"]["iterations"]["first_row"], 2)
+        history.write_text(prefix + "-2\n")
+        with self.assertRaisesRegex(ValueError, "Negative CG"):
+            trajectory(base, candidate, "v2")
 
     def test_first_displaced_row(self):
         sample = {"parameters": np.ones((3, 2))}

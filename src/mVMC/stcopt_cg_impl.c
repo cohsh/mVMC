@@ -27,20 +27,26 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * derivative supplies two real matrices, accumulated in that order. */
 typedef struct {
   MPI_Comm comm;
-  int distributed, width;
+  int distributed, width, automatic;
 } SRCGProduct;
+
+static int ordinarySerialSR(int parentSize);
 
 static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
   int size;
   MPI_Comm_size(comm, &size);
-  SRCGProduct plan = {comm, size > 1, NVMCSample};
-  if (allowPanels && size == 1 && n > 0 && mvmcOptionEnabled("MVMC_CG_PANELS")) {
+  SRCGProduct plan = {comm, size > 1, NVMCSample, 0};
+  if (!allowPanels || size != 1 || n <= 0) return plan;
+  const int eligible = SRCGLargeProduct(n, NVMCSample) && ordinarySerialSR(size)
+      && NSplitSize == 1 && !RescaleSmat && !useDiagScale && SRPositiveShift();
+  if (mvmcOptionOrDefault("MVMC_CG_PANELS", eligible)) {
     /* Target 256 KiB of columns with at least one group of eight.
      * BLAS may round the partial products differently from a full call. */
     int width = (256 * 1024 / sizeof(double)) / n;
     width = width < 8 ? 8 : width - width % 8;
     if (width < plan.width) {
       plan.width = width;
+      plan.automatic = getenv("MVMC_CG_PANELS") == NULL;
       fprintf(stderr, "MVMC_CG_PANELS active=%d samples=%d width=%d\n",
               n, NVMCSample, width);
     }
@@ -78,47 +84,31 @@ static void SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *w
   }
 
   const double coef = xdot(n, work->mean, x);
-#pragma omp parallel for
-  for (int i = 0; i < n; ++i) {
+  MVMC_WORK_LOOP(NThread > 1, i, n, "omp parallel for",
     z[i] = invW*z[i] - coef*work->mean[i];
     z[i] += SRDiagonalShift(work->diagonal[i]) * x[i];
-  }
+  );
   StopTimer(53);
 }
 
-  #define fn_Rescale4SRCG Rescale4SRCG_real
-  
-  #define fn_StochasticOptCG StochasticOptCG_real
-  #define fn_StochasticOptCG_Main StochasticOptCG_Main_real
-  #define fn_operate_by_S operate_by_S_real
-  #define fn_print_Smat_stderr print_Smat_stderr_real
-
-  #define OFFSET (1)
-  #define USE_IMAG (0)
-#else // MVMC_SRCG_REAL
-  #define fn_Rescale4SRCG Rescale4SRCG_fcmp
-  
-  #define fn_StochasticOptCG StochasticOptCG_fcmp
-  #define fn_StochasticOptCG_Main StochasticOptCG_Main_fcmp
-  #define fn_operate_by_S operate_by_S_fcmp
-  #define fn_print_Smat_stderr print_Smat_stderr_fcmp
-
-  #define OFFSET (2)
-  #define USE_IMAG (1)
+static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled);
+#ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
+static void SRCGPrintMatrix(int n, const SRCGWorkspace *work, MPI_Comm comm);
 #endif
 
-int fn_StochasticOptCG(MPI_Comm comm);
-int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm, int scaled);
-int fn_operate_by_S(const int nSmat, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm);
-void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm);
-void fn_Rescale4SRCG(MPI_Comm comm);
+static void SRCGVariances(double *diagonal, int offset) {
+  MVMC_WORK_LOOP(NThread > 1, i, offset * NPara, "omp parallel for",
+    diagonal[i] = SRStoredVariance(i + offset);
+  );
+}
 
-int fn_StochasticOptCG(MPI_Comm comm) {
-  const int nPara=OFFSET*NPara;
+static int SRCGSolve(MPI_Comm comm) {
+  const int offset = AllComplexFlag ? 2 : 1;
+  const int nPara = offset * NPara;
 
   double *sDiagElm = GCCheckedMalloc(GCCheckedMulSize(nPara, sizeof(*sDiagElm)),
                                       "CG diagonal");
-  int pi, info = 0;
+  int info = 0;
   int alt_info;
   int fallback_iter;
   int alt_iter;
@@ -140,18 +130,14 @@ int fn_StochasticOptCG(MPI_Comm comm) {
 
   StartTimer(50);
 
-  #pragma omp parallel for default(shared) private(pi)
-  #pragma loop noalias
-  for(pi=0;pi<nPara;pi++) {
-    sDiagElm[pi] = SRStoredVariance(pi + OFFSET);
-  }
+  SRCGVariances(sDiagElm, offset);
 #ifdef _DEBUG_STCOPT_CG
-  for(pi=0;pi<nPara;pi++) {
+  for (int pi = 0; pi < nPara; ++pi) {
     fprintf(stderr, "DEBUG in %s (%d): sDiagElm[%d] = %lf\n", __FILE__, __LINE__, pi, sDiagElm[pi]);
   }
 #endif
 
-  const SRActiveSet set = SRSelectParameters(sDiagElm, 2 / OFFSET);
+  const SRActiveSet set = SRSelectParameters(sDiagElm, 2 / offset);
   const int nSmat = set.count;
   free(sDiagElm);
   StopTimer(50);
@@ -159,7 +145,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
     return SRFinishStep(&set, NULL, 0, rank, comm);
   StartTimer(51);
 
-  const SRCGWorkspace work = SRCGAllocate(nSmat, USE_IMAG);
+  const SRCGWorkspace work = SRCGAllocate(nSmat, AllComplexFlag != 0);
   SRInitMoments(&set, &work);
   max_iter = (NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat);
   solver_name = useDiagScale ? "CG-diag" : "CG";
@@ -167,12 +153,24 @@ int fn_StochasticOptCG(MPI_Comm comm) {
 
   const int solved = SRPrepareStoredSolve(&set, &work, comm, rank, size, max_iter);
 #ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
-  fn_print_Smat_stderr(nSmat, &work, comm);
+  SRCGPrintMatrix(nSmat, &work, comm);
   abort();
 #endif
 
-  if (!solved)
-    info = fn_StochasticOptCG_Main(nSmat, &work, comm, useDiagScale);
+  SRCGProduct product = {0};
+  if (!solved) {
+    product = SRCGPlanProduct(nSmat, comm, 1);
+    info = SRCGIterate(nSmat, &work, product, useDiagScale);
+    /* Panel boundaries can change BLAS rounding. Check the original
+     * operator and restart from zero before considering a solver fallback. */
+    double residual = NAN;
+    if (product.automatic && (info < 0 || !SRCheckStoredSolve(nSmat, &work, comm, &residual))) {
+      fprintf(stderr, "SR-CG retry with full-width products reason=%s info=%d residual=%g\n",
+              info < 0 ? "iteration" : "residual", info, residual);
+      product = SRCGPlanProduct(nSmat, comm, 0);
+      info = SRCGIterate(nSmat, &work, product, useDiagScale);
+    }
+  }
   if (info < 0) {
     fallback_iter = -info - 1;
     if (fallback_iter < 0) fallback_iter = 0;
@@ -195,7 +193,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
                 "warning: fallback from SR-%s to SR-%s.\n",
                 solver_name, alt_solver_name);
       }
-      alt_info = fn_StochasticOptCG_Main(nSmat, &work, comm, !useDiagScale);
+      alt_info = SRCGIterate(nSmat, &work, product, !useDiagScale);
       if (rank == 0 && alt_info >= 0) {
         fprintf(stderr,
                 "remark: SR-%s after fallback converged at iter=%d.\n",
@@ -251,20 +249,18 @@ int fn_StochasticOptCG(MPI_Comm comm) {
 
 /* Plain and diagonally preconditioned CG share one workspace, iteration
  * and fallback contract. The initial update is zero on both attempts. */
-int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm, int scaled) {
+static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled) {
   double *x = work->x, *g = work->g, *q = work->q, *d = work->d, *r = work->r;
   const int limit = NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat;
   const double threshold = SRCGThreshold(nSmat);
-  const SRCGProduct product = SRCGPlanProduct(nSmat, comm, 1);
   /* CG writes every other scratch vector before reading it. Neither
    * attempt changes the packed columns, the moments or the RHS. */
   memset(x, 0, (size_t)nSmat * sizeof(*x));
   if (scaled) SRCGApplyProduct(nSmat, x, r, work, product);
-#pragma omp parallel for
-  for (int i = 0; i < nSmat; ++i) {
+  MVMC_WORK_LOOP(NThread > 1, i, nSmat, "omp parallel for",
     r[i] = scaled ? g[i] - r[i] : g[i];
     if (!scaled) d[i] = r[i];
-  }
+  );
   if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, d);
   double delta = xdot(nSmat, r, d);
   int iter;
@@ -275,16 +271,15 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
     const double dq = xdot(nSmat, d, q);
     const double alpha = SRCGQuotient(delta, dq);
     if (!isfinite(alpha)) return -(iter + 1);
-#pragma omp parallel for
-    for (int i = 0; i < nSmat; ++i) x[i] += alpha * d[i];
-
-    /* Recompute the residual from the original right-hand side periodically. */
-    if ((iter + 1) % 20 == 0) {
+    /* Keep x and the recursive residual together between refreshes. */
+    const int refresh = (iter + 1) % 20 == 0;
+    MVMC_WORK_LOOP(NThread > 1, i, nSmat, "omp parallel for",
+      x[i] += alpha * d[i];
+      if (!refresh) r[i] -= alpha * q[i];
+    );
+    if (refresh) {
       SRCGApplyProduct(nSmat, x, r, work, product);
       SRCGSubtractProduct(nSmat, work);
-    } else {
-#pragma omp parallel for
-      for (int i = 0; i < nSmat; ++i) r[i] -= alpha * q[i];
     }
     if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, q);
     const double *direction = scaled ? q : r;
@@ -293,8 +288,9 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
     if (!isfinite(beta)) return -(iter + 1);
     /* Preserve the historical floating-point order in each mode. */
     delta = scaled ? next : beta * delta;
-#pragma omp parallel for
-    for (int i = 0; i < nSmat; ++i) d[i] = direction[i] + beta * d[i];
+    MVMC_WORK_LOOP(NThread > 1, i, nSmat, "omp parallel for",
+      d[i] = direction[i] + beta * d[i];
+    );
   }
   if (iter == limit && (!isfinite(delta) || fabs(delta) >= threshold))
     return limit == INT_MAX ? -INT_MAX : -(limit + 1);
@@ -303,12 +299,12 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
 
 /* Keep the full-width operator for the independent Gram residual check
  * and the diagnostic matrix, even when iterative CG uses panels. */
-int fn_operate_by_S(int nSmat, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm) {
-  SRCGApplyProduct(nSmat, x, z, work, SRCGPlanProduct(nSmat, comm, 0));
-  return 0;
+static void SRCGFullProduct(int n, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm) {
+  SRCGApplyProduct(n, x, z, work, SRCGPlanProduct(n, comm, 0));
 }
 
-void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm){
+#ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
+static void SRCGPrintMatrix(int nSmat, const SRCGWorkspace *work, MPI_Comm comm) {
   int si, sj;
   const size_t entries = GCCheckedMulSize(nSmat, nSmat);
   double *S = GCCheckedMalloc(GCCheckedMulSize(entries, sizeof(*S)), "CG debug matrix");
@@ -317,7 +313,7 @@ void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm c
 
   for(si=0; si<nSmat; ++si){
     xs[si] = 1.0;
-    fn_operate_by_S(nSmat, xs, S+(size_t)si*nSmat, work, comm);
+    SRCGFullProduct(nSmat, xs, S+(size_t)si*nSmat, work, comm);
     xs[si] = 0.0;
   }
 
@@ -332,9 +328,18 @@ void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm c
   free(S);
 }
 
-void fn_Rescale4SRCG(MPI_Comm comm) {
+#endif
+
+/* Only the in-place rescaling depends on the scalar storage type. */
+#define fn_Rescale4SRCG Rescale4SRCG_real
+#define OFFSET 1
+#else
+#define fn_Rescale4SRCG Rescale4SRCG_fcmp
+#define OFFSET 2
+#endif
+
+static void fn_Rescale4SRCG(MPI_Comm comm) {
   int i, ismp;
-  int pi; /* index for variational parameters */
   int rank;
   
   const int nPara=NPara;
@@ -387,17 +392,11 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
   RequestWorkSpaceDouble(OFFSET*nPara);
   r = GetWorkSpaceDouble(OFFSET*nPara);
 
-  #pragma omp parallel for default(shared) private(pi)
-  #pragma loop noalias
-  for(pi=0;pi<OFFSET*nPara;pi++) {
-    /* r[i] is temporarily used for diagonal elements of S */
-    /* S[i][i] = OO[pi+1][pi+1] - OO[0][pi+1] * OO[0][pi+1]; */
-    r[pi] = SRStoredVariance(pi + OFFSET);
+  SRCGVariances(r, OFFSET);
 #ifdef _DEBUG_STCOPT
-  fprintf(stderr, "DEBUG in %s (%d): r[%d] = %lf\n", __FILE__, __LINE__, pi, r[pi]);
+  for (int pi = 0; pi < OFFSET * nPara; ++pi)
+    fprintf(stderr, "DEBUG in %s (%d): r[%d] = %lf\n", __FILE__, __LINE__, pi, r[pi]);
 #endif
-  }	
-  
   srOptOO_ProjMax   = get_absmax(0,                OFFSET*NProj, r);
   srOptOO_SlaterMax = get_absmax(OFFSET*sltStart, OFFSET*sltEnd, r);
   if(srOptOO_ProjMax < 1e-10 ) {
@@ -437,14 +436,5 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
   return;
 }
 
-
-
 #undef fn_Rescale4SRCG
-
-#undef fn_StochasticOptCG
-#undef fn_StochasticOptCG_Main
-#undef fn_operate_by_S
-#undef fn_print_Smat_stderr
-
 #undef OFFSET
-#undef USE_IMAG

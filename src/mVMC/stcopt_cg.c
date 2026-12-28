@@ -21,6 +21,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 */
 
 #include "stcopt_cg_layout.h"
+#include "work_loop.h"
 
 typedef struct {
   int pooled;
@@ -65,8 +66,9 @@ static double SRCGThreshold(int n) {
 }
 
 static void SRCGSubtractProduct(int n, const SRCGWorkspace *work) {
-#pragma omp parallel for
-  for (int i = 0; i < n; ++i) work->r[i] = work->g[i] - work->r[i];
+  MVMC_WORK_LOOP(NThread > 1, i, n, "omp parallel for",
+    work->r[i] = work->g[i] - work->r[i];
+  );
 }
 
 /* These vectors and the measured columns are immutable across attempts. */
@@ -113,6 +115,9 @@ static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
 static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
                                 MPI_Comm comm, int rank, int size, int limit);
 
+static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
+                              double *residual);
+
 static double SRCGQuotient(double numerator, double denominator) {
   if (!isfinite(numerator) || !isfinite(denominator) || fabs(denominator) < 1.0e-20)
     return NAN;
@@ -123,13 +128,12 @@ static void SRCGPrecondition(int n, const double *diagonal,
                              const double *residual, double *out) {
   const double scale = 1.0 + DSROptStaDel;
   const double epsilon = 1.0e-12;
-#pragma omp parallel for
-  for (int i = 0; i < n; ++i) {
+  MVMC_WORK_LOOP(NThread > 1, i, n, "omp parallel for",
     double d = scale * diagonal[i];
     if (!isfinite(d) || fabs(d) < epsilon)
       d = d < 0.0 ? -epsilon : epsilon;
     out[i] = residual[i] / d;
-  }
+  );
 }
 
 // #define _DEBUG_STCOPT_CG
@@ -224,7 +228,7 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample, const SRCGWor
  * the requested preconditioned criterion when diagonal scaling is on. */
 static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
                               double *residual) {
-  operate_by_S_real(n, work->x, work->r, work, comm);
+  SRCGFullProduct(n, work->x, work->r, work, comm);
   SRCGSubtractProduct(n, work);
   const double threshold = SRCGThreshold(n);
   const double norm2 = xdot(n, work->r, work->r);
@@ -312,13 +316,9 @@ static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *wor
 
 int StochasticOptCG(MPI_Comm comm)
 {
-  int ret=0;
-  if(AllComplexFlag==0){
-    if(RescaleSmat) Rescale4SRCG_real(comm);
-    ret = StochasticOptCG_real(comm);
-  }else{
-    if(RescaleSmat) Rescale4SRCG_fcmp(comm);
-    ret = StochasticOptCG_fcmp(comm);
+  if (RescaleSmat) {
+    if (AllComplexFlag) Rescale4SRCG_fcmp(comm);
+    else Rescale4SRCG_real(comm);
   }
-  return ret;
+  return SRCGSolve(comm);
 }

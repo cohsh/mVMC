@@ -50,31 +50,38 @@ def read_optimization(out, fields):
 
 
 def trajectory(base, candidate, version):
-    """Compare a direct SR pair. The checkpoint can average several final steps."""
+    """Compare a direct SR or CG pair. The checkpoint can average several final steps."""
     from workloads import input_files
     require(input_files(base) == input_files(candidate), "Different Expert inputs")
     fields = modpara_values(base / "modpara.def")
-    require(int(fields["NVMCCalMode"]) == 0 and int(fields["NSRCG"]) == 0,
-            "Expected direct SR inputs")
+    cg = int(fields["NSRCG"])
+    require(int(fields["NVMCCalMode"]) == 0 and cg in (0, 1, 2), "Expected SR inputs")
     steps = int(fields["NSROptItrStep"])
     policy = protocol(version)
 
     def read(work):
         out = work / "output"
-        data, arrays = read_optimization(out, dict(NSROptItrStep=steps, NSRCG=0))
-        info, _ = read_srinfo(out / "zvo_SRinfo.dat", cg=False)
+        data, arrays = read_optimization(out, dict(NSROptItrStep=steps, NSRCG=cg))
+        info, _ = read_srinfo(out / "zvo_SRinfo.dat", cg=bool(cg))
         width = 3 * (int(info[0, 0]) + 2)
         states = read_table(out / "zvo_var_001.dat", width)
         require(len(states) == steps and arrays["parameters"].size == width,
                 "Incomplete SR parameter history")
         require(data["sr"]["active_min"] > 0, "Empty SR system")
         arrays.update(pre_update=states[:, 6:], sr_info=info)
+        if cg:
+            arrays["iterations"] = info[:, 8]
         return arrays, read_time(out / "zvo_time_001.dat")
 
     left, before = read(base)
     right, after = read(candidate)
     require(len(before) == len(after) == steps, "Incomplete sampling counters")
     errors = agree(left, right, policy, locate=True)
+    if cg:
+        # Iteration counts are discrete, including for very large iteration limits.
+        different = np.flatnonzero(left["iterations"] != right["iterations"])
+        if different.size:
+            errors["iterations"]["first_row"] = int(different[0]) + 1
     counter = next((a["step"] for a, b in zip(before, after) if a != b), None)
     match = counter is None and all(e["first_row"] is None for e in errors.values())
     return dict(steps=steps, version=policy["version"], errors=errors,

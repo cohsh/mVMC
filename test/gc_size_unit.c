@@ -71,6 +71,11 @@ static int check_boundaries(void) {
       !SRAutoGramFits(128, 6176, 1, 4096) ||
       !SRAutoGramFits(INT_MAX / 2, INT_MAX, 1, INT_MAX)) return 1;
 
+  if (!SRCGLargeProduct(4096, 128) || SRCGLargeProduct(4095, 128) ||
+      SRCGLargeProduct(4096, 129) || SRCGLargeProduct(8192, 64) ||
+      SRCGLargeProduct(2048, 1024) || SRCGLargeProduct(4096, 0) ||
+      !SRCGLargeProduct(INT_MAX, INT_MAX - 7)) return 1;
+
   zeroAllocation = GCCheckedMalloc(0, "logical zero allocation");
   if (zeroAllocation == NULL) return 1;
   free(zeroAllocation);

@@ -229,6 +229,18 @@ actual use and fallbacks before attributing a speedup.
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
 | `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
 
+With the switch unset, ordinary real CG uses cache panels automatically
+on one rank and one OpenMP thread with a positive shift, fixed particle
+number and spin projection, no rescaling or diagonal preconditioner, at least 4,096 active
+parameters, at least 128 samples in groups of eight and at least 4 MiB
+of derivative columns. This excludes general orbitals, reweighting, BackFlow,
+RBMs and Lanczos. A failed iteration or full-width residual check
+restarts CG from zero at full width before the usual solver fallback.
+For standalone controls, use `MVMC_CG_PANELS=0` for full width or
+`MVMC_CG_PANELS=1` for the original forced panel experiment without the
+automatic retry. Inspect the run log for rejected attempts. The iteration
+count in the SR history describes the final solve. Keep BLAS single-threaded for the serial comparison.
+
 Both paired pivots and BLAS panel boundaries can change roundoff. Check
 sampling counters, all intermediate energies, parameter histories and CG
 iteration counts on the intended machine. A shorter solve with a different
@@ -333,12 +345,13 @@ residual over accepted solves. The reader checks each reported order and
 sample count against the input and active dimensions in `zvo_SRinfo.dat`.
 Exit status 3 means that at least one trial lacks solver reports.
 
-For a matched direct SR pair with text parameter output, run
+For a matched direct SR or SR-CG pair with text parameter output, run
 `python3 benchmarks/bench.py trajectory BASE_DIR CANDIDATE_DIR`.
 Use the benchmark layout with `initial.def`, the default output prefix
 and data index 1. The comparison requires matching Expert inputs. It
 checks energy moments, the full pre-update parameter history, `SRinfo`,
-the final checkpoint and the printed sampling counters. Each `first_row`
+the final checkpoint and the printed sampling counters. CG iteration counts
+must match exactly. Negative CG status invalidates the comparison. Each `first_row`
 is one-based within its file. The checkpoint may average several updated
 states. Exit codes 0, 1 and 2 indicate agreement within the protocol,
 a difference and an invalid comparison, respectively. Inspect the first

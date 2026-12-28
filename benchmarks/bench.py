@@ -72,7 +72,7 @@ def main():
     keep.add_argument("out", type=Path)
     keep.add_argument("--base", type=Path, required=True)
     keep.add_argument("--base-pin", type=Path)
-    trace = actions.add_parser("trajectory", help="Compare two direct SR optimization histories")
+    trace = actions.add_parser("trajectory", help="Compare matching direct SR or SR-CG optimization histories")
     trace.add_argument("base", type=Path)
     trace.add_argument("candidate", type=Path)
     trace.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])

@@ -13,6 +13,12 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include "include/gc_size.h"
 
+/* At these dimensions the real matrix occupies at least 4 MiB.
+ * The CG cache target admits only the minimum panel width. */
+static inline int SRCGLargeProduct(int active, int samples) {
+  return active >= 4096 && samples >= 128 && samples % 8 == 0;
+}
+
 /* Offsets in doubles. Each BLAS dimension fits in int, but a column
  * offset or the total number of elements may exceed INT_MAX. */
 typedef struct {
