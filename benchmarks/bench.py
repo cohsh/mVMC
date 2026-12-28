@@ -90,6 +90,8 @@ def main():
     export.add_argument("--public-base", required=True)
     export.add_argument("--public-candidate", required=True)
     pages = actions.add_parser("pages", help="Render the verified history and highlights")
+    pages.add_argument("--refresh", action="store_true",
+                       help="Refresh the layout of the unchanged published measurements")
     pages.add_argument("--candidate-id", required=True, help="Full develop revision to evaluate")
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
@@ -118,7 +120,7 @@ def main():
         return 0
     if args.action == "pages":
         from pages import render
-        coverage = render(args.candidate_id, args.repo, args.public_revision)
+        coverage = render(args.candidate_id, args.repo, args.public_revision, refresh=args.refresh)
         print(encoded(coverage))
         return 0 if coverage["standard"] == "measured" else 2
     out = args.out = args.out.resolve()

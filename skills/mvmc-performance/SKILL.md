@@ -42,8 +42,10 @@ comparison with an older candidate or a chain of speed ratios.
 Read [the comparison tables](../../BENCHMARKS.md) one environment at a time.
 Check both commit links, the device model, library versions and thread layout
 before quoting a ratio. The same processor can appear with different builds.
-Keep older devices visible with the measured revision and date. Exclude
-hardware or compiler changes from estimates of solver speedup.
+Show only the latest upstream attempt per suite and environment for the
+measured revision. Keep prior results in the archive. Check the option label
+and default coverage separately. Use `pages --refresh` only for layout
+changes. Exclude hardware or compiler changes from solver speedups.
 
 Inspect every decision and both sets of costs. An inconclusive SR result
 still provides fixed-step timings. A slowdown across paired rounds requires

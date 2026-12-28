@@ -5,7 +5,7 @@ import re
 from scatter import scatter
 from history import HISTORY, catalog, load_history
 from provenance import ROOT, commit_id, output, protocol, require
-from results import ARMS, combine, dispersion, ratios
+from results import ARMS, dispersion, ratios
 
 REPO = "https://github.com/cohsh/mVMC"
 BLOB = REPO + "/blob/develop/"
@@ -116,40 +116,32 @@ def environment_text(record, env):
 
 
 def select_results(records, target, policy):
-    """Select by measured revision before comparing completion times."""
-    current, history = {}, {}
+    """Display one latest attempt per suite and environment, regardless of options."""
+    latest, defaults = {}, {}
     for file, data in records:
-        measured = data["candidate"]["revision"] == target and data["version"] == policy["version"]
-        if data["reference"] == "upstream":
-            require(data["base"]["revision"] == policy["upstream"], "Unexpected upstream revision")
-        elif not measured:
+        if data["reference"] != "upstream":
             continue
-        bucket = current if measured else history
-        key = (data["suite"], data["environment"], data["reference"], data["base"]["revision"],
-               tuple(data.get("candidate_options", [])))
-        if key in bucket:
-            previous = bucket[key][1]["finished_utc"]
-            require(previous != data["finished_utc"], "Ambiguous measurement order")
-            if previous > data["finished_utc"]:
-                continue
-        bucket[key] = (file, data)
-    primary, supplementary = [], []
-    for file, data in current.values():
-        if data["reference"] == "upstream":
-            primary.append((file, data))
-        else:
-            supplementary.append((file, data))
+        require(data["base"]["revision"] == policy["upstream"], "Unexpected upstream revision")
+        if data["candidate"]["revision"] != target or data["version"] != policy["version"]:
+            continue
+        key = data["suite"], data["environment"]
+        # A newer experiment can replace the visible table, but it cannot
+        # establish default coverage or conceal an invalid default attempt.
+        for bucket in ([latest] if data.get("candidate_options") else [latest, defaults]):
+            if key in bucket:
+                previous = bucket[key][1]["finished_utc"]
+                require(previous != data["finished_utc"], "Ambiguous measurement order")
+                if previous > data["finished_utc"]:
+                    continue
+            bucket[key] = file, data
+
     coverage = {}
     for suite in ("standard", "smoke", "large", "scaling"):
-        runs = [d for _, d in primary if d["suite"] == suite and not d.get("candidate_options")]
+        runs = [d for (name, _), (_, d) in defaults.items() if name == suite]
         complete = all(d["rows"] and all(r["status"] != "invalid" for r in d["rows"]) for d in runs)
         coverage[suite] = "not measured" if not runs else "measured" if complete else "incomplete"
-    primary.sort(key=lambda item: (item[1]["suite"] != "standard",
-                                   bool(item[1].get("candidate_options"))))
-    # Older direct trials stay visible for other machines. They supply no coverage.
-    previous = [entry for key, entry in history.items() if key not in current]
-    previous.sort(key=lambda x: x[1]["finished_utc"], reverse=True)
-    return primary, supplementary, coverage, previous
+    order = {suite: index for index, suite in enumerate(coverage)}
+    return sorted(latest.values(), key=lambda item: order[item[1]["suite"]]), coverage
 
 
 def option_label(record):
@@ -157,13 +149,11 @@ def option_label(record):
     return " · Requested on fork **" + ", ".join(options) + "**" if options else ""
 
 
-def caption(record, env, filename, archived):
+def caption(record, env, filename):
     a, b = [record[k]["revision"] for k in ARMS]
-    role = "Historical · " if archived else ""
-    control = "Upstream 1.5.0" if record["reference"] == "upstream" else record["reference"].title()
     return (f"{environment_text(record, env)}\n\n"
-            f"{role}**{record['suite'].title()} {record['version']}**{option_label(record)} · {record['date']} UTC · "
-            f"{control} [{a[:10]}]({REPO}/commit/{a}) → "
+            f"**{record['suite'].title()} {record['version']}**{option_label(record)} · {record['date']} UTC · "
+            f"Upstream 1.5.0 [{a[:10]}]({REPO}/commit/{a}) → "
             f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "
             f"[Data](docs/data/{filename})")
 
@@ -214,8 +204,8 @@ def compare_table(record, points=None):
     return "\n".join(lines)
 
 
-def detailed(records, active, environments):
-    timings, targets, layouts, dimers, history = [], [], [], [], []
+def detailed(active, environments):
+    timings, targets, layouts, dimers = [], [], [], []
     for model, description, record in active:
         titles = labels(record)
         env = environments[record["environment"]]
@@ -256,13 +246,6 @@ def detailed(records, active, environments):
             if rows:
                 tables.append((model, description, "\n".join([header, borders, *rows])))
 
-    for file, d in reversed(records):
-        env_id = d["environment"]
-        machine = device_title(d, environments[env_id])
-        decision = STATUS[combine([r["status"] for r in d["rows"]])]
-        history.append(f"- [{d['finished_utc']} · {d['suite']} {d['version']} · {d['reference']}{option_label(d)} · "
-                       f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file}) "
-                       f"· [{machine}](docs/data/environments/{env_id}.json) — {decision}")
     lines = ["## Timing variability and memory", "",
              "Tables include input generation. MAD is the median absolute deviation. "
              "Negative memory savings indicate higher usage. The two budget checks describe "
@@ -279,7 +262,7 @@ def detailed(records, active, environments):
     if dimers:
         lines += ["## Projected dimer", "", "See the [independent reference](skills/mvmc-validation/references/dimer.md).",
                   "", tables_by_device(dimers), ""]
-    return "\n".join(lines + ["## Measurement history", "", *history])
+    return "\n".join(lines).rstrip()
 
 
 def site_text(summary, changes):
@@ -320,26 +303,34 @@ td, th { border: 1px solid #aaa; padding: .3em; white-space: nowrap }
 """ + re.sub(r"\]\(([^)]+)\)", site_link, body)
 
 
-def render(candidate_id, repo, extra_revisions=()):
+def render(candidate_id, repo, extra_revisions=(), *, refresh=False):
     target = commit_id(candidate_id)
     require(output("git", "rev-parse", "--verify", "refs/heads/develop", cwd=repo) == target,
             "Refresh the develop revision before rendering the current comparison")
     policy = protocol()
     records, environments = load_history([target, *extra_revisions])
-    primary, supplementary, coverage, previous = select_results(records, target, policy)
+    if refresh:
+        # A presentation refresh can only redisplay the published archive.
+        # Keep its measured ID and never grant coverage to a newer revision.
+        require(output("git", "rev-parse", f"{target}:docs/data", cwd=repo) ==
+                output("git", "rev-parse", "HEAD:docs/data", cwd=ROOT) and
+                not output("git", "status", "--porcelain", "--", "docs/data", cwd=ROOT),
+                "Refresh requires the unchanged published archive")
+        measured = next((d["candidate"]["revision"] for _, d in reversed(records)
+                         if d["reference"] == "upstream"), None)
+        require(measured, "No published upstream comparison")
+        output("git", "merge-base", "--is-ancestor", measured, target, cwd=repo)
+        changes = output("git", "diff", "--name-only", measured, target, cwd=repo)
+        require(all(name.endswith(".md") or name.startswith(("docs/data/", "test/")) or
+                    name in ("benchmarks/pages.py", "benchmarks/bench.py")
+                    for name in changes.splitlines()), "A changed solver requires a new comparison")
+        target = measured
+    selected, coverage = select_results(records, target, policy)
+    direct = []
+    for name, record in selected:
+        env = environments[record["environment"]]
+        direct.append((device_title(record, env), caption(record, env, name), record))
 
-    historical = {name for name, _ in previous}
-
-    def describe(group):
-        for name, record in group:
-            env = environments[record["environment"]]
-            yield device_title(record, env), caption(record, env, name, name in historical), record
-
-    def tables_for(group):
-        return tables_by_device((model, text, compare_table(record)) for model, text, record in group)
-
-    direct = list(describe(primary + previous))
-    controls = list(describe(supplementary))
     rows, figures = [], []
     for model, text, record in direct:
         points = []
@@ -347,7 +338,7 @@ def render(candidate_id, repo, extra_revisions=()):
         rows.append((model, text, table))
         figures.append((model, text, scatter(points) + "\n\n" + table))
     tables = [tables_by_device(rows)] if direct else []
-    if any(record.get("candidate_options") for _, _, record in direct + controls):
+    if any(record.get("candidate_options") for _, _, record in direct):
         tables.append("[Experimental options](benchmarks/README.md#isolate-an-experimental-algorithm) "
                       "apply only to eligible cases. Unmarked tables use defaults. "
                       "Coverage counts default runs only.")
@@ -363,13 +354,9 @@ def render(candidate_id, repo, extra_revisions=()):
                   "the numerical tolerances. Fixed SR steps do not establish convergence. "
                   "See [time to precision](BENCHMARKS.md#time-to-precision) for independent replicas.")
     summary = "\n\n".join(tables)
-    details = detailed(records, direct + controls, environments)
-    if supplementary:
-        details = ("## Supplementary controls\n\nThese comparisons isolate individual changes. "
-                   "Only the upstream tables measure cumulative performance.\n\n" +
-                   tables_for(controls) + "\n\n" + details)
+    details = detailed(direct, environments)
     report = ("# Latest Benchmark Results\n\n[Reproduction](benchmarks/README.md) · "
-              "[Changes from upstream](HIGHLIGHTS.md) · [History](#measurement-history)\n\n"
+              "[Changes from upstream](HIGHLIGHTS.md) · [Measurement archive](docs/data/)\n\n"
               "## Fixed work against upstream mVMC 1.5.0\n\n" + summary + "\n\n" + details + "\n")
     entry = ROOT / "docs/index.md"
     require(set(entry.parent.glob("*")) <= {entry, HISTORY} and not entry.is_symlink(),

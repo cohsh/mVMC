@@ -471,19 +471,27 @@ python3 benchmarks/bench.py pages --repo "$CANDIDATE" --candidate-id "$CANDIDATE
 
 The archive accepts contemporaneous measurements only. The renderer checks
 the candidate against the local `develop` tip. Check the public tip again
-before uploading. The tables group direct comparisons by processor model. Each environment
-has its own table. Only the two arms of the same trial contribute to a ratio.
-A visible but unused GPU does not change the grouping. A new machine leaves
-the latest direct attempt for each other environment visible as historical
-evidence. These rows never satisfy the coverage check for the current revision.
-Keep the measured ID when committing the generated results. A later code
-revision needs its own measurement. For each environment, the latest attempt
-takes precedence, including failures and slowdowns. A missing or incomplete
-direct standard measurement sets exit code 2 and blocks publication of new results for that revision.
+before uploading. Both results pages show only direct upstream comparisons
+for the target revision and current suite version. For each suite and
+environment, the last attempt by UTC completion time replaces earlier
+tables and plots, even across option settings. The caption identifies the
+requested options. Failures and slowdowns remain visible. Each ratio uses
+the two arms of a single trial. Tables are grouped by processor model.
+A visible but unused GPU does not change the grouping.
+
+Coverage uses the latest default attempt in each environment independently
+of the visible selection. Experimental options cannot establish default
+coverage. A missing or incomplete default standard measurement sets exit
+code 2 and blocks publication of new results for that revision.
 Assess convergence and statistical precision separately from measurement coverage.
 
-Supply `--public-revision SHA` for
-each additional verified public revision outside the original release pins.
+Supply `--public-revision SHA` for each additional verified public revision
+outside the original release pins. For a layout change only, add `--refresh`
+to the same `pages` command, keeping `--candidate-id` at the current
+`develop` tip. This requires an unchanged published archive and checks
+the changes since the last measured upstream comparison. The report keeps
+the measured revision. A solver change requires a new measurement.
+
 The renderer uses one Markdown comparison table for the repository and
 GitHub Pages. Before each direct comparison table, the site plots its
 valid wall-time medians on equally scaled logarithmic axes. Upstream time
@@ -491,8 +499,8 @@ runs horizontally and fork time vertically. A point below the diagonal
 indicates shorter fork time. Guides show 1×, 2×, 5× and 10×. Failed
 comparisons remain in the table. The summary is followed by bullets from
 [the highlights](../HIGHLIGHTS.md). Matching environments share one record
-in the [immutable history](../docs/data/). The latest comparison for a
-suite, version, environment and reference follows completion time in UTC.
+in the [immutable archive](../docs/data/), which retains all measurements
+including prior revisions, configurations and supplementary controls.
 The engine fingerprint covers the Python benchmark, regression and skill
 scripts. Reuse the original harness checkout for historical measurements.
 Inspect the generated [tables](../BENCHMARKS.md), [site](../docs/index.md)

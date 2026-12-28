@@ -208,33 +208,37 @@ class Protocol(BenchmarkCase):
                         finished_utc=f"2026-01-{day:02d}T12:00:00Z")
             return str(day), data
 
-        other = [record(5, old), record(4, control="stable")]
-        primary, secondary, state, history = select_results(other, target, policy)
-        self.assertEqual((primary, len(secondary), state["standard"]), ([], 1, "not measured"))
-        self.assertEqual(history, [other[0]])
-        current = record(1, status="regression")
-        primary, _, state, history = select_results([current, *other], target, policy)
-        self.assertEqual(primary, [current])
-        self.assertFalse(history)
-        self.assertEqual(state["standard"], "measured")
-        variant = record(3)
-        variant[1]["candidate_options"] = ["reuse", "spin"]
-        active, _, coverage, _ = select_results([variant], target, policy)
-        self.assertEqual((active, coverage["standard"]), ([variant], "not measured"))
-        self.assertEqual(select_results([variant, current], target, policy)[0], [current, variant])
-        failed = record(2, status="invalid")
-        primary, _, state, history = select_results([failed, current, *other], target, policy)
-        self.assertEqual(primary, [failed])
-        self.assertFalse(history)
         old_cpu = record(6, old)
         old_cpu[1]["environment"] = "another"
-        last = record(7, old, status="invalid")
-        last[1]["environment"] = "another"
-        live, _, status, history = select_results([last, current, old_cpu], target, policy)
-        self.assertEqual((live, history, status["standard"]), ([current], [last], "measured"))
-        self.assertEqual(state["standard"], "incomplete")
+        old_protocol = record(7)
+        old_protocol[1]["version"] = "older"
+        other = [record(5, old), record(4, control="stable"), old_cpu, old_protocol]
+
+        def check(records, visible, expected):
+            active, coverage = select_results([*records, *other], target, policy)
+            self.assertEqual(active, visible)
+            self.assertEqual(coverage["standard"], expected)
+
+        check([], [], "not measured")
+        current = record(1, status="regression")
+        check([current], [current], "measured")
+        variant = record(3)
+        variant[1]["candidate_options"] = ["reuse", "spin"]
+        check([variant], [variant], "not measured")
+        for pair in ([variant, current], [current, variant]):
+            check(pair, [variant], "measured")
+        failed = record(2, status="invalid")
+        check([failed, current], [failed], "incomplete")
+        check([current, variant, failed], [variant], "incomplete")
+        newer = record(8, status="regression")
+        check([newer, variant], [newer], "measured")
+        with self.assertRaisesRegex(ValueError, "Ambiguous measurement order"):
+            select_results([variant, record(3)], target, policy)
+
         current[1]["environment"] = "two"
-        self.assertEqual(select_results([failed, current], target, policy)[2]["standard"], "incomplete")
+        large = record(9)
+        large[1]["suite"] = "large"
+        check([large, failed, current], [failed, current, large], "incomplete")
 
     def test_equal_log_axes(self):
         import xml.etree.ElementTree as etree
