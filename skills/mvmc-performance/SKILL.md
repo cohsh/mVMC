@@ -31,6 +31,12 @@ with the original date. Reserve stable and pre-change controls for diagnosing
 individual changes. Never fill a missing upstream comparison with an older
 candidate or a chain of speed ratios.
 
+Read [the comparison tables](../../BENCHMARKS.md) one environment at a time.
+Check both commit links, the device model, library versions and thread layout
+before quoting a ratio. The same processor can appear with different builds.
+Keep older devices visible with the measured revision and date. Exclude
+hardware or compiler changes from estimates of solver speedup.
+
 Inspect every decision and both sets of costs. An inconclusive SR result
 still provides fixed-step timings. A slowdown across paired rounds requires
 investigation even if another case improved. Follow up with the large and

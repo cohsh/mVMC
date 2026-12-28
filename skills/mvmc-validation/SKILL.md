@@ -37,6 +37,12 @@ measurement. Keep the chain identity and time index when combining estimates.
 - Freeze the same parameters and configuration. Compare signed amplitudes
   up to a common phase, then projected sums, the proposal ratio, the random
   draw, the acceptance decision and the state after commit or rollback.
+- If a hop or pair move changes unrelated occupations, check the projection
+  buffer length against `NProj` in [readdef.c](../../src/mVMC/readdef.c).
+  Sites sharing a Gutzwiller index contribute to one parameter. Counting
+  sites instead can overwrite adjacent sampler state in a test fixture.
+  Run `Projection_Update_Unit` for in-place and separate buffers, then
+  `GCSampler_Unit` for acceptance and rollback.
 - Separate a singular projection component from a zero total amplitude.
   Use the [projected dimer](references/dimer.md#distinguish-a-singular-projection-term-from-a-node)
   to check transitions, Green functions and SR updates. Compare the

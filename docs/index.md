@@ -48,7 +48,7 @@ Historical · **Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb
 | Hubbard 4×2 input | 0.980× | 0.017225 | 0.017572 | 11.31 | 11.34 | -0.3% | Identical | 1 input | 1 × 1 | Within budget |
 | Hubbard 6×6 input | 1.001× | 0.02159 | 0.021561 | 11.33 | 11.37 | -0.3% | Identical | 1 input | 1 × 1 | Within budget |
 
-Upstream coverage for [87855e97be](https://github.com/cohsh/mVMC/commit/87855e97be3a6d7f0bf7bf3d650d3a4815a5276a) — standard (not measured), smoke (not measured), large (not measured), scaling (not measured).
+Upstream coverage for [f5217b47f7](https://github.com/cohsh/mVMC/commit/f5217b47f7910f06baa155143686e53f0b1f9c6f) — standard (not measured), smoke (not measured), large (not measured), scaling (not measured).
 
 Work is steps × samples for SR, or seeds × bins × samples for measurements. MPI × OMP gives requested processes × threads. Times are alternating-run medians. Speedup compares the two times in the same row. RSS is the peak per process or the largest rank peak. A reported Δ means the paired outputs met the numerical tolerances. Fixed SR steps do not establish convergence. See [time to precision](https://github.com/cohsh/mVMC/blob/develop/BENCHMARKS.md#time-to-precision) for independent replicas.
 
