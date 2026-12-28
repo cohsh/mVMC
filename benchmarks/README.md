@@ -406,6 +406,22 @@ excessive residual retain CG from its original starting point. Compare
 the first update with streaming direct SR under the same shift and cutoff.
 Use `large` to check whether the savings persist at higher parameter counts.
 
+For real canonical SR-CG with one independent chain per rank
+(`NSplitSize=1`), `MVMC_SR_SOLVER=sample` and `auto` can also solve
+in sample space across ranks. For $R$ ranks with $L$ samples each, use
+$M=RL$ in the cost estimate. Each rank collects all samples for a block
+of parameter rows. Summing their Gram matrices includes cross-chain
+terms. Each rank factors the same $M$-dimensional matrix. Automatic
+selection also requires $M^2 \le PL$ to limit replicated storage.
+The solver log reports $L$, the rank count and the global factor order.
+
+Use `bench.py solvers` on both trials. The `cg` field totals actual
+iterations from nonnegative CG rows and counts negative status rows
+separately. Accepted Gram steps do not contribute CG iterations.
+An unreported method assumes an ordinary CG run for a nine-column
+history, so retain the complete log. A short measured CG solve can
+beat the estimate based on its iteration cap.
+
 ## Versioned initial states
 
 The default [v2 protocol](v2/protocol.json) inherits the [v1 settings](v1/protocol.json)

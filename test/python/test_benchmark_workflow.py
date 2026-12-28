@@ -107,6 +107,14 @@ class Workflow(BenchmarkCase):
             with self.assertRaises(ValueError):
                 sr_solvers(work)
 
+        (work / "output/zvo_SRinfo.dat").write_text(
+            "# Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax info\n"
+            "20 18 20 2 1 0 1 4 0\n20 12 20 8 1 0 1 8 11\n")
+        log.write_text(first + second.replace("direct", "cg"))
+        self.assertEqual(sr_solvers(work)["cg"], dict(steps=1, failed_or_retried=0, iterations=11))
+        log.write_text("")
+        self.assertEqual(sr_solvers(work)["cg"]["steps"], 2)
+
     def test_solver_alternatives(self):
         choices = ["spin", "reuse", "stream", "sr-cg", "sr-sample"]
         groups = workflow.variants(choices, True)

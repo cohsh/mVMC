@@ -119,20 +119,28 @@ def sr_solvers(work):
     """Summarize an optimization using the standard output prefix."""
     from mvmc_data import read_srinfo
     fields = modpara_values(work / "modpara.def")
-    history, _ = read_srinfo(work / "output/zvo_SRinfo.dat")
+    history, cg = read_srinfo(work / "output/zvo_SRinfo.dat")
     if len(history) != int(fields["NSROptItrStep"]):
         raise ValueError("Incomplete SR history")
     with (work / "run.log").open() as log:
         records = sr_solver_steps(log, history, int(fields["NVMCSample"]))
+    diagnostics = {}
+    if cg:
+        # An accepted Gram step reports zero, which is also possible for
+        # CG with a zero RHS. Identify the method from the solver log.
+        iterations = [int(row[8]) for i, row in enumerate(history)
+                      if not records or records[i]["method"] == "cg"]
+        diagnostics["cg"] = dict(steps=len(iterations), failed_or_retried=sum(i < 0 for i in iterations),
+                                 iterations=sum(i for i in iterations if i >= 0))
     if not records:
-        return {"mode": "unreported"}
+        return dict(mode="unreported", **diagnostics)
     counts = {}
     for row in records:
         label = row["method"]
         if "reason" in row:
             label += "/" + row["reason"]
         counts[label] = counts.get(label, 0) + 1
-    return dict(mode="reported", steps=len(records), counts=counts,
+    return dict(mode="reported", steps=len(records), counts=counts, **diagnostics,
                 max_residual=max((r["residual"] for r in records if "residual" in r), default=None))
 
 
