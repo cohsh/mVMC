@@ -8,20 +8,55 @@
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-211faadda110f30c.json)
+**Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-4e492d24d41b52ae.json)
 
 | Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| Hubbard 4×2 optimization (direct SR) | 0.978× | 17.913 | 18.318 | 21.37 | 18.73 | +12.3% | 0 | 500 × 1000 | 1 × 1 | Convergence open |
-| Hubbard 6×6 direct SR | 2.787× | 0.43906 | 0.15754 | 309.92 | 73.91 | +76.2% | 0 | 3 × 32 | 1 × 1 | Convergence open |
-| Hubbard 6×6 SR-CG | 1.049× | 0.10541 | 0.10052 | 21.46 | 20.40 | +5.0% | 0 | 3 × 32 | 1 × 1 | Convergence open |
-| Hubbard 4×2 fixed state | 0.995× | 1.3926 | 1.3995 | 19.91 | 17.46 | +12.3% | 6.5309e-14 | 12 × 32 × 32 | 1 × 1 | Precision open |
-| Hubbard 4×2 input | 1.004× | 0.0095993 | 0.0095646 | 12.55 | 12.68 | -1.0% | Identical | 1 input | 1 × 1 | Within budget |
-| Hubbard 6×6 input | 1.003× | 0.014717 | 0.014667 | 12.64 | 12.80 | -1.2% | Identical | 1 input | 1 × 1 | Within budget |
+| Hubbard 4×2 optimization (direct SR) | 0.974× | 17.953 | 18.441 | 21.59 | 18.81 | +12.9% | 0 | 500 × 1000 | 1 × 1 | Convergence open |
+| Hubbard 6×6 direct SR | 2.828× | 0.44178 | 0.15621 | 310.17 | 73.96 | +76.2% | 0 | 3 × 32 | 1 × 1 | Convergence open |
+| Hubbard 6×6 SR-CG | 1.036× | 0.10566 | 0.10196 | 21.44 | 20.46 | +4.6% | 0 | 3 × 32 | 1 × 1 | Inconclusive |
+| Hubbard 4×2 fixed state | 1.012× | 1.409 | 1.3918 | 19.90 | 17.48 | +12.2% | 6.5309e-14 | 12 × 32 × 32 | 1 × 1 | Precision open |
+| Hubbard 4×2 input | 1.000× | 0.0091592 | 0.0091637 | 12.67 | 12.63 | +0.3% | Identical | 1 input | 1 × 1 | Inconclusive |
+| Hubbard 6×6 input | 0.988× | 0.014672 | 0.014853 | 12.78 | 12.64 | +1.1% | Identical | 1 input | 1 × 1 | Within budget |
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · Requested on fork **reuse, spin, stream** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-983e54039414b1f3.json)
+**Standard 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-34b039538b7baf3e.json)
+
+| Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
+| Hubbard 4×2 optimization (direct SR) | 0.973× | 17.939 | 18.438 | 21.21 | 18.71 | +11.8% | 0 | 500 × 1000 | 1 × 1 | Convergence open |
+| Hubbard 6×6 direct SR | 9.304× | 0.44025 | 0.047317 | 310.17 | 22.71 | +92.7% | 4.7294e-11 | 3 × 32 | 1 × 1 | Convergence open |
+| Hubbard 6×6 SR-CG | 1.049× | 0.1051 | 0.10021 | 21.59 | 20.41 | +5.5% | 0 | 3 × 32 | 1 × 1 | Convergence open |
+| Hubbard 4×2 fixed state | 1.021× | 1.4532 | 1.4228 | 19.95 | 17.49 | +12.3% | 6.5309e-14 | 12 × 32 × 32 | 1 × 1 | Inconclusive |
+| Hubbard 4×2 input | 1.008× | 0.0091912 | 0.0091199 | 12.77 | 12.68 | +0.7% | Identical | 1 input | 1 × 1 | Within budget |
+| Hubbard 6×6 input | 1.012× | 0.014464 | 0.014292 | 12.70 | 12.69 | +0.0% | Identical | 1 input | 1 × 1 | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+**Large 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-large-4c08e3cef6a80e2b.json)
+
+| Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
+| Hubbard 8×8 direct SR | 2.291× | 4.8404 | 2.1131 | 2809.63 | 480.15 | +82.9% | 0 | 3 × 128 | 1 × 1 | Convergence open |
+| Hubbard 8×8 SR-CG | 1.042× | 2.9232 | 2.8066 | 35.15 | 33.95 | +3.4% | 0 | 3 × 128 | 1 × 1 | Convergence open |
+| Hubbard 8×8 fixed state | 1.325× | 1.2722 | 0.96036 | 28.82 | 27.43 | +4.8% | 0 | 1 × 2 × 512 | 1 × 1 | Within budget |
+| Hubbard 8×8 input | 0.999× | 0.0356 | 0.035622 | 12.75 | 12.69 | +0.5% | Identical | 1 input | 1 × 1 | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+**Large 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-large-301999384ff64b33.json)
+
+| Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
+| Hubbard 8×8 direct SR | 15.782× | 4.8384 | 0.30657 | 2809.65 | 41.27 | +98.5% | 4.9477e-10 | 3 × 128 | 1 × 1 | Convergence open |
+| Hubbard 8×8 SR-CG | 1.041× | 2.9228 | 2.8067 | 35.23 | 34.05 | +3.3% | 0 | 3 × 128 | 1 × 1 | Convergence open |
+| Hubbard 8×8 fixed state | 1.323× | 1.2711 | 0.9608 | 28.90 | 27.50 | +4.8% | 0 | 1 × 2 × 512 | 1 × 1 | Within budget |
+| Hubbard 8×8 input | 1.004× | 0.035603 | 0.035454 | 12.70 | 12.70 | -0.0% | Identical | 1 input | 1 × 1 | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+Historical · **Standard 2.0.0** · Requested on fork **reuse, spin, stream** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-983e54039414b1f3.json)
 
 | Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
@@ -62,7 +97,7 @@ Historical · **Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb
 
 [Experimental options](benchmarks/README.md#isolate-an-experimental-algorithm) apply only to eligible cases. Unmarked tables use defaults. Coverage counts default runs only.
 
-Upstream coverage for [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) — smoke (not measured), large (not measured), scaling (not measured).
+Upstream coverage for [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) — smoke (not measured), scaling (not measured).
 
 Work is steps × samples for SR, or seeds × bins × samples for measurements. MPI × OMP gives requested processes × threads. Times are alternating-run medians. Speedup compares the two times in the same row. RSS is the peak per process or the largest rank peak. A reported Δ means the paired outputs met the numerical tolerances. Fixed SR steps do not establish convergence. See [time to precision](BENCHMARKS.md#time-to-precision) for independent replicas.
 
@@ -74,20 +109,55 @@ Tables include input generation. MAD is the median absolute deviation. Negative 
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-211faadda110f30c.json) · Linux 4.18.0, x86_64
+**Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-4e492d24d41b52ae.json) · Linux 4.18.0, x86_64
 
 | Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |
 |:---|---:|---:|---:|:---|:---|
-| Hubbard 4×2 input | 0.0095993 ± 0.00032047 | 0.0095646 ± 0.00012505 | -1.0% | Within budget | Within budget |
-| Hubbard 4×2 optimization (direct SR) | 17.913 ± 0.043018 | 18.318 ± 0.045782 | +12.3% | Within budget | Within budget |
-| Hubbard 6×6 input | 0.014717 ± 5.7613e-05 | 0.014667 ± 8.3259e-05 | -1.2% | Within budget | Within budget |
-| Hubbard 6×6 direct SR | 0.43906 ± 0.00075949 | 0.15754 ± 0.00059972 | +76.2% | Within budget | Within budget |
-| Hubbard 6×6 SR-CG | 0.10541 ± 0.00014889 | 0.10052 ± 0.00024277 | +5.0% | Within budget | Within budget |
-| Hubbard 4×2 fixed state | 1.3926 ± 0.0080173 | 1.3995 ± 0.018732 | +12.3% | Within budget | Within budget |
+| Hubbard 4×2 input | 0.0091592 ± 6.8562e-05 | 0.0091637 ± 0.00021087 | +0.3% | Inconclusive | Within budget |
+| Hubbard 4×2 optimization (direct SR) | 17.953 ± 0.010808 | 18.441 ± 0.074 | +12.9% | Within budget | Within budget |
+| Hubbard 6×6 input | 0.014672 ± 0.00019851 | 0.014853 ± 0.00034843 | +1.1% | Within budget | Within budget |
+| Hubbard 6×6 direct SR | 0.44178 ± 0.00056417 | 0.15621 ± 0.00035422 | +76.2% | Within budget | Within budget |
+| Hubbard 6×6 SR-CG | 0.10566 ± 0.00034944 | 0.10196 ± 0.0011639 | +4.6% | Inconclusive | Within budget |
+| Hubbard 4×2 fixed state | 1.409 ± 0.0050102 | 1.3918 ± 0.0055925 | +12.2% | Within budget | Within budget |
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · Requested on fork **reuse, spin, stream** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-983e54039414b1f3.json) · Linux 4.18.0, x86_64
+**Standard 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-34b039538b7baf3e.json) · Linux 4.18.0, x86_64
+
+| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |
+|:---|---:|---:|---:|:---|:---|
+| Hubbard 4×2 input | 0.0091912 ± 0.00023435 | 0.0091199 ± 0.00016932 | +0.7% | Within budget | Within budget |
+| Hubbard 4×2 optimization (direct SR) | 17.939 ± 0.039161 | 18.438 ± 0.050271 | +11.8% | Within budget | Within budget |
+| Hubbard 6×6 input | 0.014464 ± 4.9295e-05 | 0.014292 ± 0.00010109 | +0.0% | Within budget | Within budget |
+| Hubbard 6×6 direct SR | 0.44025 ± 8.5904e-05 | 0.047317 ± 0.00034232 | +92.7% | Within budget | Within budget |
+| Hubbard 6×6 SR-CG | 0.1051 ± 0.00013091 | 0.10021 ± 0.00014041 | +5.5% | Within budget | Within budget |
+| Hubbard 4×2 fixed state | 1.4532 ± 0.049084 | 1.4228 ± 0.029978 | +12.3% | Inconclusive | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+**Large 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-large-4c08e3cef6a80e2b.json) · Linux 4.18.0, x86_64
+
+| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |
+|:---|---:|---:|---:|:---|:---|
+| Hubbard 8×8 input | 0.0356 ± 6.7692e-05 | 0.035622 ± 0.00011777 | +0.5% | Within budget | Within budget |
+| Hubbard 8×8 direct SR | 4.8404 ± 0.0016349 | 2.1131 ± 0.0034525 | +82.9% | Within budget | Within budget |
+| Hubbard 8×8 SR-CG | 2.9232 ± 0.0023058 | 2.8066 ± 0.00086979 | +3.4% | Within budget | Within budget |
+| Hubbard 8×8 fixed state | 1.2722 ± 0.00067526 | 0.96036 ± 0.0014299 | +4.8% | Within budget | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+**Large 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-large-301999384ff64b33.json) · Linux 4.18.0, x86_64
+
+| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |
+|:---|---:|---:|---:|:---|:---|
+| Hubbard 8×8 input | 0.035603 ± 3.0437e-05 | 0.035454 ± 0.00012696 | -0.0% | Within budget | Within budget |
+| Hubbard 8×8 direct SR | 4.8384 ± 0.00084811 | 0.30657 ± 0.00062541 | +98.5% | Within budget | Within budget |
+| Hubbard 8×8 SR-CG | 2.9228 ± 0.001181 | 2.8067 ± 0.0016889 | +3.3% | Within budget | Within budget |
+| Hubbard 8×8 fixed state | 1.2711 ± 0.00070209 | 0.9608 ± 0.0011731 | +4.8% | Within budget | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+Historical · **Standard 2.0.0** · Requested on fork **reuse, spin, stream** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-983e54039414b1f3.json) · Linux 4.18.0, x86_64
 
 | Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |
 |:---|---:|---:|---:|:---|:---|
@@ -134,18 +204,29 @@ Measured time covers a complete set of independent replicas reaching the target 
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-211faadda110f30c.json) · Linux 4.18.0, x86_64
+**Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-4e492d24d41b52ae.json) · Linux 4.18.0, x86_64
 
 | Observable | Target SE | SE base → fork | Measured s base → fork | Projected s base → fork | Fork τ | Fork ESS |
 |:---|---:|---:|---:|---:|---:|---:|
 | Hubbard 4×2 fixed state · Density correlation | 0.015 | — → — | — → — | — → — | 0.70643 | 281.21 |
 | Hubbard 4×2 fixed state · Total energy | 0.1 | — → — | — → — | — → — | — | — |
-| Hubbard 4×2 fixed state · One-body Green function | 0.015 | 0.0091713 → 0.0091713 | 1.3926 → 1.3995 | 0.52062 → 0.5232 | 0.52879 | 343.71 |
-| Hubbard 4×2 fixed state · Spin structure factor | 0.05 | 0.0017957 → 0.0017957 | 1.3926 → 1.3995 | 0.0017962 → 0.0018051 | — | — |
+| Hubbard 4×2 fixed state · One-body Green function | 0.015 | 0.0091713 → 0.0091713 | 1.409 → 1.3918 | 0.52674 → 0.52031 | 0.52879 | 343.71 |
+| Hubbard 4×2 fixed state · Spin structure factor | 0.05 | 0.0017957 → 0.0017957 | 1.409 → 1.3918 | 0.0018173 → 0.0017951 | — | — |
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · Requested on fork **reuse, spin, stream** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-983e54039414b1f3.json) · Linux 4.18.0, x86_64
+**Standard 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [bb5a3c17fe](https://github.com/cohsh/mVMC/commit/bb5a3c17fe479473031e9a52fceb3a2d5814c482) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-34b039538b7baf3e.json) · Linux 4.18.0, x86_64
+
+| Observable | Target SE | SE base → fork | Measured s base → fork | Projected s base → fork | Fork τ | Fork ESS |
+|:---|---:|---:|---:|---:|---:|---:|
+| Hubbard 4×2 fixed state · Density correlation | 0.015 | — → — | — → — | — → — | 0.70643 | 281.21 |
+| Hubbard 4×2 fixed state · Total energy | 0.1 | — → — | — → — | — → — | — | — |
+| Hubbard 4×2 fixed state · One-body Green function | 0.015 | 0.0091713 → 0.0091713 | 1.4532 → 1.4228 | 0.54325 → 0.53191 | 0.52879 | 343.71 |
+| Hubbard 4×2 fixed state · Spin structure factor | 0.05 | 0.0017957 → 0.0017957 | 1.4532 → 1.4228 | 0.0018743 → 0.0018352 | — | — |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
+
+Historical · **Standard 2.0.0** · Requested on fork **reuse, spin, stream** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [683c814e84](https://github.com/cohsh/mVMC/commit/683c814e847032e0268451b77ffad0edc8452cd4) · [Environment](docs/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](docs/data/2026-12-28-standard-983e54039414b1f3.json) · Linux 4.18.0, x86_64
 
 | Observable | Target SE | SE base → fork | Measured s base → fork | Projected s base → fork | Fork τ | Fork ESS |
 |:---|---:|---:|---:|---:|---:|---:|
@@ -180,6 +261,10 @@ Historical · **Standard 2.0.0** · 2026-12-28 UTC · Upstream 1.5.0 [fbe4d1daeb
 
 ## Measurement history
 
+- [2026-12-28T08:15:52Z · large 2.0.0 · upstream · Requested on fork **sr-auto-direct** · fbe4d1daeb → bb5a3c17fe](docs/data/2026-12-28-large-301999384ff64b33.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
+- [2026-12-28T08:14:08Z · large 2.0.0 · upstream · fbe4d1daeb → bb5a3c17fe](docs/data/2026-12-28-large-4c08e3cef6a80e2b.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
+- [2026-12-28T08:11:14Z · standard 2.0.0 · upstream · Requested on fork **sr-auto-direct** · fbe4d1daeb → bb5a3c17fe](docs/data/2026-12-28-standard-34b039538b7baf3e.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
+- [2026-12-28T08:04:40Z · standard 2.0.0 · upstream · fbe4d1daeb → bb5a3c17fe](docs/data/2026-12-28-standard-4e492d24d41b52ae.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
 - [2026-12-28T07:16:14Z · standard 2.0.0 · upstream · Requested on fork **reuse, spin, stream** · fbe4d1daeb → 683c814e84](docs/data/2026-12-28-standard-983e54039414b1f3.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
 - [2026-12-28T07:10:55Z · standard 2.0.0 · upstream · fbe4d1daeb → 683c814e84](docs/data/2026-12-28-standard-211faadda110f30c.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
 - [2026-12-28T05:47:16Z · standard 2.0.0 · upstream · Requested on fork **reuse, spin** · fbe4d1daeb → ca4904bc01](docs/data/2026-12-28-standard-a6fe3faf9e049adb.json) · [Intel Xeon Gold 6338](docs/data/environments/env-b0380bb2457155cb747fab4f.json) — Inconclusive
