@@ -223,7 +223,8 @@ actual use and fallbacks before attributing a speedup.
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Consecutive identical ordered states within an ordinary serial real SR step. Each visit still contributes its own sample. Check the reuse count. |
 | `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
-| `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Select one method for stored SR columns (`NSRCG=1` or `2`). Conventional direct SR (`NSRCG=0`) remains an independent control. |
+| `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
+| `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
 
 ### Streaming diagnostics
 
@@ -277,7 +278,56 @@ forms its upper triangle and borrows idle CG vectors if the factor fits
 ($M^2 \leq 3P$ in sample space or $P^2 \leq 3P+M$ in parameter space).
 The sample solve costs $O(PM^2+M^3)$ and can lose accuracy by subtraction.
 
-On a single rank, automatic selection tries the smaller dense system when
+**Direct SR.** Keep the original Expert files, initial parameters and
+seed. Run the control with the selector unset. For an isolated comparison
+pass `--candidate-option sr-auto-direct` to the same benchmark command.
+For a standalone run use
+
+~~~sh
+MVMC_SR_SOLVER=auto-direct vmc.out -e namelist.def initial.def
+~~~
+
+This option requires a real canonical state, one rank, `NSplitSize=1`,
+`NStore=1`, ordinary positive-shift SR and no reweighting. It keeps the
+direct parameter indices and eight-column `SRinfo`. With $2M \le P$ it
+can form just the means and diagonal before solving in sample space,
+avoiding both quadratic parameter matrices. The stored and packed
+derivatives still require space proportional to the sample count.
+
+The solver checks $r=g-(AA^T+D)x$ using the original uncentered columns.
+For $t=$ `DSROptCGTol` it requires $\|r\|_2 < Pt$ and
+$\|D^{-1/2}r\|_2 \le \min(t,10^{-10})\|D^{-1/2}g\|_2$.
+The reported residual is the unscaled norm. A small residual alone
+cannot establish convergence of the stochastic optimization.
+
+An uncertain variance cutoff, an insufficient active dimension, a
+nonpositive shift on any active row or a rejected solve triggers the
+conventional direct path. When necessary it rebuilds the full overlap
+from the **same** columns and repeats parameter selection. Allow memory
+for a dense retry. Count `SR solver: sample` lines and inspect each
+`SR solver: direct` reason before assigning a speedup to sample space.
+The unchanged default and any unsupported direct inputs retain the dense solve.
+
+Use `python3 benchmarks/bench.py solvers TRIAL_DIR ...` on optimization
+directories with the standard output prefix. The JSON summary counts
+accepted methods and fallback reasons and reports the maximum unscaled
+residual over accepted solves. The reader checks each reported order and
+sample count against the input and active dimensions in `zvo_SRinfo.dat`.
+Exit status 3 means that at least one trial lacks solver reports.
+
+For a matched direct SR pair with text parameter output, run
+`python3 benchmarks/bench.py trajectory BASE_DIR CANDIDATE_DIR`.
+Use the benchmark layout with `initial.def`, the default output prefix
+and data index 1. The comparison requires matching Expert inputs. It
+checks energy moments, the full pre-update parameter history, `SRinfo`,
+the final checkpoint and the printed sampling counters. Each `first_row`
+is one-based within its file. The checkpoint may average several updated
+states. Exit codes 0, 1 and 2 indicate agreement within the protocol,
+a difference and an invalid comparison, respectively. Inspect the first
+difference before interpreting a later drift. Printed acceptance rates
+are rounded and cannot prove identical configurations.
+
+**SR-CG.** On a single rank, `sr-auto` tries the smaller dense system when
 its order is at most half the larger dimension and below twice the CG
 iteration limit. A further [work estimate](../src/mVMC/stcopt_cg_layout.h)
 includes the triangular product, Cholesky solve, column scaling, Woodbury

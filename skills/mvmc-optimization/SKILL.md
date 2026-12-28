@@ -15,12 +15,19 @@ ordinary optimization use `NVMCCalMode=0`. Set the averaging window
 - Use direct SR as a small-system control. Matrix-free CG still stores
   derivative samples even with `NStore=0`. It requires `NSplitSize=1`.
   Grand-canonical optimization in mVMC 1.5.0 requires direct SR.
+- For many more parameters than samples, try `MVMC_SR_SOLVER=auto-direct`
+  on the same real, single-rank `NSRCG=0`, `NStore=1` input. Keep enough
+  memory for a dense retry. Retain the eight-column direct diagnostics.
+  Check the solver log for the actual sample order and fallback reasons.
 - For a solver comparison use the same initial state, parameter ordering,
   stochastic stream, sample budget, projection, cutoff and diagonal shift.
   Compare the **first update** before trajectories diverge.
   For [stored columns](../../benchmarks/README.md#stored-sr-columns), record
   the active dimension, sample count, chosen solver, residual and fallback
   reason. Check `SR_StoredSolvers` before attributing a timing change to SR.
+  Use `python3 benchmarks/bench.py trajectory BASE_DIR CANDIDATE_DIR` for
+  matched direct SR trials. Inspect the first divergent row and sampling
+  counters before interpreting energy differences at later steps.
 - For a noisy or stationary-looking run, follow the
   [diagnostic table](references/diagnosis.md) before changing parameters.
   Preserve the last successful checkpoint separately from failed runs.
@@ -31,7 +38,7 @@ From the repository root, point `BUILD_DIR` at a completed test build.
 
 ```sh
 python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
-  HubbardChain_DiagCG NSRCG_NStore_Compare \
+  HubbardChain_DiagCG NSRCG_NStore_Compare SR_StoredSolvers \
   SRCG_NoActiveParameter_DiagCut SR_DirectSolver_ExitStatus --run
 ```
 
