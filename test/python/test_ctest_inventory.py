@@ -1,11 +1,12 @@
 """Exercise the CTest selection used by the build skill and CI."""
+import io
 import json
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-build/scripts"))
-from check_build import mpi_selection
+from check_build import AREAS, COMMIT_CHECKS, compare, mpi_selection, results, select
 from check_gc_refinement_inventory import (
     check_refinement, enabled_properties, parse_inventory, refinement_names,
 )
@@ -17,6 +18,55 @@ def registration(name, **properties):
 
 
 class Inventory(unittest.TestCase):
+    def test_focus(self):
+        names = AREAS["sr"] + COMMIT_CHECKS
+        tests = {name: registration(name) for name in names}
+        plan = select(tests, "edit", ["sr"], [names[0]])
+        self.assertEqual(plan["status"], "planned")
+        self.assertEqual(plan["count"], len(AREAS["sr"]))
+        self.assertEqual(select(tests, "commit", ["sr"], [])["count"], len(names))
+        for tier, names in (("edit", []), ("commit", []), ("edit", ["absent"]),
+                            ("routine", ["ProjectedDimer_np1"])):
+            with self.assertRaises(ValueError):
+                select(tests, tier, [], names)
+
+    def test_tiers(self):
+        tests = dict(inactive=registration("inactive", DISABLED=True),
+                     local=registration("local", PROCESSORS=2),
+                     device=registration("device", LABELS=["cuda"]))
+        plan = select(tests, "routine", [], [])
+        self.assertEqual(plan["inventory"], dict(disabled=1, routine=1, cuda=1, long=0))
+        self.assertEqual(plan["tests"], [dict(index=2, name="local", labels=[], processors=2)])
+        with self.assertRaises(ValueError):
+            select(tests, "release", [], [])
+        for name in refinement_names("off"):
+            if "_Statistics_" in name:
+                tests[name] = registration(name, LABELS=["long"])
+        self.assertEqual(select(tests, "release", [], [])["count"], 7)
+        self.assertEqual(select(tests, "routine", [], [])["count"], 1)
+        tests["local"].pop("command")
+        with self.assertRaises(ValueError):
+            select(tests, "routine", [], [])
+
+    def test_growth_and_partial_execution(self):
+        before = dict(old=registration("old"), gone=registration("gone"))
+        after = dict(old=registration("old", DISABLED=True), new=registration("new"),
+                     optional=registration("optional"))
+        plan = select(after, "routine", [], [])
+        plan["changes"] = compare(after, before)
+        self.assertEqual(plan["changes"], dict(added=["new", "optional"], removed=["gone"],
+                                               entered_routine=["new", "optional"],
+                                               left_routine=["gone", "old"]))
+        line = " 1/2 Test  #2: new ..........   Passed   0.12 sec\n"
+        skipped = " 2/2 Test  #3: optional .....***Skipped 0.01 sec\n"
+        report = results(plan, [line, skipped], io.StringIO())
+        self.assertEqual(report["unconfirmed"], ["optional"])
+        self.assertEqual(report["added_test_seconds"], 0.12)
+        self.assertEqual(report["slowest"], [("new", 0.12)])
+        report = results(plan, [line, line, line.replace("new", "other")], io.StringIO())
+        self.assertEqual(report["unexpected"], ["other"])
+        self.assertEqual(report["repeated"], ["new"])
+
     def test_selection(self):
         serial = {"shared": registration("shared"), "inactive": registration("inactive", DISABLED=True)}
         mpi = dict(shared=registration("shared", ENVIRONMENT=["MVMC_MPI_PROCS=4"]),
