@@ -171,6 +171,17 @@ void WeightAverageWE(MPI_Comm comm) {
   }
 }
 
+static void SRNormalizeReal(double *out, const double *sum, size_t n, MPI_Comm comm) {
+  const double invW = 1.0 / Wc;
+  int invalid = 0;
+#pragma omp parallel for reduction(|:invalid)
+  for (size_t i = 0; i < n; ++i) {
+    out[i] = sum[i] * invW;
+    invalid |= !isfinite(out[i]);
+  }
+  if (invalid) invalidAverage(comm, "normalized SR moment");
+}
+
 /* Normalize OO and HO together. A finite input can still overflow in
  * a product, in the global sum or during normalization. */
 void WeightAverageSROpt(MPI_Comm comm) {
@@ -192,12 +203,11 @@ void WeightAverageSROpt(MPI_Comm comm) {
       SafeMpiAllReduce_fcmp(SROptOO, complexSum, n, comm);
     }
   }
+  if (real) {
+    SRNormalizeReal(SROptOO_real, realSum, n, comm);
+  } else {
 #pragma omp parallel for reduction(|:invalid)
-  for (int i = 0; i < n; ++i) {
-    if (real) {
-      SROptOO_real[i] = realSum[i] * invW;
-      invalid |= !isfinite(SROptOO_real[i]);
-    } else {
+    for (int i = 0; i < n; ++i) {
       SROptOO[i] = complexSum[i] * invW;
       invalid |= !finite_complex(SROptOO[i]);
     }

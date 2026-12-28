@@ -23,25 +23,27 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "stcopt_cg_layout.h"
 
 typedef struct {
-  size_t count;
+  int pooled;
   double *x, *g, *diagonal, *mean, *real, *imag, *yReal, *yImag, *partialSum, *q, *d, *r;
 } SRCGWorkspace;
 
 static SRCGWorkspace SRCGAllocate(int active, int complex_mode) {
   const SRCGLayout l = SRCGWorkspaceLayout(active, NVMCSample, complex_mode);
-  /* The reusable scratch API accepts int lengths. Keep its usual lifetime
-   * for small solves and own any larger matrix for this solve alone. */
+  /* Only CG retains the packed matrix in the reusable scratch pool.
+   * A direct trial must release it before rebuilding the dense overlap. */
+  const int pooled = NSRCG && l.count <= INT_MAX;
   double *storage;
-  if (l.count <= INT_MAX) {
+  if (pooled) {
     const int count = GCCheckedSizeToInt(l.count, "SR-CG workspace");
     RequestWorkSpaceDouble(count);
     storage = GetWorkSpaceDouble(count);
   } else {
-    storage = GCCheckedMalloc(GCCheckedMulSize(l.count, sizeof(*storage)),
-                              "large SR-CG workspace");
+    const size_t bytes = GCCheckedMulSize(l.count, sizeof(*storage));
+    storage = NSRCG ? GCCheckedMalloc(bytes, "large SR-CG workspace") : malloc(bytes);
+    if (!storage) return (SRCGWorkspace){0};
   }
   return (SRCGWorkspace){
-      .count = l.count, .x = storage, .g = storage + l.g,
+      .pooled = pooled, .x = storage, .g = storage + l.g,
       .diagonal = storage + l.diagonal, .mean = storage + l.mean,
       .real = storage + l.real, .imag = complex_mode ? storage + l.imag : NULL,
       .yReal = storage + l.yReal, .yImag = complex_mode ? storage + l.yImag : NULL,
@@ -50,7 +52,7 @@ static SRCGWorkspace SRCGAllocate(int active, int complex_mode) {
 }
 
 static void SRCGRelease(const SRCGWorkspace *work) {
-  if (work->count <= INT_MAX) ReleaseWorkSpaceDouble();
+  if (work->pooled) ReleaseWorkSpaceDouble();
   else free(work->x);
 }
 
@@ -228,6 +230,18 @@ static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
   const double norm2 = xdot(n, work->r, work->r);
   *residual = sqrt(norm2);
   if (!isfinite(threshold) || !isfinite(norm2) || !(norm2 < threshold)) return 0;
+  if (!NSRCG) {
+    /* The scaled operator is I + B B^T. Bound the residual relative
+     * to its RHS, even if a loose CG tolerance was supplied. */
+    double rhs = 0.0, error = 0.0;
+    for (int i = 0; i < n; ++i) {
+      const double scale = sqrt(SRDiagonalShift(work->diagonal[i]));
+      rhs = hypot(rhs, work->g[i] / scale);
+      error = hypot(error, work->r[i] / scale);
+    }
+    return isfinite(rhs) && isfinite(error) && DSROptCGTol > 0.0
+           && error <= fmin(DSROptCGTol, 1.0e-10) * rhs;
+  }
   if (!useDiagScale) return 1;
   SRCGPrecondition(n, work->diagonal, work->r, work->q);
   const double delta = xdot(n, work->r, work->q);
@@ -251,12 +265,22 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
   return NULL;
 }
 
+static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI_Comm comm) {
+  const SRCGWorkspace work = SRCGAllocate(set->count, 0);
+  if (!work.x) return "allocation";
+  SRInitMoments(set, &work);
+  const char *reason = SRAttemptGram(set, &work, comm, 1);
+  if (!reason) memcpy(update, work.x, (size_t)set->count * sizeof(*update));
+  SRCGRelease(&work);
+  return reason;
+}
+
 /* Prepare the original operator once, whether used by the residual check,
  * by CG, or by both. Return one only for an accepted dense update. */
 static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
                                 MPI_Comm comm, int rank, int size, int limit) {
-  const char *mode = getenv("MVMC_SR_SOLVER");
-  const int requested = mode && *mode && strcmp(mode, "cg");
+  const char *mode = SRSolverMode();
+  const int requested = strcmp(mode, "cg") && strcmp(mode, "auto-direct");
   const int n = set->count, m = NVMCSample;
   const int automatic = requested && !strcmp(mode, "auto");
   const int sample = automatic ? m < n : requested && !strcmp(mode, "sample");
@@ -266,12 +290,12 @@ static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *wor
    * arithmetic estimates with the configured CG iteration budget. */
   if (!requested) reason = "default";
   else if (!automatic && !sample && strcmp(mode, "direct")) reason = "unknown-mode";
-  else if (work->imag || FlagGrandCanonical || size != 1 || NSplitSize != 1)
+  else if (!SRGramSupported(size))
     reason = "unsupported";
   else if (order < 1 || order > inner) reason = "dimensions";
   else if (automatic && !SRAutoGramFits(order, inner, sample, limit))
     reason = "cost";
-  else if (!isfinite(DSROptStaDel) || DSROptStaDel <= 0.0)
+  else if (!SRPositiveShift())
     reason = "shift";
   else if (!isfinite(creal(Wc)) || creal(Wc) <= 0.0 || cimag(Wc) != 0.0)
     reason = "weight";

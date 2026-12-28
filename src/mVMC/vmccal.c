@@ -1339,23 +1339,18 @@ void calculateOptTransDiff(double complex *srOptO, const double complex ipAll) {
   return;
 }
 
-/* The leading row is sqrt(w) because O_0 = 1. For CG it supplies the
+/* The leading row is sqrt(w) because O_0 = 1. It supplies the
  * second factor needed for the mean, while the diagonal already uses
  * the square of the stored column. Keep sample order in both reductions. */
 static void calculateStoredOO(int start, int count) {
   const int real = AllComplexFlag == 0;
   const int rows = SRRows();
   const size_t offset = sampleSlot(start) * rows;
-  if (NSRCG == 0) {
-    char normal = 'N';
+  if (!SRCompactMoments()) {
     if (real) {
-      char trans = 'T';
-      double one = 1.0, zero = 0.0;
-      double *o = SROptO_Store_real + offset;
-      M_DGEMM(&normal, &trans, &rows, &rows, &count, &one, o, &rows,
-              o, &rows, &zero, SROptOO_real, &rows);
+      SRStoredRealProduct(SROptOO_real, SROptO_Store_real + offset, rows, count);
     } else {
-      char adjoint = 'C';
+      char normal = 'N', adjoint = 'C';
       double complex one = 1.0, zero = 0.0;
       double complex *o = SROptO_Store + offset;
       M_ZGEMM(&normal, &adjoint, &rows, &rows, &count, &one, o, &rows,
@@ -1372,7 +1367,7 @@ static void calculateStoredOO(int start, int count) {
     for (int i = 0; i < rows; ++i) {
       if (real) {
         const double o = SROptO_Store_real[column+i];
-        SROptOO_real[i] += reweight == 1 ? sqrtw * o : o;
+        SROptOO_real[i] += reweight == 1 || srCompactDirect ? sqrtw * o : o;
         SROptOO_real[rows+i] += o * o;
       } else {
         const double complex o = SROptO_Store[column+i];

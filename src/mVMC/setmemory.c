@@ -633,6 +633,7 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
 
   /***** Stochastic Reconfiguration *****/
   if (NVMCCalMode == 0) {
+    SRConfigureStorage(comm);
     const SRLayout layout = SRBufferLayout();
     const size_t rows = (size_t)layout.rows;
     const size_t overlap = (size_t)layout.moments - rows;

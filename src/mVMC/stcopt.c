@@ -28,6 +28,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
 // #define _DEBUG_STCOPT
 
+#include <float.h>
 #include "stcopt.h"
 #include "gc_size.h"
 
@@ -45,11 +46,51 @@ static inline int SRRows(void) {
   return AllComplexFlag == 0 ? SROptSize : 2*SROptSize;
 }
 
+static const char *SRSolverMode(void) {
+  const char *mode = getenv("MVMC_SR_SOLVER");
+  return mode && *mode ? mode : "cg";
+}
+
+static int SRGramSupported(int size) {
+  return !AllComplexFlag && !FlagGrandCanonical && size == 1 && NSplitSize == 1;
+}
+
+static int SRPositiveShift(void) {
+  return isfinite(DSROptStaDel) && DSROptStaDel > 0.0;
+}
+
+/* Decide the storage layout once, before allocating any moment buffers.
+ * The parent communicator owns the reduction, even for split sampling. */
+static int srCompactDirect;
+static const char *srDirectReason;
+
+static const char *SRDirectRestriction(MPI_Comm comm) {
+  int size;
+  MPI_Comm_size(comm, &size);
+  if (!SRGramSupported(size) || reweight || SRFlag) return "unsupported";
+  if (NStoreO != 1) return "storage";
+  /* The conventional diagonal is variance * (1 + shift). A shift
+   * rounded away in this sum cannot regularize the direct system. */
+  if (!SRPositiveShift() || 1.0 + DSROptStaDel == 1.0) return "shift";
+  if (NVMCSample < 1 || NVMCSample > NPara / 2) return "dimensions";
+  return NULL;
+}
+
+static void SRConfigureStorage(MPI_Comm comm) {
+  const int requested = !NSRCG && !strcmp(SRSolverMode(), "auto-direct");
+  srDirectReason = requested ? SRDirectRestriction(comm) : NULL;
+  srCompactDirect = requested && !srDirectReason;
+}
+
+static int SRCompactMoments(void) {
+  return NSRCG || srCompactDirect;
+}
+
 static SRLayout SRBufferLayout(void) {
   SRLayout layout;
   layout.rows = SRRows();
   const size_t rows = (size_t)layout.rows;
-  const size_t overlap = GCCheckedMulSize(rows, NSRCG == 0 ? rows : 2);
+  const size_t overlap = GCCheckedMulSize(rows, SRCompactMoments() ? 2 : rows);
   /* Both the workspace and the MPI reduction accept an int count. */
   layout.moments = GCCheckedSizeToInt(GCCheckedAddSize(overlap, rows),
                                       "SR moments");
@@ -113,6 +154,10 @@ typedef struct {
   int *slots;
 } SRActiveSet;
 
+static double SRThreshold(const SRActiveSet *set) {
+  return set->maximum * DSROptRedCut;
+}
+
 static SRActiveSet SRSelectParameters(const double *diagonal, int stride) {
   SRActiveSet set = {.stride = stride};
   const int slots = 2 * NPara / stride;
@@ -124,7 +169,7 @@ static SRActiveSet SRSelectParameters(const double *diagonal, int stride) {
       if (diagonal[i] < set.minimum) set.minimum = diagonal[i];
     }
   }
-  const double threshold = set.maximum * DSROptRedCut;
+  const double threshold = SRThreshold(&set);
   for (int i = 0; i < slots; ++i) {
     if (OptFlag[i * stride] != 1) ++set.fixed;
     else if (diagonal && diagonal[i] < threshold) ++set.cut;
@@ -211,20 +256,87 @@ static int SRFinishStep(const SRActiveSet *set, const double *update,
   return info;
 }
 
+static void SRStoredRealProduct(double *oo, double *o, int rows, int count) {
+  char normal = 'N', trans = 'T';
+  double one = 1.0, zero = 0.0;
+  M_DGEMM(&normal, &trans, &rows, &rows, &count, &one, o, &rows,
+          o, &rows, &zero, oo, &rows);
+}
+
+static void SRNormalizeReal(double *out, const double *sum, size_t n, MPI_Comm comm);
+static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI_Comm comm);
+
+static SRActiveSet SRSelectDirect(double *diagonal, int compact) {
+  StartTimer(50);
+#pragma omp parallel for
+  for (int pi = 0; pi < 2*NPara; ++pi) {
+    const int row = SRDirectRow(pi);
+    diagonal[pi] = compact ? (row < 0 ? 0.0 : SRStoredVariance(row))
+                           : SRDirectCovariance(pi, pi);
+  }
+  const SRActiveSet set = SRSelectParameters(diagonal, 1);
+  StopTimer(50);
+  return set;
+}
+
+/* Scalar sums and DGEMM need not round alike. Allow for errors in both
+ * the selected variance and the maximum that sets the cutoff. A virtual
+ * imaginary slot has no stored column and must never reach the packer. */
+static int SRUncertainSelection(const SRActiveSet *set, const double *diagonal) {
+  const double threshold = SRThreshold(set);
+  double largest = 0.0;
+  for (int row = 1; row < SRRows(); ++row)
+    largest = fmax(largest, SRDirectMoment((size_t)SRRows() + row));
+  const double margin = 16.0 * DBL_EPSILON * NVMCSample * largest
+                        * (1.0 + fabs(DSROptRedCut));
+  if (!isfinite(threshold) || !isfinite(margin)) return 1;
+  for (int pi = 0; pi < 2*NPara; ++pi) {
+    if (OptFlag[pi] != 1) continue;
+    if (fabs(diagonal[pi] - threshold) <= margin ||
+        (SRDirectRow(pi) < 0 && threshold <= 0.0)) return 1;
+  }
+  return 0;
+}
+
 int StochasticOpt(MPI_Comm comm) {
   int rank;
   MPI_Comm_rank(comm, &rank);
   double *update = GCCheckedMalloc(GCCheckedMulSize(2*(size_t)SROptSize,
                                                    sizeof(*update)), "direct SR update");
-  StartTimer(50);
-#pragma omp parallel for
-  for (int pi = 0; pi < 2*NPara; ++pi)
-    update[pi] = SRDirectCovariance(pi, pi);
-  const SRActiveSet set = SRSelectParameters(update, 1);
-  StopTimer(50);
-  StartTimer(51);
-  int info = SRSkipEmpty(&set, rank) ? 0 : stcOptMain(update, set.count, set.slots, comm);
-  StopTimer(51);
+  SRActiveSet set = SRSelectDirect(update, srCompactDirect);
+  const char *reason = srDirectReason;
+  int info = 0;
+  if (srCompactDirect) {
+    StartTimer(51);
+    if (NVMCSample > set.count / 2) reason = "dimensions";
+    else if (SRUncertainSelection(&set, update)) reason = "cutoff";
+    else reason = SRTryDirectSample(&set, update, comm);
+    StopTimer(51);
+  }
+  if (!srCompactDirect || reason) {
+    double *compact = SROptOO_real;
+    if (srCompactDirect) {
+      /* Recreate just OO. HO is already normalized and remains in the
+       * original allocation. No resampling or second parameter update. */
+      free(set.slots);
+      const int rows = SRRows();
+      const size_t count = GCCheckedMulSize(rows, rows);
+      SROptOO_real = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(double)), "direct SR retry");
+      SRStoredRealProduct(SROptOO_real, SROptO_Store_real, rows, NVMCSample);
+      SRNormalizeReal(SROptOO_real, SROptOO_real, count, comm);
+      set = SRSelectDirect(update, 0);
+    }
+    if (reason && rank == 0)
+      fprintf(stderr, "SR solver: direct active=%d samples=%d reason=%s\n",
+              set.count, NVMCSample, reason);
+    StartTimer(51);
+    if (!SRSkipEmpty(&set, rank)) info = stcOptMain(update, set.count, set.slots, comm);
+    StopTimer(51);
+    if (srCompactDirect) {
+      free(SROptOO_real);
+      SROptOO_real = compact;
+    }
+  }
   StartTimer(52);
   info = SRFinishStep(&set, update, info, rank, comm);
   free(update);

@@ -11,7 +11,8 @@ NSRCG==1 (Julia-mVMC #56); this test pins the accepted combinations:
   NSRCG=2 NStore=0  ==  NSRCG=2 NStore=1   (and the DiagScale remark is printed)
 
 Use --invalid to check collective error handling before the SR solve.
-Use --gram to compare stored-column solvers with one streaming direct step.
+Use --gram to compare stored-column solvers with one streaming direct step
+and check that rejected solves preserve the ordinary CG or direct result.
 Set MVMC_MPI_PROCS to run every case through MPI.
 """
 
@@ -57,9 +58,9 @@ def run_case(rootdir, refdir, workroot, name, updates, fault=None, expected=None
     if expected:
         if (proc.returncode == 0 or expected not in proc.stdout or
                 "Finish calculation." in proc.stdout or os.path.exists(output)):
-            raise AssertionError("{} did not reject {} before output:\n{}".format(
-                name, fault, proc.stdout))
-        return
+            raise AssertionError("{}: expected failure before output ({})\n{}".format(
+                name, expected, proc.stdout))
+        return None, proc.stdout
     if proc.returncode != 0:
         print(proc.stdout)
         raise RuntimeError("{} failed with exit code {}".format(name, proc.returncode))
@@ -134,51 +135,89 @@ def stored_solvers(rootdir, refdir, workroot):
     base = dict(COMMON_MODPARA_UPDATES, NSROptItrStep=1, NSROptItrSmp=1,
                 NStore=0, NVMCInterval=4, NVMCSample=6, DSROptCGTol=1e-10)
 
-    def step(name, updates, cg, mode=None):
+    def step(name, updates, cg, mode=None, *, singular=False):
         values, log = run_case(rootdir, refdir, workroot, name, dict(updates, NSRCG=cg),
-                               solver=mode)
+                               solver=mode, expected="Error: StcOpt info=" if singular else None)
         history, _ = read_srinfo(os.path.join(workroot, name, "output", "zvo_SRinfo.dat"),
                                  cg=bool(cg))
-        if (len(history) != 1 or history[0, 1] <= 0 or history[0, 6] == 0 or
-                len(values) != 3 * (history[0, 0] + 2)):
+        if len(history) != 1 or history[0, 1] <= 0:
+            raise AssertionError("{}: expected one active SR system".format(name))
+        row = history[0]
+        if not cg and sum(row[1:4]) != 2 * row[0]:
+            raise AssertionError("{}: inconsistent direct SR slots: {}".format(name, row))
+        if singular:
+            error = re.search(r"Error: StcOpt info=([1-9]\d*) step=0\b", log)
+            if not error:
+                raise AssertionError("{}: missing failed factorization".format(name))
+            # No update exists. Compare the failing pivot instead.
+            values = [int(error[1])]
+        elif row[6] == 0 or len(values) != 3 * (row[0] + 2):
             raise AssertionError("{}: expected one nontrivial SR update".format(name))
-        if updates["NSROptCGMaxIter"] == 1 and history[0, 8] != -2:
+        if cg and updates["NSROptCGMaxIter"] == 1 and row[8] != -2:
             raise AssertionError("{}: expected the one-iteration CG limit".format(name))
         reports = [s for s in log.splitlines() if s.startswith("SR solver: ")]
         if len(reports) != int(mode is not None):
             raise AssertionError("{}: unexpected solver reports {}".format(name, reports))
-        return values, int(history[0, 1]), reports[0] if reports else None
+        return values, row, reports[0] if reports else None
 
-    def fallback(reason, updates, mode="sample"):
-        reference, active, _ = step(reason + "_cg", updates, 1)
-        actual, _, report = step(reason, updates, 1, mode)
-        expected = "SR solver: cg active={} samples={} reason={}".format(
-            active, updates["NVMCSample"], reason)
-        if report != expected or compare(reason, reference, actual, 1e-12):
+    def fallback(reason, updates, mode="sample", *, singular=False):
+        cg = int(mode != "auto-direct")
+        solver = "cg" if cg else "direct"
+        name = solver + "_" + reason
+        reference, before, _ = step(name + "_reference", updates, cg, singular=singular)
+        actual, after, report = step(name, updates, cg, mode, singular=singular)
+        expected = "SR solver: {} active={} samples={} reason={}".format(
+            solver, int(before[1]), updates["NVMCSample"], reason)
+        if report != expected:
             raise AssertionError("Expected {}, got {}".format(expected, report))
+        if (compare(name, reference, actual, 1e-12) or
+                compare(name + " SRinfo", before, after, 0.0)):
+            raise AssertionError("{} changed the fallback result".format(name))
+        return reference, before
 
     one_iteration = dict(base, DSROptCGTol=1e-30, NSROptCGMaxIter=1,
                          NSRCGFallback=0, NSRCGAbortOnFail=0)
+    stored = dict(base, NStore=1, reweight=0)
     if int(os.environ.get("MVMC_MPI_PROCS", 1)) > 1:
         fallback("unsupported", one_iteration)
+        fallback("unsupported", stored, "auto-direct")
         return
 
     # A streaming reference forms the full covariance independently of
     # the packed matrix. Compare the energy moments and every parameter.
-    for expected, settings in (("sample", dict(base, reweight=1)),
-                               ("direct", dict(base, NVMCSample=96))):
-        reference, active, _ = step(expected + "_reference", settings, 0)
+    def solved(expected, settings, cg, mode, reference, before):
+        name = expected + "_" + mode
+        actual, after, report = step(name, settings, cg, mode)
+        active = int(before[1])
         samples = settings["NVMCSample"]
         prefix = "SR solver: {} active={} samples={} order={} residual=".format(
             expected, active, samples, min(active, samples))
+        match = re.fullmatch(re.escape(prefix) + r"(\S+)", report)
+        if not match or not 0 <= float(match[1]) < active * settings["DSROptCGTol"]:
+            raise AssertionError("{}: unexpected solver or residual: {}".format(name, report))
+        if compare(name, reference, actual, 1e-9):
+            raise AssertionError("{} differs from direct SR".format(name))
+        if not cg and compare(name + " SRinfo", before, after, 1e-9):
+            raise AssertionError("{} changed direct SR diagnostics".format(name))
+
+    for expected, settings in (("sample", dict(base, reweight=1)),
+                               ("direct", dict(base, NVMCSample=96))):
+        reference, before, _ = step(expected + "_reference", settings, 0)
         for cg, mode in ((1, expected), (2, "auto")):
-            name = expected + "_" + mode
-            actual, _, report = step(name, settings, cg, mode)
-            match = re.fullmatch(re.escape(prefix) + r"(\S+)", report)
-            if not match or not 0 <= float(match[1]) < active * settings["DSROptCGTol"]:
-                raise AssertionError("{}: unexpected solver or residual: {}".format(name, report))
-            if compare(name, reference, actual, 1e-9):
-                raise AssertionError("{} differs from direct SR".format(name))
+            solved(expected, settings, cg, mode, reference, before)
+
+    # Reuse the unmodified NStore=0 solve as an independent reference.
+    reference, before = fallback("storage", dict(stored, NStore=0), "auto-direct")
+    if 2 * stored["NVMCSample"] > before[1]:
+        raise AssertionError("The fixture no longer exercises the small sample system")
+    solved("sample", stored, 0, "auto-direct", reference, before)
+    fallback("unsupported", dict(stored, reweight=1), "auto-direct")
+    fallback("dimensions", dict(stored, NVMCSample=96), "auto-direct")
+    fallback("residual", dict(stored, DSROptCGTol=1e-30), "auto-direct")
+    # With zero shift the centered covariance has rank at most M - 1.
+    # The original direct solve must fail without writing a checkpoint.
+    # A positive shift that disappears in 1 + shift has the same rank.
+    fallback("shift", dict(stored, DSROptStaDel=1e-20), "auto-direct", singular=True)
 
     # Force rejection after factorization. A single CG iteration from zero
     # must match the ordinary CG trajectory even after the matrix was reused.
