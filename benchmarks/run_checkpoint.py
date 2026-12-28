@@ -18,12 +18,13 @@ ANALYSIS_TOOLS = ("greenr2k", "mvmc_series")
 def exclusive(directory, resume):
     """The kernel releases the journal lock if the writer is interrupted."""
     import fcntl
+    empty = not any(directory.iterdir())
     if not resume:
-        require(not any(directory.iterdir()), "Expected a new benchmark directory")
+        require(empty, "Expected a new benchmark directory")
     lock = directory / "trials.jsonl"
     require(not lock.is_symlink(), "Unexpected trial journal link")
     # A writable, regular file supports exclusive locks on network mounts.
-    with lock.open("r+b" if resume else "x+b") as stream:
+    with lock.open("r+b" if resume and not empty else "x+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
@@ -84,9 +85,19 @@ class Journal:
         self.finalized = False
         self.measuring = False
         plan_path = out / "plan.json"
-        if not resume:
+        if not resume or not self.path.exists():
+            # An interrupt may precede the very first checkpoint. No input
+            # preparation or trial may have started in that case.
+            require(not self.path.is_symlink() and not plan_path.is_symlink()
+                    and set(out.iterdir()) <= {plan_path, self.trials}
+                    and self.trials.stat().st_size == 0, "Missing checkpoint after work started")
+            if plan_path.exists():
+                old = load_unique(plan_path)
+                plan["started"] = old["started"]
+                require(encoded(plan) == encoded(old), "Changed initial benchmark conditions")
+            else:
+                checkpoint(plan_path, plan)
             self.identity = digest(plan)
-            checkpoint(plan_path, plan)
             self.mark(None)
             return
 

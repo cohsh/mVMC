@@ -106,6 +106,15 @@ class Resume(BenchmarkCase):
     def retain(self):
         return baseline.retain(self.out, self.args.base, None, result={"status": "within_budget"})
 
+    def test_before_first_checkpoint(self):
+        with patch("run_checkpoint.Journal.mark", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            campaign.start(self.args, self.out)
+        self.assertEqual(self.calls, [])
+        started = read(self.out / "plan.json")["started"]
+        self.args.resume = True
+        campaign.start(self.args, self.out)
+        self.assertEqual(recorded_plan(self.out)["started"], started)
+
     def test_interrupted_retention(self):
         plan = self.complete_control()
         manifest = self.out / "retained.json"
@@ -243,24 +252,18 @@ class Resume(BenchmarkCase):
                 path.write_bytes(previous)
 
     def test_retained_base_is_never_timed(self):
-        campaign.start(self.args, self.out)
-        plan = recorded_plan(self.out)
-        stored = Stored.__new__(Stored)
-        stored.timer = plan["engine"]["skills/mvmc-performance/scripts/measure.py"]
-        stored.environments = plan["environments"]
-        stored.build = plan["builds"]["base"]
-        stored.identity = {"plan": digest(plan)}
-        stored.cases = {c["name"]: c for c in plan["cases"]}
-        stored.pairs = {(p["name"], p["round"], p["seed"]): p for p in recorded_pairs(self.out)}
-        stored.observations = lambda *_: {"energy": np.array([1.0])}
+        plan = self.complete_control()
+        self.retain()
+        stored = Stored(self.out, plan["recipe_id"], plan["expected"])
         self.args.reuse_upstream = self.out
         self.args._stored = stored
         self.out = self.out / "daily"
         self.out.mkdir()
-        self.interrupt("1-17-candidate")
-        with patch.object(stored, "identity", {"plan": "other"}), self.assertRaises(ValueError):
+        with patch("observables.observe", side_effect=self.observe):
+            self.interrupt("1-17-candidate")
+            with patch.object(stored, "identity", {"plan": "other"}), self.assertRaises(ValueError):
+                campaign.start(self.args, self.out)
             campaign.start(self.args, self.out)
-        campaign.start(self.args, self.out)
         self.assertEqual(self.calls, ["1-17-candidate", "1-23-candidate"])
         self.assertEqual(recorded_plan(self.out)["reused"], stored.identity)
 
