@@ -249,11 +249,15 @@ python3 benchmarks/bench.py pages --repo "$CANDIDATE" --candidate-id "$CANDIDATE
 
 The archive accepts contemporaneous measurements only. The renderer checks
 the candidate against the local `develop` tip. Check the public tip again
-before uploading. The first tables compare that exact revision with upstream.
+before uploading. The tables group direct comparisons by processor model. Each environment
+has its own table. Only the two arms of the same trial contribute to a ratio.
+A visible but unused GPU does not change the grouping. A new machine leaves
+the latest direct attempt for each other environment visible as historical
+evidence. These rows never satisfy the coverage check for the current revision.
 Keep the measured ID when committing the generated results. A later code
 revision needs its own measurement. For each environment, the latest attempt
 takes precedence, including failures and slowdowns. A missing or incomplete
-direct standard measurement sets exit code 2 and blocks publication.
+direct standard measurement sets exit code 2 and blocks publication of new results for that revision.
 Assess convergence and statistical precision separately from measurement coverage.
 
 Supply `--public-revision SHA` for

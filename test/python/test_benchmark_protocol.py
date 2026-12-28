@@ -13,7 +13,7 @@ from baseline import Stored, conditions, inventory
 from regression import sha256_file, write_initial_parameter
 from history import stream_ids, verify_streams
 from observables import agree
-from pages import select_results, statistics_rows
+from pages import device_title, select_results, statistics_rows
 from results import evaluate, scaling
 from workloads import opportunities, recipe
 
@@ -166,18 +166,35 @@ class Protocol(unittest.TestCase):
             return str(day), data
 
         other = [record(5, old), record(4, control="stable")]
-        primary, secondary, state = select_results(other, target, policy)
+        primary, secondary, state, history = select_results(other, target, policy)
         self.assertEqual((primary, len(secondary), state["standard"]), ([], 1, "not measured"))
+        self.assertEqual(history, [other[0]])
         current = record(1, status="regression")
-        primary, _, state = select_results([current, *other], target, policy)
+        primary, _, state, history = select_results([current, *other], target, policy)
         self.assertEqual(primary, [current])
+        self.assertFalse(history)
         self.assertEqual(state["standard"], "measured")
         failed = record(2, status="invalid")
-        primary, _, state = select_results([failed, current, *other], target, policy)
+        primary, _, state, history = select_results([failed, current, *other], target, policy)
         self.assertEqual(primary, [failed])
+        self.assertFalse(history)
+        old_cpu = record(6, old)
+        old_cpu[1]["environment"] = "another"
+        last = record(7, old, status="invalid")
+        last[1]["environment"] = "another"
+        live, _, status, history = select_results([last, current, old_cpu], target, policy)
+        self.assertEqual((live, history, status["standard"]), ([current], [last], "measured"))
         self.assertEqual(state["standard"], "incomplete")
         current[1]["environment"] = "two"
         self.assertEqual(select_results([failed, current], target, policy)[2]["standard"], "incomplete")
+
+    def test_device_title(self):
+        env = dict(cpu="AMD EPYC 7763 64-Core Processor", gpus=[dict(product="NVIDIA A100")])
+        placement = dict(gpu_count=0)
+        run = dict(rows=[dict(input=None), dict(input=dict(placement=placement))])
+        self.assertEqual(device_title(run, env), "AMD EPYC 7763")
+        placement["gpu_count"] = 1
+        self.assertEqual(device_title(run, env), "NVIDIA A100 · AMD EPYC 7763")
 
     def test_full_pair_matrix(self):
         with TemporaryDirectory(dir=".") as tmp:

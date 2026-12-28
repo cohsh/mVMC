@@ -1,4 +1,5 @@
 """Build the repository and Pages views from a single verified history."""
+from collections import defaultdict
 import re
 
 from history import HISTORY, catalog, load_history
@@ -60,32 +61,76 @@ def statistics_rows(row):
 
 
 def compiler_text(env):
-    return ", ".join(f"{key} {c['kind']} {c['version']}" for key, c in env["compilers"].items())
+    groups = defaultdict(list)
+    for key, compiler in env["compilers"].items():
+        groups[compiler["kind"], compiler["version"]].append("C++" if key == "CXX" else key)
+    return ", ".join(f"{kind} {version} ({'/'.join(names)})"
+                     for (kind, version), names in groups.items())
 
 
-def library_text(env):
-    return ", ".join(f"{key.upper()} ({lib['provider']}) {lib['version']}"
-                     if key.upper() != lib["provider"].upper() else f"{lib['provider']} {lib['version']}"
-                     for key, lib in env["libraries"].items() if lib["evidence"] != "unknown")
+def library_text(env, record):
+    groups = defaultdict(list)
+    for key, lib in env["libraries"].items():
+        if lib["evidence"] == "unknown" and key not in ("mpi", "blas", "lapack", "openmp"):
+            continue
+        provider, version = lib["provider"], lib["version"]
+        if key == "pfapack" and version == "unknown" and lib["evidence"] == "bundled":
+            version = record["base"]["dependencies"]["src/pfapack"][:10]
+        label = "OpenMP" if key == "openmp" else key.upper()
+        if key == "mpi" and provider == "unknown" and record["suite"] != "scaling":
+            # Non-scaling suites run the binary directly, without an MPI launcher.
+            version = "not launched"
+        if provider == "unknown":
+            provider = label
+        groups[provider, version].append(label)
+    parts = []
+    for (provider, version), names in groups.items():
+        roles = [name for name in names if name.lower() not in provider.lower().split()]
+        prefix = "/".join(roles) + " " if roles else ""
+        parts.append(f"{prefix}{provider} {version}")
+    return ", ".join(parts)
+
+
+def device_title(record, env):
+    # Visible accelerators alone do not make a CPU run a GPU benchmark.
+    placements = [r["input"]["placement"] for r in record["rows"] if r["input"]]
+    cpu = re.sub(r" (?:[0-9]+-Core Processor|CPU @ .*)$", "", env["cpu"].replace("(R)", ""))
+    if any(p["gpu_count"] not in (0, "unknown") for p in placements):
+        products = {gpu["product"] for gpu in env["gpus"]}
+        return (products.pop() if len(products) == 1 else "GPU model unknown") + " · " + cpu
+    return cpu if cpu != "unknown" else "CPU model unknown"
+
+
+def environment_text(record, env):
+    memory = env["memory_mib"]
+    ram = f"{memory/1024:.1f} GiB" if memory != "unknown" else "unknown memory"
+    threads = {r["input"]["placement"]["blas_threads"] for r in record["rows"] if r["input"]}
+    blas = str(threads.pop()) if len(threads) == 1 else "see data"
+    return (f"{env['sockets']} sockets, {env['physical_cores']} cores, {ram} · "
+            f"{compiler_text(env)} · {library_text(env, record)} · "
+            f"BLAS threads {blas} · Block updates {env['blocked']}")
 
 
 def select_results(records, target, policy):
     """Select by measured revision before comparing completion times."""
-    current = {}
+    current, history = {}, {}
     for file, data in records:
-        if data["candidate"]["revision"] != target or data["version"] != policy["version"]:
+        measured = data["candidate"]["revision"] == target and data["version"] == policy["version"]
+        if data["reference"] == "upstream":
+            require(data["base"]["revision"] == policy["upstream"], "Unexpected upstream revision")
+        elif not measured:
             continue
+        bucket = current if measured else history
         key = (data["suite"], data["environment"], data["reference"], data["base"]["revision"])
-        if key in current:
-            previous = current[key][1]["finished_utc"]
+        if key in bucket:
+            previous = bucket[key][1]["finished_utc"]
             require(previous != data["finished_utc"], "Ambiguous measurement order")
             if previous > data["finished_utc"]:
                 continue
-        current[key] = (file, data)
+        bucket[key] = (file, data)
     primary, supplementary = [], []
     for file, data in current.values():
         if data["reference"] == "upstream":
-            require(data["base"]["revision"] == policy["upstream"], "Unexpected upstream revision")
             primary.append((file, data))
         else:
             supplementary.append((file, data))
@@ -95,20 +140,24 @@ def select_results(records, target, policy):
         complete = all(d["rows"] and all(r["status"] != "invalid" for r in d["rows"]) for d in runs)
         coverage[suite] = "not measured" if not runs else "measured" if complete else "incomplete"
     primary.sort(key=lambda item: item[1]["suite"] != "standard")
-    return primary, supplementary, coverage
+    # Older direct trials stay visible for other machines. They supply no coverage.
+    previous = [entry for key, entry in history.items() if key not in current]
+    previous.sort(key=lambda x: x[1]["finished_utc"], reverse=True)
+    return primary, supplementary, coverage, previous
 
 
-def compare_table(record, env, filename):
+def compare_table(record, env, filename, archived=False):
     a, b = [record[k]["revision"] for k in ARMS]
-    cc = env["compilers"]["C"]
+    role = "Historical · " if archived else ""
     titles = labels(record)
     control = "Upstream 1.5.0" if record["reference"] == "upstream" else record["reference"].title()
-    lines = [f"**{record['suite'].title()} {record['version']}** · {record['date']} UTC · "
+    lines = [environment_text(record, env), "",
+             f"{role}**{record['suite'].title()} {record['version']}** · {record['date']} UTC · "
              f"{control} [{a[:10]}]({REPO}/commit/{a}) → "
-             f"fork [{b[:10]}]({REPO}/commit/{b}) · {env['cpu']} · {cc['kind']} {cc['version']} · "
-             f"Block update build {env['blocked']} · [Environment](docs/data/environments/{record['environment']}.json) · "
+             f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "
              f"[Data](docs/data/{filename})", "",
-             "| Case | Speedup | Base s | Fork s | Base MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
+             f"| Case | Speedup | {record['reference'].title()} s | Fork s | "
+             f"{record['reference'].title()} MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
              "|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for row in sorted(record["rows"], key=lambda item: item["stage"] == "generation"):
         work = layout = "—"
@@ -150,7 +199,7 @@ def detailed(records, active, environments):
         costs += [f"**{record['suite'].title()} · [{record['reference']}](docs/data/{filename})** "
                   f"({record['date']} UTC). {env['physical_cores']} cores, {env['sockets']} sockets, "
                   f"{env['memory_mib']} MiB, {env['os']} {env['os_version']}, {env['architecture']}. "
-                  f"{compiler_text(env)}. {library_text(env)}.", "",
+                  f"{compiler_text(env)}. {library_text(env, record)}.", "",
                   "| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |",
                   "|:---|---:|---:|---:|:---|:---|"]
         for row in record["rows"]:
@@ -229,10 +278,12 @@ title: mVMC benchmark results
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mVMC benchmark results</title>
 <style>
-body { max-width: 78rem; margin: 1rem auto; padding: 0 1rem; background: white; color: black; font: 16px/1.5 system-ui, sans-serif }
+body { max-width: 82rem; margin: 1rem auto; padding: 0 1rem; background: white; color: black; font: 16px/1.5 system-ui, sans-serif }
 h2 { font-size: 1.2rem; margin: 1em 0 .4em }
+h3 { font-size: 1.05rem; margin: 1em 0 .3em }
+p { margin: .45em 0 }
 table { display: block; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums }
-td, th { border: 1px solid #aaa; padding: .3em .55em; white-space: nowrap }
+td, th { border: 1px solid #aaa; padding: .3em; white-space: nowrap }
 </style>
 
 """ + re.sub(r"\]\(([^)]+)\)", site_link, body)
@@ -244,26 +295,32 @@ def render(candidate_id, repo, extra_revisions=()):
             "Refresh the develop revision before rendering the current comparison")
     policy = protocol()
     records, environments = load_history([target, *extra_revisions])
-    primary, supplementary, coverage = select_results(records, target, policy)
+    primary, supplementary, coverage, previous = select_results(records, target, policy)
+
+    historical = {name for name, _ in previous}
 
     def tables_for(group):
-        return [compare_table(r, environments[r["environment"]], name) for name, r in group]
+        grouped = defaultdict(list)
+        for name, record in group:
+            env = environments[record["environment"]]
+            table = compare_table(record, env, name, name in historical)
+            grouped[device_title(record, env)].append(table)
+        return [f"### {model}\n\n" + "\n\n".join(items) for model, items in grouped.items()]
 
-    tables = tables_for(primary)
-    if coverage["standard"] != "measured":
-        tables.insert(0, f"**Standard vs upstream for [{target[:10]}]({REPO}/commit/{target})"
-                         f" — {coverage['standard']}.**")
-    missing = [s for s, state in coverage.items() if s != "standard" and state != "measured"]
+    tables = tables_for(primary + previous)
+    missing = [f"{s} ({state})" for s, state in coverage.items() if state != "measured"]
     if missing:
-        tables.append("Upstream coverage for this revision — " +
-                      ", ".join(f"{s} ({coverage[s]})" for s in missing) + ".")
+        tables.append(f"Upstream coverage for [{target[:10]}]({REPO}/commit/{target}) — " +
+                      ", ".join(missing) + ".")
     tables.append("Work is steps × samples for SR, or seeds × bins × samples for measurements. "
-                  "Both binaries ran in alternating order. Times are medians. Speedup is base time divided by fork time. RSS is the peak per "
+                  "MPI × OMP gives requested processes × threads. "
+                  "Times are alternating-run medians. Speedup compares the two times in the same row. "
+                  "RSS is the peak per "
                   "process or the largest rank peak. A reported Δ means the paired outputs met "
                   "the numerical tolerances. Fixed SR steps do not establish convergence. "
                   "See [time to precision](BENCHMARKS.md#time-to-precision) for independent replicas.")
     summary = "\n\n".join(tables)
-    details = detailed(records, primary + supplementary, environments)
+    details = detailed(records, primary + previous + supplementary, environments)
     if supplementary:
         details = ("## Supplementary controls\n\nThese comparisons isolate individual changes. "
                    "Only the upstream tables measure cumulative performance.\n\n" +
