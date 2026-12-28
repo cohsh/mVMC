@@ -1,9 +1,69 @@
 """Shared process and fixture handling for mVMC regression tests."""
-import os
 import math
+import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+
+# The P4-S9 evidence policy pins this module byte for byte. Reuse its
+# helpers here so the historical parser and its manifest stay intact.
+from generate_bounded_krylov_p4c_evidence import sha256_file, sha256_text
+
+
+def definition_fields(path):
+    with open(path) as source:
+        for line in source:
+            fields = line.split()
+            if len(fields) >= 2:
+                yield fields
+
+
+def modpara_values(path):
+    return {fields[0]: fields[1] for fields in definition_fields(path)}
+
+
+def read_definition_count(path, keyword):
+    for fields in definition_fields(path):
+        if fields[0] == keyword:
+            return int(fields[1])
+    raise RuntimeError("{} is missing from {}".format(keyword, path))
+
+
+def parse_norbitalidx(path):
+    return read_definition_count(path, "NOrbitalIdx")
+
+
+def write_initial_parameter(path, workdir, projector_scale=0.08):
+    """Deterministic real trial state for Standard antiparallel pairing."""
+    directory = Path(workdir)
+    projectors = sum(read_definition_count(directory / name, key) for name, key in (
+        ("gutzwilleridx.def", "NGutzwillerIdx"), ("jastrowidx.def", "NJastrowIdx")))
+    orbitals = parse_norbitalidx(directory / "orbitalidx.def")
+    values = [0.0] * 6
+    for i in range(projectors):
+        values.extend((projector_scale * math.sin(0.31 * (i + 1)), 0.0, 0.0))
+    for i in range(orbitals):
+        values.extend((math.sin(0.37 * (i + 1)) + 0.23 * math.cos(0.19 * (i + 2)),
+                       0.0, 0.0))
+    Path(path).write_text(" ".join("{:.18e}".format(v) for v in values) + "\n")
+
+
+def read_timers(path, required=()):
+    """Read rank-zero CalcTimer entries. Nested timers overlap."""
+    timers = {}
+    with open(path) as source:
+        for line in source:
+            match = re.search(r"\[(\d+)\]\s+(\S+)\s*$", line)
+            if match:
+                number, value = int(match[1]), float(match[2])
+                if not math.isfinite(value) or value < 0 or number in timers:
+                    raise ValueError("Invalid or repeated timer {} in {}".format(number, path))
+                timers[number] = value
+    for number in required:
+        if timers.get(number, 0) <= 0:
+            raise RuntimeError("Missing or nonpositive timer {} in {}".format(number, path))
+    return timers
 
 
 def copy_defs(src, dst):
@@ -73,20 +133,28 @@ def solver_command(procs, command, *, launcher=None):
     return mpi_command(count, command, launcher=launcher)
 
 
-def update_modpara(filename, updates):
+def update_modpara(filename, updates, remove_prefixes=(), *, require_existing=False):
+    """Edit Expert fields in place, dropping keys explicitly mapped to None."""
     found = set()
     lines = []
     with open(filename) as f:
         for line in f:
             words = line.split()
+            if words and words[0].startswith(tuple(remove_prefixes)):
+                continue
             if words and words[0] in updates:
-                lines.append("{:<15} {}\n".format(words[0], updates[words[0]]))
+                if updates[words[0]] is not None:
+                    lines.append("{:<15} {}\n".format(words[0], updates[words[0]]))
                 found.add(words[0])
             else:
                 lines.append(line)
 
     for key, value in updates.items():
-        if key not in found:
+        if key not in found and require_existing:
+            raise AssertionError("{} is missing from {}".format(key, filename))
+        if key not in found and value is not None:
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += "\n"
             lines.append("{:<15} {}\n".format(key, value))
 
     with open(filename, "w") as f:

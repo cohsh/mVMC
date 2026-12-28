@@ -4,6 +4,8 @@ import os
 import shutil
 import sys
 
+from regression import modpara_values
+
 import numpy as np
 
 from runtest_bf_fsz import run_vmc, update_modpara
@@ -11,16 +13,6 @@ from runtest_lanczos2_real_ed import stochastic_hankel_standard_error
 
 
 MODEL = "HubbardTetragonal_MomentumProjection"
-
-
-def modpara_values(path):
-    values = {}
-    with open(path) as source:
-        for line in source:
-            columns = line.split()
-            if len(columns) >= 2:
-                values[columns[0]] = columns[1]
-    return values
 
 
 def read_oracle(path, nsite):

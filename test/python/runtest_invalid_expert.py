@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+from regression import update_modpara
+
 
 def safe_path_component(value):
     chars = []
@@ -54,24 +56,6 @@ def validate_rebuild_fault_reason(output):
     if reason not in output:
         raise AssertionError(
             "missing rebuild diagnostic for ncur={}: {}".format(ncur, reason))
-
-
-def update_modpara(filename, updates):
-    found = set()
-    lines = []
-    with open(filename) as f:
-        for line in f:
-            words = line.split()
-            if words and words[0] in updates:
-                lines.append("{:<15} {}\n".format(words[0], updates[words[0]]))
-                found.add(words[0])
-            else:
-                lines.append(line)
-    for key, value in updates.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-    with open(filename, "w") as f:
-        f.writelines(lines)
 
 
 def inject_spin_flip_transfer(filename):

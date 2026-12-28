@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import sys
 
+from regression import update_modpara as set_modpara
+
 import numpy as np
 
 
@@ -20,26 +22,6 @@ MODES = {
         "NLanczosEstimatorMode": "1",
     },
 }
-
-
-def set_modpara(path, overrides):
-    with open(path) as handle:
-        lines = handle.read().splitlines()
-    seen = set()
-    out = []
-    for line in lines:
-        fields = line.split()
-        key = fields[0] if fields else ""
-        if key in overrides:
-            out.append("%-24s %s" % (key, overrides[key]))
-            seen.add(key)
-        else:
-            out.append(line)
-    for key, value in overrides.items():
-        if key not in seen:
-            out.append("%-24s %s" % (key, value))
-    with open(path, "w") as handle:
-        handle.write("\n".join(out) + "\n")
 
 
 def run_case(rootdir, namespace, name, overrides):

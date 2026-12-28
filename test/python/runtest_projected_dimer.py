@@ -34,8 +34,18 @@ def check_update(work, pair, local):
                                err_msg=work.name)
 
 
-def check_observables(work, local, ratio=dimer.PAIR):
-    summary, hops, occupations = dimer.read_measurement(work, SEED, local)
+def projected_pairs():
+    # Identity plus site exchange projects all inputs to the same pair
+    # state. The mixed case crosses the singular boundary on each hop.
+    return {
+        "regular": dimer.PAIR_MATRIX,
+        "singular": np.array([[2 * dimer.PAIR, 2.0], [0.0, 0.0]]),
+        "mixed": np.array([[2 * dimer.PAIR, 1.0], [1.0, 0.0]]),
+    }
+
+
+def verified_measurement(work, local, seed, ratio=dimer.PAIR):
+    summary, hops, occupations = dimer.read_measurement(work, seed, local)
     d = summary["double_occupancy"]
     if (summary["identity_residual"] > dimer.IDENTITY_TOLERANCE or
             not np.all(occupations.real > 0) or d >= 1):
@@ -46,7 +56,11 @@ def check_observables(work, local, ratio=dimer.PAIR):
     expected = (1 - d) * ratio + 2 * occupations[::-1] / ratio
     np.testing.assert_allclose(green.reshape(2, 2).sum(axis=1), expected, rtol=0,
                                atol=dimer.IDENTITY_TOLERANCE, err_msg=work.name)
-    return np.r_[summary["energy"], green, occupations]
+    return summary, np.r_[summary["energy"], green, occupations]
+
+
+def check_observables(work, local, ratio=dimer.PAIR):
+    return verified_measurement(work, local, SEED, ratio)[1]
 
 
 def run_case(solver, work, pair, procs, cg=None, path=0):
@@ -73,13 +87,7 @@ def exercise(build, directory):
     if procs:
         os.environ["MVMC_TEST_REPORT_SIZE"] = "1"
     local, _, _ = dimer.reference()
-    # Identity plus site exchange projects all inputs to the same pair
-    # state. The mixed case crosses the singular boundary on each hop.
-    cases = {
-        "regular": dimer.PAIR_MATRIX,
-        "singular": np.array([[2 * dimer.PAIR, 2.0], [0.0, 0.0]]),
-        "mixed": np.array([[2 * dimer.PAIR, 1.0], [1.0, 0.0]]),
-    }
+    cases = projected_pairs()
     for kind, phase in (("real", 1), ("complex", 1j)):
         reference = None
         for label, matrix in cases.items():

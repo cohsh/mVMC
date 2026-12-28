@@ -11,28 +11,17 @@ the same Linux/HPC environment.
 from __future__ import print_function
 
 import argparse
-import hashlib
 import json
-import math
 import os
 import platform
-import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 
-
-TIMER_PATTERN = re.compile(r"\[(41|95)\]\s+([0-9.eE+-]+)\s*$")
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+from regression import (read_definition_count, read_timers, sha256_file, update_modpara,
+                        write_initial_parameter)
 
 
 def write_standard_input(path, size, samples, warmup):
@@ -90,87 +79,8 @@ def write_momentum_projection(path, size, nmptrans):
                 )
 
 
-def replace_parameters(path, updates):
-    with open(path) as source:
-        lines = source.readlines()
-    remaining = dict(updates)
-    result = []
-    for line in lines:
-        columns = line.split()
-        if columns and columns[0] in remaining:
-            key = columns[0]
-            result.append("{:<16s} {}\n".format(key, remaining.pop(key)))
-        else:
-            result.append(line)
-    for key in sorted(remaining):
-        result.append("{:<16s} {}\n".format(key, remaining[key]))
-    with open(path, "w") as destination:
-        destination.writelines(result)
-
-
-def read_definition_count(path, keyword):
-    with open(path) as source:
-        for line in source:
-            columns = line.split()
-            if len(columns) >= 2 and columns[0] == keyword:
-                return int(columns[1])
-    raise RuntimeError("{} is missing from {}".format(keyword, path))
-
-
-def write_initial_parameter(path, workdir):
-    gutzwiller = read_definition_count(
-        os.path.join(workdir, "gutzwilleridx.def"), "NGutzwillerIdx"
-    )
-    jastrow = read_definition_count(
-        os.path.join(workdir, "jastrowidx.def"), "NJastrowIdx"
-    )
-    orbital = read_definition_count(
-        os.path.join(workdir, "orbitalidx.def"), "NOrbitalIdx"
-    )
-    values = [0.0] * 6
-    for index in range(gutzwiller + jastrow):
-        values.extend(
-            [
-                0.08 * math.sin(0.31 * (index + 1)),
-                0.0,
-                0.0,
-            ]
-        )
-    for index in range(orbital):
-        values.extend(
-            [
-                math.sin(0.37 * (index + 1))
-                + 0.23 * math.cos(0.19 * (index + 2)),
-                0.0,
-                0.0,
-            ]
-        )
-    with open(path, "w") as destination:
-        destination.write(
-            " ".join("{:.18e}".format(value) for value in values)
-        )
-        destination.write("\n")
-
-
 def read_transfer_count(path):
     return read_definition_count(path, "NTransfer")
-
-
-def read_timers(path):
-    timers = {}
-    with open(path) as source:
-        for line in source:
-            match = TIMER_PATTERN.search(line)
-            if match is not None:
-                timers[int(match.group(1))] = float(match.group(2))
-    missing = sorted(set((41, 95)) - set(timers))
-    if missing:
-        raise RuntimeError(
-            "{} is missing timer(s) {}".format(path, ", ".join(map(str, missing)))
-        )
-    if timers[41] <= 0.0 or timers[95] <= 0.0:
-        raise RuntimeError("timers must be positive: {}".format(timers))
-    return timers
 
 
 def run_checked(command, workdir, environment):
@@ -215,7 +125,7 @@ def prepare_case(
     standard_input = os.path.join(case, "StdFace.def")
     write_standard_input(standard_input, size, samples, warmup)
     run_checked([vmcdry, standard_input], case, environment)
-    replace_parameters(
+    update_modpara(
         os.path.join(case, "modpara.def"),
         {
             "NLanczosMode": "1",
@@ -263,7 +173,7 @@ def measure_case(
             "repeat{}".format(repeat + 1),
         )
         shutil.copytree(template, workdir)
-        replace_parameters(
+        update_modpara(
             os.path.join(workdir, "modpara.def"),
             {"RndSeed": str(2468 + repeat)},
         )
@@ -273,7 +183,7 @@ def measure_case(
             environment,
         )
         timers = read_timers(
-            os.path.join(workdir, "output", "zvo_CalcTimer.dat")
+            os.path.join(workdir, "output", "zvo_CalcTimer.dat"), required=(41, 95)
         )
         measurements.append(
             {

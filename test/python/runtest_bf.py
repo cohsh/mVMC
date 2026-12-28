@@ -8,25 +8,13 @@ import subprocess
 import sys
 import glob
 
+from regression import definition_fields, parse_norbitalidx, read_definition_count, update_modpara
+
 from backflow_def_helper import build_chain_nn_backflow, write_chain_nn_backflow
 
 
 def parse_nsite(modpara_path):
-    with open(modpara_path) as fp:
-        for line in fp:
-            cols = line.split()
-            if len(cols) >= 2 and cols[0] == "Nsite":
-                return int(cols[1])
-    raise RuntimeError("Nsite was not found in {}".format(modpara_path))
-
-
-def parse_norbitalidx(orbitalidx_path):
-    with open(orbitalidx_path) as fp:
-        for line in fp:
-            cols = line.split()
-            if len(cols) >= 2 and cols[0] == "NOrbitalIdx":
-                return int(cols[1])
-    raise RuntimeError("NOrbitalIdx was not found in {}".format(orbitalidx_path))
+    return read_definition_count(modpara_path, "Nsite")
 
 
 def read_namelist_keywords(namelist_path):
@@ -71,33 +59,7 @@ def assert_nonidentity_init_layout(workdir, allow_gutzwiller=False):
 
 
 def read_key_value_file(path):
-    values = {}
-    with open(path) as fp:
-        for line in fp:
-            cols = line.split()
-            if len(cols) == 2:
-                values[cols[0]] = cols[1]
-    return values
-
-
-def update_modpara(path, values):
-    found = set()
-    lines = []
-    with open(path) as fp:
-        for line in fp:
-            cols = line.split()
-            if cols and cols[0] in values:
-                lines.append("{:<15} {}\n".format(cols[0], values[cols[0]]))
-                found.add(cols[0])
-            else:
-                lines.append(line)
-
-    for key, value in values.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-
-    with open(path, "w") as fp:
-        fp.writelines(lines)
+    return {row[0]: row[1] for row in definition_fields(path) if len(row) == 2}
 
 
 def assert_modpara_value(path, key, expected):

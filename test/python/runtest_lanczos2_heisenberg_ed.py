@@ -1,11 +1,12 @@
 from __future__ import print_function
 
 import argparse
-import math
 import os
 import shutil
 import subprocess
 import sys
+
+from regression import read_definition_count, write_initial_parameter
 
 import numpy as np
 
@@ -236,47 +237,8 @@ RndSeed = 2468
         )
 
 
-def read_definition_count(path, keyword):
-    with open(path) as source:
-        for line in source:
-            columns = line.split()
-            if len(columns) >= 2 and columns[0] == keyword:
-                return int(columns[1])
-    raise AssertionError("{} is missing from {}".format(keyword, path))
-
-
 def write_standard_initial(path, workdir):
-    projector_count = sum(
-        read_definition_count(
-            os.path.join(workdir, filename), keyword
-        )
-        for filename, keyword in (
-            ("gutzwilleridx.def", "NGutzwillerIdx"),
-            ("jastrowidx.def", "NJastrowIdx"),
-        )
-    )
-    orbital_count = read_definition_count(
-        os.path.join(workdir, "orbitalidx.def"), "NOrbitalIdx"
-    )
-    values = [0.0] * 6
-    for index in range(projector_count):
-        values.extend(
-            [0.07 * math.sin(0.31 * (index + 1)), 0.0, 0.0]
-        )
-    for index in range(orbital_count):
-        values.extend(
-            [
-                math.sin(0.37 * (index + 1))
-                + 0.23 * math.cos(0.19 * (index + 2)),
-                0.0,
-                0.0,
-            ]
-        )
-    with open(path, "w") as destination:
-        destination.write(
-            " ".join("{:.18e}".format(value) for value in values)
-        )
-        destination.write("\n")
+    write_initial_parameter(path, workdir, projector_scale=0.07)
 
 
 def run_standard_smoke(rootdir):

@@ -2,7 +2,6 @@ from __future__ import print_function
 
 import argparse
 import datetime
-import hashlib
 import json
 import math
 import os
@@ -12,6 +11,8 @@ import statistics
 import subprocess
 import sys
 
+from regression import sha256_file, sha256_text
+
 
 SCHEMA_VERSION = 1
 ORDERS = tuple(range(4))
@@ -20,18 +21,6 @@ EXPECTED_PROFILE_FIXTURE = "p3_scaling_electronic_real"
 EXPECTED_PROFILE_SITES = (4, 6, 8)
 EXPECTED_PROFILE_QP = (1, 4)
 EXPECTED_PROFILE_RANKS = (1, 2, 4)
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def sha256_text(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def read_json(path):

@@ -1,6 +1,6 @@
 from __future__ import print_function
 
-from regression import mpi_command
+from regression import mpi_command, update_modpara as edit_modpara
 import glob
 import itertools
 import math
@@ -867,20 +867,7 @@ def invalid_backflow_state(nsite):
 
 
 def update_modpara(workdir, keyword, value):
-    path = os.path.join(workdir, "modpara.def")
-    lines = []
-    found = False
-    with open(path) as f:
-        for line in f:
-            cols = line.split()
-            if cols and cols[0] == keyword:
-                lines.append("{:<15} {}\n".format(keyword, value))
-                found = True
-            else:
-                lines.append(line)
-    if not found:
-        raise AssertionError("{} is missing from modpara.def".format(keyword))
-    write(path, "".join(lines))
+    edit_modpara(os.path.join(workdir, "modpara.def"), {keyword: value}, require_existing=True)
 
 
 def invalid_backflow_real_case(workdir):

@@ -1,12 +1,13 @@
 from __future__ import print_function
 
-import hashlib
 import json
 import math
 import os
 import shutil
 import statistics
 import sys
+
+from regression import sha256_file
 
 from backflow_def_helper import write_chain_nn_backflow
 from runtest_bf import (
@@ -23,14 +24,6 @@ from runtest_bf import (
 
 FIXTURE_NAME = "BackFlow_HPhi_Chain_L4"
 BASE_MODEL = "BackFlow_Optimization_Complex_MultiQP"
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def load_manifest(rootdir):

@@ -14,6 +14,8 @@ import os
 import shutil
 import sys
 
+from regression import update_modpara as edit_modpara
+
 import numpy as np
 
 import grandcanonical_antiparallel_oracle as oracle
@@ -531,21 +533,7 @@ def set_header_count(workdir, name, value):
 
 
 def update_modpara(workdir, key, value):
-    def change(lines):
-        out = []
-        found = False
-        for line in lines:
-            fields = line.split()
-            if fields and fields[0] == key:
-                found = True
-                if value is not None:
-                    out.append("{:<15} {}\n".format(key, value))
-            else:
-                out.append(line)
-        if not found and value is not None:
-            out.append("{:<15} {}\n".format(key, value))
-        return out
-    edit_file(workdir, "modpara.def", change)
+    edit_modpara(os.path.join(workdir, "modpara.def"), {key: value})
 
 
 def add_namelist(workdir, keyword, filename, text=None):

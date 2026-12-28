@@ -8,7 +8,7 @@ import sys
 import glob
 
 from backflow_def_helper import build_chain_nn_backflow, write_chain_nn_backflow
-from regression import read_time
+from regression import read_time, definition_fields, parse_norbitalidx, update_modpara as edit_modpara
 
 
 def copy_base_defs(refdir, workdir):
@@ -412,31 +412,7 @@ def resize_spin_changing_chain_case(workdir, nsite):
 
 
 def update_modpara(workdir, updates):
-    path = os.path.join(workdir, "modpara.def")
-    found = set()
-    lines = []
-    with open(path) as fp:
-        for line in fp:
-            cols = line.split()
-            if cols and cols[0] in updates:
-                lines.append("{:<15} {}\n".format(cols[0], updates[cols[0]]))
-                found.add(cols[0])
-            else:
-                lines.append(line)
-    for key, value in updates.items():
-        if key not in found:
-            lines.append("{:<15} {}\n".format(key, value))
-    with open(path, "w") as fp:
-        fp.writelines(lines)
-
-
-def parse_norbitalidx(path):
-    with open(path) as fp:
-        for line in fp:
-            cols = line.split()
-            if len(cols) >= 2 and cols[0] == "NOrbitalIdx":
-                return int(cols[1])
-    raise RuntimeError("NOrbitalIdx was not found in {}".format(path))
+    edit_modpara(os.path.join(workdir, "modpara.def"), updates)
 
 
 def write_nonidentity_init_parameter(path, nprojbf, nslater,
@@ -563,13 +539,7 @@ def read_child_opt_rows(path):
 
 
 def read_key_values(path):
-    values = {}
-    with open(path) as fp:
-        for line in fp:
-            cols = line.split()
-            if len(cols) >= 2:
-                values[cols[0]] = cols[1:]
-    return values
+    return {row[0]: row[1:] for row in definition_fields(path)}
 
 
 def read_bffsz_profile_stats(path, source, kind):

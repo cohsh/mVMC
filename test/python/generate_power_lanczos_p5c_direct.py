@@ -1,7 +1,6 @@
 from __future__ import print_function
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -9,6 +8,8 @@ import statistics
 import subprocess
 import tempfile
 import time
+
+from regression import sha256_file
 
 
 EXPECTED_POLICY_ID = "power-lanczos-zero-support-p5c-testing-v2"
@@ -31,17 +32,6 @@ def require(condition, message):
 def read_json(path):
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def atomic_write_json(path, payload):

@@ -6,7 +6,31 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from regression import solver_command
+from regression import modpara_values, read_timers, solver_command, update_modpara
+
+
+def check_helpers(root):
+    params = root / "modpara.def"
+    params.write_text("seed 1\nrbm1 x\nmode 3\nsamples 20")
+    update_modpara(params, {"seed": 9, "mode": None, "new": 1}, ("rbm",))
+    assert modpara_values(params) == {"seed": "9", "samples": "20", "new": "1"}
+    original = params.read_bytes()
+    try:
+        update_modpara(params, {"absent": 3}, require_existing=True)
+    except AssertionError:
+        assert params.read_bytes() == original
+    else:
+        raise AssertionError("Missing required field was inserted")
+    timers = root / "timers.dat"
+    timers.write_text("All [0] 1.0\nLocal [41] 1e-4\nOther [95] 0.0\n")
+    assert read_timers(timers, required=(41,)) == {0: 1.0, 41: 0.0001, 95: 0.0}
+    for data in ("", "nan", "inf", "-1", "0", "1\nAgain [41] 1"):
+        timers.write_text("Local [41] " + data + "\n")
+        try:
+            read_timers(timers, required=(41,))
+        except (ValueError, RuntimeError):
+            continue
+        raise AssertionError("Accepted invalid timer " + data)
 
 
 def main():
@@ -21,6 +45,7 @@ def main():
     drivers = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(dir=".") as tmp:
         root = Path(tmp).resolve()
+        check_helpers(root)
         wd = root / "test/python"
         refs = wd / "data/probe/ref"
         refs.mkdir(parents=True)

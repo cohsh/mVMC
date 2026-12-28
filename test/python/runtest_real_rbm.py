@@ -8,7 +8,7 @@ import sys
 
 import numpy as np
 
-from regression import read_time
+from regression import read_time, read_definition_count as read_modpara_int, update_modpara
 
 
 RBM_NAMELIST_KEYS = (
@@ -28,35 +28,6 @@ def copy_def_files(source, destination):
     for name in os.listdir(source):
         if name.endswith(".def") and name != "initial.def":
             shutil.copy(os.path.join(source, name), destination)
-
-
-def update_modpara(filename, updates, remove_prefixes=()):
-    found = set()
-    result = []
-    with open(filename) as source:
-        for line in source:
-            words = line.split()
-            if words and any(words[0].startswith(prefix) for prefix in remove_prefixes):
-                continue
-            if words and words[0] in updates:
-                result.append("{:<18} {}\n".format(words[0], updates[words[0]]))
-                found.add(words[0])
-            else:
-                result.append(line)
-    for key, value in updates.items():
-        if key not in found:
-            result.append("{:<18} {}\n".format(key, value))
-    with open(filename, "w") as destination:
-        destination.writelines(result)
-
-
-def read_modpara_int(filename, key):
-    with open(filename) as source:
-        for line in source:
-            words = line.split()
-            if len(words) >= 2 and words[0] == key:
-                return int(words[1])
-    raise RuntimeError("{} not found in {}".format(key, filename))
 
 
 def set_all_complex_types(workdir, value):
