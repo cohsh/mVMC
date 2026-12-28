@@ -17,6 +17,9 @@ Use unmodified upstream mVMC 1.5.0 as the cumulative control. Resolve the
 public `develop` tip independently and pin it before timing both builds.
 Run a fresh direct pair for significant improvements, changed environments
 and published results. Reuse a verified build when possible.
+For [algorithm experiments](../../benchmarks/README.md#isolate-an-experimental-algorithm),
+measure each candidate option separately and in combination. Check which
+paths actually ran. Keep diagnostic timings separate from default results.
 
 ```sh
 CANDIDATE_ID=$(git rev-parse refs/heads/develop)

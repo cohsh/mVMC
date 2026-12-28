@@ -120,6 +120,67 @@ in alternating order (`paired-alternating-wait4`). Reuse an intact, verified
 build under unchanged conditions. Rebuild after toolchain or library changes.
 Keep earlier records when refreshing the control.
 
+## Isolate an experimental algorithm
+
+Run the default pair first. Add one `--candidate-option` at a time, then
+combine the same requests in a fresh directory. For example, with the
+stored control above, run
+
+~~~sh
+python3 benchmarks/bench.py run standard --reuse-upstream paired-standard \
+  --candidate candidate --candidate-id "$CANDIDATE_ID" --out spin-only \
+  --candidate-option spin
+~~~
+
+The harness rejects ambient settings for these four switches. It records
+the requests in the plan, candidate trials and report. Input generation
+and the control run use the defaults. These experiments are diagnostic.
+Keep them separate from published default performance. Inspect solver
+diagnostics for actual use and fallbacks before attributing a speedup.
+
+| Option | Standalone setting | Applicability |
+|---|---|---|
+| `spin` | `MVMC_COMPRESS_SPIN=1` | Balanced fixed-spin antiparallel pairs with at least two retained angles. Excludes block updates, BackFlow, Lanczos and reweighting. |
+| `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical rebuilds with exactly zero occupied same-spin blocks. Singular, ill-conditioned or out-of-range results return to the full skew path. |
+| `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Consecutive identical ordered states within an ordinary serial real SR step. Each visit still contributes its own sample. Check the reuse count. |
+| `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Select one method for stored SR columns (`NSRCG=1` or `2`). Conventional direct SR (`NSRCG=0`) remains an independent control. |
+
+### Discrete spin projection
+
+For $p$ up and $p$ down electrons, every Pfaffian matching contains
+equally many pairs of each like-spin type. Each pair of such factors
+contributes $1-x^2$ up to a constant, with $x=\cos\beta$. Each opposite-spin
+factor is affine in $x$. The degree is at most $p$ for each translated
+amplitude, its parameter derivatives and fixed-sector transitions.
+The total-spin polynomial raises the bound to $p+S$.
+
+The compressed rule uses $k=\lfloor(p+S)/2\rfloor+1$ nodes for the **original
+discrete measure** including the sine Jacobian. Simply reducing
+`NSPGaussLeg` changes that measure. The solver checks Legendre moments
+through degree $2k-1$ and retains the original grid if checks fail, there
+is no saving, or the split would have too few components. Check the
+requested and effective orders. Near cancellation, small absolute errors
+can change amplitude ratios or a Monte Carlo trajectory. Compare individual
+amplitudes and the first update as well as complete runs.
+
+### Stored SR columns
+
+With $P$ active real directions and $M$ samples, let $A$ contain centered
+derivatives weighted by $\sqrt{w_j/\sum w_j}$. For a positive diagonal
+shift $D$, write $B=D^{-1/2}A$. The Woodbury solve factors
+$I+B^T B$ of order $M$ in place of $I+BB^T$ of order $P$. Beyond the
+stored columns, the dense factor needs $O(\min(P,M)^2)$ space. The
+sample solve costs $O(PM^2+M^3)$ and can lose accuracy by subtraction.
+
+On a single rank, automatic selection tries the smaller dense system when
+its order is at most half the larger dimension and below twice the CG
+iteration limit. This is a cost heuristic. Check the reported order and
+residual against the measured time. The original matrix-free operator
+checks the result. Unsupported cases, a failed factorization or an
+excessive residual retain CG from its original starting point. Compare
+the first update with streaming direct SR under the same shift and cutoff.
+Use `large` to check whether the savings persist at higher parameter counts.
+
 ## Versioned initial states
 
 The default [v2 protocol](v2/protocol.json) inherits the [v1 settings](v1/protocol.json)

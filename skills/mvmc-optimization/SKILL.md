@@ -18,6 +18,9 @@ ordinary optimization use `NVMCCalMode=0`. Set the averaging window
 - For a solver comparison use the same initial state, parameter ordering,
   stochastic stream, sample budget, projection, cutoff and diagonal shift.
   Compare the **first update** before trajectories diverge.
+  For [stored columns](../../benchmarks/README.md#stored-sr-columns), record
+  the active dimension, sample count, chosen solver, residual and fallback
+  reason. Check `SR_StoredSolvers` before attributing a timing change to SR.
 - For a noisy or stationary-looking run, follow the
   [diagnostic table](references/diagnosis.md) before changing parameters.
   Preserve the last successful checkpoint separately from failed runs.
