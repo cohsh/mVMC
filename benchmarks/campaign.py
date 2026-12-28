@@ -150,7 +150,8 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
             values = {}
             if stored:
                 pair["base"] = stored.trial(pair)
-                values["base"] = stored.observations(pair, case, tools, jobs[seed]["files"])
+                with configured(env):
+                    values["base"] = stored.observations(pair, case, tools, jobs[seed]["files"])
             for arm, work in zip(arms, paths):
                 if not replay:
                     copy_input(parent / f"input-{seed}", work)
@@ -268,7 +269,11 @@ def run(args, out, resume):
                 directory = ROOT / "test/python/data" / case[key]
                 engine[str(directory.relative_to(ROOT))] = tree_digest(directory)
     for name, identity in analysis_tools(builds["candidate"]).items():
-        engine["tool/" + name] = identity
+        key = "tool/" + name
+        if stored:
+            historical = getattr(stored, "engine", {})
+            require(historical.get(key, identity) == identity, "Stored analysis executable differs")
+        engine[key] = identity
 
     journal = Journal(out, plan, resume)
     for case in plan["cases"]:

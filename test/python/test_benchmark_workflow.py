@@ -35,7 +35,7 @@ class Workflow(BenchmarkCase):
 
     def test_sweep_resume(self):
         args = SimpleNamespace(suite="standard", since=None, changed=[], candidate_option=["spin"],
-                               sweep=True, candidate_id="a" * 40, base_id=None, fresh=False,
+                               sweep=True, _selected={}, candidate_id="a" * 40, base_id=None, fresh=False,
                                version="v2", reference="upstream", out=self.workspace() / "group",
                                resume=False)
         seen = []

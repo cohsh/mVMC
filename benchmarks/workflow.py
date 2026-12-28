@@ -76,8 +76,7 @@ def measure(args):
         start(args, out)
     result = report(out, args.candidate_id)
     if args.reference == "upstream" and args.base and result["status"] != "invalid":
-        if not (out / "retained.json").exists():
-            retain(out, args.base.resolve(), args.base_pin, result=result)
+        retain(out, args.base.resolve(), args.base_pin, result=result)
         if automatic:
             from toolchain import remember
             remember(args, out)
@@ -97,6 +96,8 @@ def automate(args):
     else:
         require(not (args.since or args.changed), "Use auto focus to select by change")
         suites = [args.suite]
+    require(len(suites) == 1 or not args.import_control,
+            "Seed each suite separately before running a multi-suite focus plan")
     spec = dict(schema=1, candidate=commit_id(args.candidate_id), base=args.base_id,
                 version=args.version, reference=args.reference, fresh=args.fresh,
                 suites={s: digest(recipe(args.version, s)) for s in suites}, variants=options)
@@ -107,12 +108,18 @@ def automate(args):
         args.out.mkdir(mode=0o700, parents=True)
         checkpoint(path, spec)
     directories = []
+    selections = {}
     for suite, group in product(suites, options):
         child = copy(args)
         child.suite, child.candidate_option = suite, group
         child.out = args.out / (suite + "-" + ("+".join(group) or "default"))
         require(not child.out.is_symlink(), "Unexpected campaign link")
         child.resume = args.resume and child.out.exists()
-        measure(prepare(child))
+        prepared = prepare(child)
+        # The first direct run can supply the stored control for all later
+        # variants. A changed build in the middle of a sweep is inadmissible.
+        require(selections.setdefault(suite, prepared._selected) == prepared._selected,
+                "Build selection changed within a sweep")
+        measure(prepared)
         directories.append(child.out)
     return directories

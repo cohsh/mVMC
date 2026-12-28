@@ -7,9 +7,11 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmark_case import BenchmarkCase
+import baseline
 import campaign
 from baseline import Stored
 from provenance import digest, read, save
+from regression import sha256_file
 from results import recorded_pairs, recorded_plan
 from workloads import input_files, recipe
 
@@ -72,7 +74,90 @@ class Resume(BenchmarkCase):
     def observe(self, case, work, tools, env, diagnostic, seed, *, stored):
         self.inspected.append((work.name, stored))
         value = float((work / "measurement").read_text())
-        return dict(timers={0: 1.0}, means={"energy": value}), {"energy": np.array([value])}
+        return dict(timers={0: 1.0, 2: 0.7, 10: 0.1}, means={"energy": value}), {"energy": np.array([value])}
+
+    def complete_control(self):
+        source = self.workspace()
+        (source / "input").write_text("fixture")
+        binaries = {name: source / name for name in ("vmc.out", "vmcdry.out")}
+        for name, path in binaries.items():
+            path.write_text(name)
+        pin = dict(files={"input": sha256_file(source / "input")}, submodules={})
+        original = campaign.describe_build
+
+        def describe(build, *args):
+            info = original(build, *args)
+            if build == self.args.base:
+                pin["revision"] = info["revision"]
+                info.update(source_digest=digest(pin["files"]),
+                            binaries={name: sha256_file(p) for name, p in binaries.items()})
+            return info
+
+        with patch.object(campaign, "describe_build", describe):
+            campaign.start(self.args, self.out)
+        stub = patch.multiple(baseline, build_fields=lambda _: {},
+                              verified_build=lambda *_: (source, pin, binaries),
+                              verify_source=lambda root, p: self.assertEqual(
+                                  sha256_file(root / "input"), p["files"]["input"]))
+        stub.start()
+        self.addCleanup(stub.stop)
+        return recorded_plan(self.out)
+
+    def retain(self):
+        return baseline.retain(self.out, self.args.base, None, result={"status": "within_budget"})
+
+    def test_interrupted_retention(self):
+        plan = self.complete_control()
+        manifest = self.out / "retained.json"
+        before = (self.out / "trials.jsonl").read_bytes()
+        with patch("baseline.shutil.copyfile", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.retain()
+        dest = self.out / "upstream"
+        self.assertFalse(dest.exists())
+        # Legacy interrupted copies must survive recovery.
+        dest.mkdir()
+        (dest / "input").write_text("partial")
+        with patch("baseline.checkpoint", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.retain()
+        self.assertFalse(manifest.exists())
+        self.assertEqual(next(self.out.glob(".interrupted-*/upstream/input")).read_text(), "partial")
+        self.assertEqual(self.retain(), baseline.conditions(plan))
+        complete = manifest.read_bytes()
+        manifest.write_bytes(complete[:-15])
+        self.retain()
+        self.assertEqual(manifest.read_bytes(), complete)
+        self.assertEqual(next(self.out.glob(".interrupted-*/retained.json")).read_bytes(), complete[:-15])
+        self.assertEqual((self.out / "trials.jsonl").read_bytes(), before)
+
+    def test_changed_trial_cannot_be_registered(self):
+        self.complete_control()
+        path = self.out / self.case / "0-17-base/measurement"
+        measured = path.read_bytes()
+        path.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "Changed upstream trial"):
+            self.retain()
+        path.write_bytes(measured)
+        self.assertEqual(self.retain(), self.retain())
+        path.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "Stored upstream artifacts changed"):
+            self.retain()
+
+    def test_recheck_saved_diagnostics(self):
+        plan = self.complete_control()
+        self.retain()
+        stored = Stored(self.out, plan["recipe_id"], plan["expected"])
+        self.assertEqual(stored.engine, plan["engine"])
+        case = plan["cases"][0]
+        files = case["inputs"][0]["files"]
+        for step in (-1, 0, 1):
+            pair = stored.pairs[self.case, step, 17]
+            with patch("observables.observe", side_effect=self.observe) as observe:
+                stored.observations(pair, case, None, files)
+                self.assertEqual(observe.call_args[0][4], step == 0)
+        pair["base"]["means"]["energy"] += 1
+        with patch("observables.observe", side_effect=self.observe), self.assertRaisesRegex(
+                ValueError, "Stored numerical diagnostics changed"):
+            stored.observations(pair, case, None, files)
 
     def interrupt(self, name="1-17-base"):
         self.stop = name
