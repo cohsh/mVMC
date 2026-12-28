@@ -123,7 +123,7 @@ static int AcceptFSZMove(CanonicalProposal *state, const int *projCntNew, int ti
   }
 #endif
   if (timer) StopTimer(timer + 2);
-  for (int i = 0; i < NProj; ++i) TmpEleProjCnt[i] = projCntNew[i];
+  commitProjection(TmpEleProjCnt, projCntNew, NULL);
   state->log_ip = new_log;
   return 1;
 }
@@ -1584,7 +1584,7 @@ void VMC_BF_MakeSample_fsz(MPI_Comm comm) {
               "error: BF-FSZ accepted matrix-free Slater/full mismatch\n");
           MPI_Abort(MPI_COMM_WORLD,EXIT_FAILURE);
         }
-        for(i=0;i<NProj;i++) TmpEleProjCnt[i] = projCntNew[i];
+        commitProjection(TmpEleProjCnt, projCntNew, NULL);
         for(i=0;i<16*Nsite*Nrange;i++) TmpEleProjBFCnt[i] = projBFCntNew[i];
         logIpOld = CalculateLogIP_fcmp(PfM,qpStart,qpEnd,comm);
         nAccept++;

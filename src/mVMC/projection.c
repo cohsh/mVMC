@@ -71,22 +71,33 @@ static inline double addProjectionTerm(double value, int p, const int *counts,
   return value + creal(Proj[p]) * (double)delta;
 }
 
-static inline double projectionExponent(const int *counts, const int *previous,
-                                        const unsigned *changed) {
+/* Read or commit only initialized scratch entries. Shared indices occur
+ * once, in dense summation order. Commit only after final acceptance. */
+static inline double visitProjectionChanges(const int *counts, const int *previous,
+                                             const unsigned *changed, int *commit) {
   double value = 0.0;
-  if (!changed) {
-    for (int p = 0; p < NProj; ++p)
-      value = addProjectionTerm(value, p, counts, previous);
-  } else {
-    /* Shared indices contribute once, in exactly the dense summation order. */
-    const int words = projectionWords();
-    for (int w = 0; w < words; ++w) {
-      for (unsigned bits = changed[w]; bits; bits &= bits - 1) {
-        const int p = w * projectionWordBits + firstProjectionBit(bits);
-        value = addProjectionTerm(value, p, counts, previous);
-      }
+  const int words = projectionWords();
+  for (int w = 0; w < words; ++w) {
+    for (unsigned bits = changed[w]; bits; bits &= bits - 1) {
+      const int p = w * projectionWordBits + firstProjectionBit(bits);
+      if (commit) commit[p] = counts[p];
+      else value = addProjectionTerm(value, p, counts, previous);
     }
   }
+  return value;
+}
+
+static inline void commitProjection(int *current, const int *counts, const unsigned *changed) {
+  if (changed) visitProjectionChanges(counts, NULL, changed, current);
+  else if (NProj) memcpy(current, counts, (size_t)NProj * sizeof(*current));
+}
+
+static inline double projectionExponent(const int *counts, const int *previous,
+                                        const unsigned *changed) {
+  if (changed) return visitProjectionChanges(counts, previous, changed, NULL);
+  double value = 0.0;
+  for (int p = 0; p < NProj; ++p)
+    value = addProjectionTerm(value, p, counts, previous);
   return value;
 }
 
@@ -210,8 +221,8 @@ static inline void updateJastrow(ProjectionUpdate update, int offset,
   }
 }
 
-/* One hop (i,s) -> (j,t). Only a transfer ratio may consume a partial
- * result. Successive hops use complete counts and may update in place. */
+/* One hop (i,s) -> (j,t). Only a single hop may use a mask.
+ * Successive hops use complete counts and may update in place. */
 static inline void updateProjection(int i, int j, int s, int t, int *counts,
                                     const int *previous, const int *eleNum,
                                     unsigned *changed) {

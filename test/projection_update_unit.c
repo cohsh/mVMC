@@ -68,6 +68,10 @@ static int check_move(int mask, int from, int to, const int *num, const int *bef
               mask, from, to, actual, reference);
       return 1;
     }
+    int accepted[sparseCounts];
+    memcpy(accepted, before, sizeof(accepted));
+    commitProjection(accepted, result, changed);
+    if (memcmp(accepted, expected, sizeof(accepted)) != 0) return 1;
     return 0;
   }
   for (int fsz = (s != t); fsz <= 1; ++fsz) {

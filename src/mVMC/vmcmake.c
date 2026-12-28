@@ -90,6 +90,7 @@ typedef struct {
   double complex *pf_complex;
   double complex log_ip;
   int *projection;
+  unsigned *changed;
   double complex *rbm;
   int singular, fresh;
 #ifdef _pf_block_update

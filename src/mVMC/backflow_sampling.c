@@ -469,7 +469,7 @@ static int BeginBackFlowIntervals(BFSampleTransaction *tx, BFMultiQPSampleAudit 
 
 static void BFAcceptCounts(const BFSampleTransaction *tx, BFMultiQPSampleAudit *audit,
                            const int *proj, const int *bf) {
-  for (int i = 0; i < NProj; ++i) TmpEleProjCnt[i] = proj[i];
+  commitProjection(TmpEleProjCnt, proj, NULL);
   for (int i = 0; i < 16 * Nsite * Nrange; ++i) TmpEleProjBFCnt[i] = bf[i];
   bfMultiQPSampleAuditAfterAccept(audit, TmpEleIdx, TmpEleCfg, TmpEleNum,
       TmpEleProjCnt, proj, TmpEleProjBFCnt, bf, tx->slater, tx->pf, tx->inv,

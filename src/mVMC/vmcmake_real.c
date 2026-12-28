@@ -234,12 +234,14 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
     return;
   }
   const int rows = move.count;
+  unsigned *changed = rows == 1 ? p->changed : NULL;
   const int timer = rows == 1 ? 60 : 65;
   TimerStart[timer] = advanceTimer(31, 31 + rows);
   for (int i = 0; i < rows; ++i) {
     const int from = move.from[i], to = move.to[i], spin = move.spin[i];
     updateEleConfig(move.particle[i], from, to, spin, TmpEleIdx, TmpEleCfg, TmpEleNum);
-    UpdateProjCnt(from, to, spin, p->projection, i ? p->projection : TmpEleProjCnt, TmpEleNum);
+    updateProjection(from, to, spin, spin, p->projection,
+                     i ? p->projection : TmpEleProjCnt, TmpEleNum, changed);
     if (FlagRBM)
       UpdateRBMCnt(from, to, spin, p->rbm, i ? p->rbm : TmpRBMCnt, TmpEleNum);
   }
@@ -253,7 +255,7 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
   if (RequireCompleteMeasurement() &&
       ((!isfinite(creal(next)) && creal(next) != -INFINITY) || !isfinite(cimag(next))))
     CanonicalFailure("proposal");
-  double complex ratio = LogProjRatio(p->projection, TmpEleProjCnt);
+  double complex ratio = projectionExponent(p->projection, TmpEleProjCnt, changed);
   if (FlagRBM) {
     /* The RBM reduction may round differently across OpenMP teams.
      * Use one value for the whole chain, preserving one draw per rank. */
@@ -292,7 +294,7 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
       }
     }
     if (accept) {
-      for (int i = 0; i < NProj; ++i) TmpEleProjCnt[i] = p->projection[i];
+      commitProjection(TmpEleProjCnt, p->projection, changed);
       if (FlagRBM)
         for (int i = 0; i < NRBM_PhysLayerIdx + Nneuron; ++i) TmpRBMCnt[i] = p->rbm[i];
       p->log_ip = next;
@@ -340,6 +342,9 @@ static void beginCanonicalChain(CanonicalChain *chain, MPI_Comm comm, int real_m
   else
     p->pf_complex = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(*p->pf_complex)), "proposal");
   p->projection = GCCheckedMalloc(GCCheckedMulSize(NProj, sizeof(int)), "proposal counts");
+  const int words = projectionTransferWords();
+  if (words)
+    p->changed = GCCheckedMalloc(GCCheckedMulSize(words, sizeof(*p->changed)), "proposal mask");
   if (FlagRBM)
     p->rbm = GCCheckedMalloc(GCCheckedMulSize(NRBM_PhysLayerIdx + Nneuron, sizeof(*p->rbm)),
                              "proposal RBM");
@@ -364,6 +369,7 @@ static void finishCanonicalChain(CanonicalChain *chain) {
   free(chain->state.pf_real);
   free(chain->state.pf_complex);
   free(chain->state.projection);
+  free(chain->state.changed);
   free(chain->state.rbm);
 }
 
