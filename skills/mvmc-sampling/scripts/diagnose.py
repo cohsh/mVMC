@@ -15,7 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/mvmc-analysis/scripts"))
 sys.path.insert(0, str(ROOT / "test/python"))
-from mvmc_data import read_energy, read_table
+from mvmc_data import read_energy, read_energy_bin, read_table
 from regression import read_time
 
 
@@ -180,10 +180,7 @@ def ordered(values, args):
 
 
 def one_bin(path):
-    table = read_energy(path)
-    if len(table) != 1:
-        raise ValueError("Expected one fixed-state bin per file. Analyze optimization histories with sr.")
-    return float(table[0, 0])
+    return float(read_energy_bin(path)[0, 0])
 
 
 def diagnose(args):

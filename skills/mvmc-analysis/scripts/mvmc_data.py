@@ -46,6 +46,25 @@ def read_energy(path):
     return _read_table(path, len(ENERGY_COLUMNS), energy=True)
 
 
+def read_energy_bin(path):
+    """Require one fixed-state measurement and retain all six fields."""
+    table = read_energy(path)
+    if len(table) != 1:
+        raise ValueError("Expected one fixed-state bin per file. Analyze optimization histories with sr.")
+    return table
+
+
+def select_green(data, indices):
+    """Select all occurrences of an ordered operator in a validated table."""
+    labels = data[:, :-2]
+    if len(indices) != labels.shape[1]:
+        raise ValueError("supply all {} indices in operator order".format(labels.shape[1]))
+    selected = data[np.all(labels == indices, axis=1)]
+    if not len(selected):
+        raise ValueError("requested Green function is absent")
+    return selected
+
+
 def read_green(path, indices=None):
     """Preserve the ordered labels, including any repeated requests."""
     data = read_table(path)
@@ -55,13 +74,7 @@ def read_green(path, indices=None):
     if (np.any(labels < 0) or np.any(labels != np.floor(labels))
             or np.any(labels[:, 1::2] > 1)):
         raise ValueError("invalid site or spin index in {}".format(path))
-    if indices is not None:
-        if len(indices) != labels.shape[1]:
-            raise ValueError("supply all {} indices in operator order".format(labels.shape[1]))
-        data = data[np.all(labels == indices, axis=1)]
-        if not len(data):
-            raise ValueError("requested Green function is absent")
-    return data
+    return data if indices is None else select_green(data, indices)
 
 
 def _path_columns(path):

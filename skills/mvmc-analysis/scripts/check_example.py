@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 import extract
-from mvmc_data import read_energy, write_table, ENERGY_COLUMNS
+from mvmc_data import ENERGY_COLUMNS, read_energy, read_energy_bin, read_green, write_table
 
 
 def rows(*args):
@@ -24,11 +24,23 @@ def rows(*args):
     return values
 
 
+def check_readers():
+    first = "0 0 0 nan 0 0\n"
+    assert read_energy_bin(StringIO(first)).tolist() == [[0, 0, 0, None, 0, 0]]
+    np.testing.assert_raises(ValueError, read_energy_bin, StringIO(first + first))
+    rows = "0 0 1 1 2 0\n1 1 0 0 3 0\n0 0 1 1 4 0\n"
+    matches = read_green(StringIO(rows), [0, 0, 1, 1])
+    np.testing.assert_array_equal(matches[:, -2], [2, 4])
+    for labels in ([1, 0, 0, 1], [0, 0]):
+        np.testing.assert_raises(ValueError, read_green, StringIO(rows), labels)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--svg", action="store_true", help="also check SVG rendering")
     args = parser.parse_args()
+    check_readers()
     out = args.output
     energy = rows("energy", out / "zvo_out_001.dat")
     if energy.shape != (1, 6):
