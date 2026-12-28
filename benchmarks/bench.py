@@ -46,7 +46,7 @@ def measurement(run, suites):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     actions = parser.add_subparsers(dest="action", required=True)
     pin = actions.add_parser("pin", help="Export source checks for an archive build")
     pin.add_argument("revision")
