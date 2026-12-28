@@ -146,17 +146,28 @@ def select_results(records, target, policy):
     return primary, supplementary, coverage, previous
 
 
-def compare_table(record, env, filename, archived=False):
+def caption(record, env, filename, archived):
     a, b = [record[k]["revision"] for k in ARMS]
     role = "Historical · " if archived else ""
-    titles = labels(record)
     control = "Upstream 1.5.0" if record["reference"] == "upstream" else record["reference"].title()
-    lines = [environment_text(record, env), "",
-             f"{role}**{record['suite'].title()} {record['version']}** · {record['date']} UTC · "
-             f"{control} [{a[:10]}]({REPO}/commit/{a}) → "
-             f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "
-             f"[Data](docs/data/{filename})", "",
-             f"| Case | Speedup | {record['reference'].title()} s | Fork s | "
+    return (f"{environment_text(record, env)}\n\n"
+            f"{role}**{record['suite'].title()} {record['version']}** · {record['date']} UTC · "
+            f"{control} [{a[:10]}]({REPO}/commit/{a}) → "
+            f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "
+            f"[Data](docs/data/{filename})")
+
+
+def tables_by_device(entries):
+    """Keep each measurement in its own table under its processor heading."""
+    grouped = defaultdict(list)
+    for model, description, body in entries:
+        grouped[model].append(description + "\n\n" + body)
+    return "\n\n".join(f"### {model}\n\n" + "\n\n".join(items) for model, items in grouped.items())
+
+
+def compare_table(record):
+    titles = labels(record)
+    lines = [f"| Case | Speedup | {record['reference'].title()} s | Fork s | "
              f"{record['reference'].title()} MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
              "|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for row in sorted(record["rows"], key=lambda item: item["stage"] == "generation"):
@@ -191,19 +202,14 @@ def compare_table(record, env, filename, archived=False):
 
 
 def detailed(records, active, environments):
-    costs, precision, scaling, exact, history = [], [], [], [], []
-    for filename, record in active:
+    timings, targets, layouts, dimers, history = [], [], [], [], []
+    for model, description, record in active:
         titles = labels(record)
-        env_id = record["environment"]
-        env = environments[env_id]
-        costs += [f"**{record['suite'].title()} · [{record['reference']}](docs/data/{filename})** "
-                  f"({record['date']} UTC). {env['physical_cores']} cores, {env['sockets']} sockets, "
-                  f"{env['memory_mib']} MiB, {env['os']} {env['os_version']}, {env['architecture']}. "
-                  f"{compiler_text(env)}. {library_text(env, record)}.", "",
-                  "| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |",
-                  "|:---|---:|---:|---:|:---|:---|"]
+        env = environments[record["environment"]]
+        description += f" · {env['os']} {env['os_version']}, {env['architecture']}"
+        costs, precision, scaling, exact = [], [], [], []
         for row in record["rows"]:
-            title = f"[{titles[row['name']]}](docs/data/{filename}) · {record['reference']} · {env_id[4:12]}"
+            title = titles[row["name"]]
             if row["status"] == "invalid":
                 costs.append(f"| {title} | — | — | — | Not comparable | Not comparable |")
                 continue
@@ -224,32 +230,42 @@ def detailed(records, active, environments):
                                  f"{fmt(a['measured_seconds'])} → {fmt(b['measured_seconds'])} | "
                                  f"{fmt(a['projected_seconds'])} → {fmt(b['projected_seconds'])} | "
                                  f"{fmt(b['tau_int_bins'])} | {fmt(b['effective_bins'])} |")
-        costs.append("")
+        for tables, rows, header, borders in (
+            (timings, costs, "| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |",
+             "|:---|---:|---:|---:|:---|:---|"),
+            (targets, precision,
+             "| Observable | Target SE | SE base → fork | Measured s base → fork | Projected s base → fork | Fork τ | Fork ESS |",
+             "|:---|---:|---:|---:|---:|---:|---:|"),
+            (layouts, scaling, "| Case and layout | Speedup | Efficiency |", "|:---|---:|---:|"),
+            (dimers, exact, "| Case | Ground energy | Trial energy | Sample − trial | Identity residual |",
+             "|:---|---:|---:|---:|---:|"),
+        ):
+            if rows:
+                tables.append((model, description, "\n".join([header, borders, *rows])))
+
     for file, d in reversed(records):
         env_id = d["environment"]
-        machine = environments[env_id]["cpu"]
+        machine = device_title(d, environments[env_id])
         decision = STATUS[combine([r["status"] for r in d["rows"]])]
         history.append(f"- [{d['finished_utc']} · {d['suite']} {d['version']} · {d['reference']} · "
                        f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file}) "
                        f"· [{machine}](docs/data/environments/{env_id}.json) — {decision}")
     lines = ["## Timing variability and memory", "",
-             "The table includes input generation. MAD is the median absolute deviation. "
+             "Tables include input generation. MAD is the median absolute deviation. "
              "Negative memory savings indicate higher usage. The two budget checks describe "
-             "repeatability at fixed work. SR convergence requires separate evidence.", "", *costs,
+             "repeatability at fixed work. SR convergence requires separate evidence.", "", tables_by_device(timings), "",
              "## Time to precision", "",
              "Measured time covers a complete set of independent replicas reaching the target "
              "standard error (SE). A dash denotes insufficient evidence. The earliest stopping time "
              "is unknown. Projected times assume inverse-variance scaling. Repeated timings add "
              "no independent samples. Autocorrelation time and effective sample size (ESS) use bins.", "",
-             "| Observable | Target SE | SE base → fork | Measured s base → fork | Projected s base → fork | Fork τ | Fork ESS |",
-             "|:---|---:|---:|---:|---:|---:|---:|", *precision, ""]
-    if scaling:
+             tables_by_device(targets), ""]
+    if layouts:
         lines += ["## Parallel scaling", "", "Each speedup uses one worker with the same binary and work.",
-                  "", "| Case and layout | Speedup | Efficiency |", "|:---|---:|---:|", *scaling, ""]
-    if exact:
+                  "", tables_by_device(layouts), ""]
+    if dimers:
         lines += ["## Projected dimer", "", "See the [independent reference](skills/mvmc-validation/references/dimer.md).",
-                  "", "| Case | Ground energy | Trial energy | Sample − trial | Identity residual |",
-                  "|:---|---:|---:|---:|---:|", *exact, ""]
+                  "", tables_by_device(dimers), ""]
     return "\n".join(lines + ["## Measurement history", "", *history])
 
 
@@ -299,15 +315,17 @@ def render(candidate_id, repo, extra_revisions=()):
 
     historical = {name for name, _ in previous}
 
-    def tables_for(group):
-        grouped = defaultdict(list)
+    def describe(group):
         for name, record in group:
             env = environments[record["environment"]]
-            table = compare_table(record, env, name, name in historical)
-            grouped[device_title(record, env)].append(table)
-        return [f"### {model}\n\n" + "\n\n".join(items) for model, items in grouped.items()]
+            yield device_title(record, env), caption(record, env, name, name in historical), record
 
-    tables = tables_for(primary + previous)
+    def tables_for(group):
+        return tables_by_device((model, text, compare_table(record)) for model, text, record in group)
+
+    direct = list(describe(primary + previous))
+    controls = list(describe(supplementary))
+    tables = [tables_for(direct)] if direct else []
     missing = [f"{s} ({state})" for s, state in coverage.items() if state != "measured"]
     if missing:
         tables.append(f"Upstream coverage for [{target[:10]}]({REPO}/commit/{target}) — " +
@@ -320,11 +338,11 @@ def render(candidate_id, repo, extra_revisions=()):
                   "the numerical tolerances. Fixed SR steps do not establish convergence. "
                   "See [time to precision](BENCHMARKS.md#time-to-precision) for independent replicas.")
     summary = "\n\n".join(tables)
-    details = detailed(records, primary + previous + supplementary, environments)
+    details = detailed(records, direct + controls, environments)
     if supplementary:
         details = ("## Supplementary controls\n\nThese comparisons isolate individual changes. "
                    "Only the upstream tables measure cumulative performance.\n\n" +
-                   "\n\n".join(tables_for(supplementary)) + "\n\n" + details)
+                   tables_for(controls) + "\n\n" + details)
     report = ("# Latest Benchmark Results\n\n[Reproduction](benchmarks/README.md) · "
               "[Changes from upstream](HIGHLIGHTS.md) · [History](#measurement-history)\n\n"
               "## Fixed work against upstream mVMC 1.5.0\n\n" + summary + "\n\n" + details + "\n")

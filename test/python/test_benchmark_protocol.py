@@ -13,7 +13,7 @@ from baseline import Stored, conditions, inventory
 from regression import sha256_file, write_initial_parameter
 from history import stream_ids, verify_streams
 from observables import agree
-from pages import device_title, select_results, statistics_rows
+from pages import device_title, select_results, statistics_rows, tables_by_device
 from results import evaluate, scaling
 from workloads import opportunities, recipe
 
@@ -195,6 +195,13 @@ class Protocol(unittest.TestCase):
         self.assertEqual(device_title(run, env), "AMD EPYC 7763")
         placement["gpu_count"] = 1
         self.assertEqual(device_title(run, env), "NVIDIA A100 · AMD EPYC 7763")
+
+    def test_tables_keep_environments_separate(self):
+        grouped = tables_by_device([("CPU A", "Build 1", "| 1 |"), ("CPU B", "Build 2", "| 2 |"),
+                                    ("CPU A", "Build 3", "| 3 |")])
+        self.assertEqual(grouped.split("\n\n"),
+                         ["### CPU A", "Build 1", "| 1 |", "Build 3", "| 3 |",
+                          "### CPU B", "Build 2", "| 2 |"])
 
     def test_full_pair_matrix(self):
         with TemporaryDirectory(dir=".") as tmp:
