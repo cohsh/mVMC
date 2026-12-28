@@ -32,18 +32,12 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 /* calculate the parameter change r[nSmat] from SOpt.*/
 int stcOptMain(double *g, const int nSmat, const int * const smatToParaIdx, MPI_Comm comm)
 {
-  /* for DPOSV */
-  char uplo;
-  int n,nrhs,lds,ldg,info;
-  double *S;
   StartTimer(53);
 
   const size_t count = GCCheckedMulSize((size_t)nSmat, (size_t)nSmat);
-  S = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(*S)), "direct SR matrix");
+  double *S = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(*S)), "direct SR matrix");
   stcOptInit(S, g, nSmat, smatToParaIdx);
-
-  uplo='U'; n=nSmat; nrhs=1; lds=n; ldg=n;
-  M_DPOSV(&uplo, &n, &nrhs, S, &lds, g, &ldg, &info);
+  const int info = SRSolvePositive(nSmat, S, g);
 
   free(S);
   StopTimer(53);

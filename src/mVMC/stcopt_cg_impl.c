@@ -29,9 +29,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
   #define fn_operate_by_S operate_by_S_real
   #define fn_print_Smat_stderr print_Smat_stderr_real
 
-  #define CREAL(x) (x)
-  #define CIMAG(x) (0.0)
-
   #define OFFSET (1)
   #define USE_IMAG (0)
 #else // MVMC_SRCG_REAL
@@ -42,9 +39,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
   #define fn_StochasticOptCG_Main StochasticOptCG_Main_fcmp
   #define fn_operate_by_S operate_by_S_fcmp
   #define fn_print_Smat_stderr print_Smat_stderr_fcmp
-
-  #define CREAL(x) creal(x)
-  #define CIMAG(x) cimag(x)
 
   #define OFFSET (2)
   #define USE_IMAG (1)
@@ -59,14 +53,6 @@ void fn_Rescale4SRCG(MPI_Comm comm);
 
 int fn_StochasticOptCG(MPI_Comm comm) {
   const int nPara=OFFSET*NPara;
-  const int srOptSize=SROptSize;
-#ifdef MVMC_SRCG_REAL
-  const double *srOptO=SROptOO_real;
-  const double *srOptOOdiag=SROptOO_real + srOptSize;
-#else
-  const double complex *srOptO=SROptOO;
-  const double complex *srOptOOdiag=SROptOO + 2*srOptSize;
-#endif
 
   double *sDiagElm = GCCheckedMalloc(GCCheckedMulSize(nPara, sizeof(*sDiagElm)),
                                       "CG diagonal");
@@ -87,7 +73,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
 
 #ifdef _DEBUG_STCOPT_CG
   fprintf(stderr, "DEBUG in %s (%d): Start StochasticOptCG\n", __FILE__, __LINE__);
-  fprintf(stderr, "DEBUG in %s (%d): nPara = %d, srOptSize = %d\n", __FILE__, __LINE__, nPara, srOptSize);
+  fprintf(stderr, "DEBUG in %s (%d): nPara = %d, srOptSize = %d\n", __FILE__, __LINE__, nPara, SROptSize);
 #endif
 
   StartTimer(50);
@@ -95,9 +81,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   #pragma omp parallel for default(shared) private(pi)
   #pragma loop noalias
   for(pi=0;pi<nPara;pi++) {
-    /* calculate diagonal elements of S */
-    /* S[pi][pi] = OO[pi+offset][pi+offset] - O[pi+offset] * O[pi+offset]; */
-    sDiagElm[pi] = CREAL(srOptOOdiag[pi+OFFSET]) - CREAL(srOptO[pi+OFFSET]) * CREAL(srOptO[pi+OFFSET]);
+    sDiagElm[pi] = SRStoredVariance(pi + OFFSET);
   }
 #ifdef _DEBUG_STCOPT_CG
   for(pi=0;pi<nPara;pi++) {
@@ -125,7 +109,8 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   abort();
 #endif
 
-  info = fn_StochasticOptCG_Main(nSmat, &work, comm, useDiagScale);
+  if (!SRTryStoredSolve(&set, &work, comm, rank, size, max_iter))
+    info = fn_StochasticOptCG_Main(nSmat, &work, comm, useDiagScale);
   if (info < 0) {
     fallback_iter = -info - 1;
     if (fallback_iter < 0) fallback_iter = 0;
@@ -208,7 +193,7 @@ int fn_StochasticOptCG(MPI_Comm comm) {
 int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm, int scaled) {
   double *x = work->x, *g = work->g, *q = work->q, *d = work->d, *r = work->r;
   const int limit = NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat;
-  const double threshold = DSROptCGTol * DSROptCGTol * (double)nSmat * (double)nSmat;
+  const double threshold = SRCGThreshold(nSmat);
   if (scaled) fn_operate_by_S(nSmat, x, r, work, comm);
 #pragma omp parallel for
   for (int i = 0; i < nSmat; ++i) {
@@ -231,8 +216,7 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
     /* Recompute the residual from the original right-hand side periodically. */
     if ((iter + 1) % 20 == 0) {
       fn_operate_by_S(nSmat, x, r, work, comm);
-#pragma omp parallel for
-      for (int i = 0; i < nSmat; ++i) r[i] = g[i] - r[i];
+      SRCGSubtractProduct(nSmat, work);
     } else {
 #pragma omp parallel for
       for (int i = 0; i < nSmat; ++i) r[i] -= alpha * q[i];
@@ -307,10 +291,7 @@ int fn_operate_by_S(int nSmat, double *x, double *z, const SRCGWorkspace *work, 
   #pragma loop noalias
   for(si=0;si<nSmat;++si) {
     z[si] = invW*z[si] - coef*stcO[si];
-    /* modify diagonal elements */
-    // z[si] += DSROptStaDel * x[si];
-
-    z[si] += sdiag[si]*DSROptStaDel*x[si];
+    z[si] += SRDiagonalShift(sdiag[si]) * x[si];
   }
 
   StopTimer(53);
@@ -319,23 +300,9 @@ int fn_operate_by_S(int nSmat, double *x, double *z, const SRCGWorkspace *work, 
 }
 
 void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SRCGWorkspace *work) {
-  const double dt = 2.0*DSROptStepDt;
   int si,pi;
 
   double *g = work->g, *sdiag = work->diagonal, *stcO = work->mean;
-
-#ifdef MVMC_SRCG_REAL
-  const double *srOptO=SROptOO_real;
-  const double *srOptOOdiag=SROptOO_real + SROptSize;
-  const double *srOptO_Store = SROptO_Store_real;
-  const double *srOptHO=SROptHO_real;
-#else
-  const double complex *srOptO=SROptOO;
-  const double complex *srOptOOdiag=SROptOO + 2*SROptSize;
-  const double complex *srOptO_Store = SROptO_Store;
-  const double complex *srOptHO=SROptHO;
-#endif
-  const double srOptHO_0 = CREAL(srOptHO[0]);
 
 #ifdef _DEBUG_STCOPT_CG
   fprintf(stderr, "DEBUG in %s (%d): Start stcOptCG_Init\n", __FILE__, __LINE__);
@@ -344,18 +311,7 @@ void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SR
   /* Clear the complete workspace when retrying with the alternate solver. */
 #pragma omp parallel for
   for (size_t k = 0; k < work->count; ++k) work->x[k] = 0.0;
-#pragma omp parallel for
-  for (int sample = 0; sample < NVMCSample; ++sample) {
-    const size_t column = (size_t)sample * nSmat;
-    const size_t offset = (size_t)sample * SRRows();
-    for (int k = 0; k < nSmat; ++k) {
-      const size_t index = offset + smatToParaIdx[k] + OFFSET;
-      work->real[column + k] = CREAL(srOptO_Store[index]);
-#ifndef MVMC_SRCG_REAL
-      work->imag[column + k] = CIMAG(srOptO_Store[index]);
-#endif
-    }
-  }
+  SRPackColumns(nSmat, smatToParaIdx, work);
 
   /* calculate the energy gradient * (-dt) */
   /* energy gradient = 2.0*( HO[i+1] - H * O[i+1]) */
@@ -364,10 +320,9 @@ void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SR
   for(si=0;si<nSmat;++si) {
     pi = smatToParaIdx[si];
     
-    stcO[si] = CREAL(srOptO[pi+OFFSET]);
-    g[si] = -dt*(CREAL(srOptHO[pi+OFFSET]) - srOptHO_0 * CREAL(srOptO[pi+OFFSET]));
-
-    sdiag[si] = CREAL(srOptOOdiag[pi+OFFSET]) - CREAL(srOptO[pi+OFFSET]) * CREAL(srOptO[pi+OFFSET]);
+    stcO[si] = SRDirectMoment(pi + OFFSET);
+    g[si] = SRDirectRHS(pi * (2 / OFFSET), -DSROptStepDt);
+    sdiag[si] = SRStoredVariance(pi + OFFSET);
   }
 
 #ifdef _DEBUG_STCOPT_CG
@@ -465,7 +420,7 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
   for(pi=0;pi<OFFSET*nPara;pi++) {
     /* r[i] is temporarily used for diagonal elements of S */
     /* S[i][i] = OO[pi+1][pi+1] - OO[0][pi+1] * OO[0][pi+1]; */
-    r[pi]   = CREAL(srOptOO[pi+OFFSET]) - CREAL(srOptO[pi+OFFSET]) * CREAL(srOptO[pi+OFFSET]);
+    r[pi] = SRStoredVariance(pi + OFFSET);
 #ifdef _DEBUG_STCOPT
   fprintf(stderr, "DEBUG in %s (%d): r[%d] = %lf\n", __FILE__, __LINE__, pi, r[pi]);
 #endif
@@ -520,7 +475,5 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
 #undef fn_operate_by_S
 #undef fn_print_Smat_stderr
 
-#undef CREAL
-#undef CIMAG
 #undef OFFSET
 #undef USE_IMAG

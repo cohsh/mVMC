@@ -11,16 +11,20 @@ NSRCG==1 (Julia-mVMC #56); this test pins the accepted combinations:
   NSRCG=2 NStore=0  ==  NSRCG=2 NStore=1   (and the DiagScale remark is printed)
 
 Use --invalid to check collective error handling before the SR solve.
+Use --gram to compare stored-column solvers with one streaming direct step.
 Set MVMC_MPI_PROCS to run every case through MPI.
 """
 
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 
-from regression import prepare_expert
+from mvmc_data import read_srinfo
+from regression import check_mpi_size, prepare_expert
+from runtest import read_vector
 
 COMMON_MODPARA_UPDATES = {
     "NSROptItrStep": 6,
@@ -34,18 +38,15 @@ COMMON_MODPARA_UPDATES = {
 DIAGSCALE_REMARK = "remark: use preconditioned CG (Diag Scale)"
 
 
-def read_opt(path):
-    with open(path) as f:
-        values = [float(x) for x in f.read().split()]
-    if not values:
-        raise RuntimeError("{} is empty".format(path))
-    return values
-
-
-def run_case(rootdir, refdir, workroot, name, updates, fault=None, expected=None):
+def run_case(rootdir, refdir, workroot, name, updates, fault=None, expected=None,
+             *, solver=None):
     workdir = os.path.join(workroot, name)
     cmd = prepare_expert(refdir, workdir, updates, os.environ.get("MVMC_MPI_PROCS"))
     env = os.environ.copy()
+    env.pop("MVMC_SR_SOLVER", None)
+    if solver:
+        env["MVMC_SR_SOLVER"] = solver
+        env["MVMC_TEST_REPORT_SIZE"] = "1"
     if fault:
         env["MVMC_MEASUREMENT_FAULT"] = fault
     proc = subprocess.run(cmd, cwd=workdir, stdout=subprocess.PIPE,
@@ -62,7 +63,9 @@ def run_case(rootdir, refdir, workroot, name, updates, fault=None, expected=None
     if proc.returncode != 0:
         print(proc.stdout)
         raise RuntimeError("{} failed with exit code {}".format(name, proc.returncode))
-    return read_opt(output), proc.stdout
+    if solver and os.environ.get("MVMC_MPI_PROCS"):
+        check_mpi_size(proc.stdout, int(os.environ.get("MVMC_MPI_PROCS", 1)))
+    return read_vector(output), proc.stdout
 
 
 def invalid_measurements(rootdir, refdir, workroot):
@@ -126,10 +129,68 @@ def compare(label, left, right, tol):
     return 0
 
 
+def stored_solvers(rootdir, refdir, workroot):
+    """A fixed seed gives the same batch before the first parameter update."""
+    base = dict(COMMON_MODPARA_UPDATES, NSROptItrStep=1, NSROptItrSmp=1,
+                NStore=0, NVMCInterval=4, NVMCSample=6, DSROptCGTol=1e-10)
+
+    def step(name, updates, cg, mode=None):
+        values, log = run_case(rootdir, refdir, workroot, name, dict(updates, NSRCG=cg),
+                               solver=mode)
+        history, _ = read_srinfo(os.path.join(workroot, name, "output", "zvo_SRinfo.dat"),
+                                 cg=bool(cg))
+        if (len(history) != 1 or history[0, 1] <= 0 or history[0, 6] == 0 or
+                len(values) != 3 * (history[0, 0] + 2)):
+            raise AssertionError("{}: expected one nontrivial SR update".format(name))
+        if updates["NSROptCGMaxIter"] == 1 and history[0, 8] != -2:
+            raise AssertionError("{}: expected the one-iteration CG limit".format(name))
+        reports = [s for s in log.splitlines() if s.startswith("SR solver: ")]
+        if len(reports) != int(mode is not None):
+            raise AssertionError("{}: unexpected solver reports {}".format(name, reports))
+        return values, int(history[0, 1]), reports[0] if reports else None
+
+    def fallback(reason, updates):
+        reference, active, _ = step(reason + "_cg", updates, 1)
+        actual, _, report = step(reason, updates, 1, "sample")
+        expected = "SR solver: cg active={} samples={} reason={}".format(
+            active, updates["NVMCSample"], reason)
+        if report != expected or compare(reason, reference, actual, 1e-12):
+            raise AssertionError("Expected {}, got {}".format(expected, report))
+
+    one_iteration = dict(base, DSROptCGTol=1e-30, NSROptCGMaxIter=1,
+                         NSRCGFallback=0, NSRCGAbortOnFail=0)
+    if int(os.environ.get("MVMC_MPI_PROCS", 1)) > 1:
+        fallback("unsupported", one_iteration)
+        return
+
+    # A streaming reference forms the full covariance independently of
+    # the packed matrix. Compare the energy moments and every parameter.
+    for expected, settings in (("sample", dict(base, reweight=1)),
+                               ("direct", dict(base, NVMCSample=96))):
+        reference, active, _ = step(expected + "_reference", settings, 0)
+        samples = settings["NVMCSample"]
+        prefix = "SR solver: {} active={} samples={} order={} residual=".format(
+            expected, active, samples, min(active, samples))
+        for cg, mode in ((1, expected), (2, "auto")):
+            name = expected + "_" + mode
+            actual, _, report = step(name, settings, cg, mode)
+            match = re.fullmatch(re.escape(prefix) + r"(\S+)", report)
+            if not match or not 0 <= float(match[1]) < active * settings["DSROptCGTol"]:
+                raise AssertionError("{}: unexpected solver or residual: {}".format(name, report))
+            if compare(name, reference, actual, 1e-9):
+                raise AssertionError("{} differs from direct SR".format(name))
+
+    # Force rejection after factorization. A single CG iteration from zero
+    # must match the ordinary CG trajectory even after the matrix was reused.
+    fallback("residual", one_iteration)
+    fallback("shift", dict(one_iteration, DSROptStaDel=0))
+
+
 def main():
     invalid = sys.argv[2:] == ["--invalid"]
-    if len(sys.argv) != 2 and not invalid:
-        print("usage: {} <model name> [--invalid]".format(sys.argv[0]))
+    gram = sys.argv[2:] == ["--gram"]
+    if len(sys.argv) != 2 and not (invalid or gram):
+        print("usage: {} <model name> [--invalid|--gram]".format(sys.argv[0]))
         return -1
 
     model = sys.argv[1]
@@ -138,6 +199,8 @@ def main():
     suffix = "_mpi" if os.environ.get("MVMC_MPI_PROCS") else ""
     if invalid:
         suffix += "_invalid"
+    if gram:
+        suffix += "_gram"
     workroot = os.path.join(rootdir, "work",
                             "{}_nsrcg_nstore{}".format(model, suffix))
     if os.path.exists(workroot):
@@ -145,6 +208,9 @@ def main():
     os.makedirs(workroot)
     if invalid:
         invalid_measurements(rootdir, refdir, workroot)
+        return 0
+    if gram:
+        stored_solvers(rootdir, refdir, workroot)
         return 0
 
     cases = {}

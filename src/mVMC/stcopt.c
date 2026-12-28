@@ -91,6 +91,15 @@ static inline double SRDirectRHS(int pi, double scale) {
                        - SRDirectEnergyMoment(0) * SRDirectMoment(i));
 }
 
+/* Both the conventional local solve and the smaller Gram system use
+ * the upper triangle and overwrite their sole right-hand side. */
+static int SRSolvePositive(int order, double *matrix, double *rhs) {
+  const int one = 1;
+  int info;
+  M_DPOSV("U", &order, &one, matrix, &order, rhs, &order, &info);
+  return info;
+}
+
 /* Only real CG packs its parameter map. Every other solver uses the
  * interleaved real and imaginary slots of OptFlag, even for real states. */
 typedef struct {

@@ -2844,6 +2844,7 @@ function(add_sr_measurement_test name)
 endfunction()
 add_sr_measurement_test(NSRCG_NStore_Compare)
 add_sr_measurement_test(SR_InvalidMeasurement --invalid)
+add_sr_measurement_test(SR_StoredSolvers --gram)
 
 # #57: canonical Ne<=0 reached SKTRF with LDA=0 and gen_rand32()%Ne.
 add_input_acceptance_invalid(Ne_Zero_Ncond_Invalid HubbardChain_SpinJastrow
