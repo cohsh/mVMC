@@ -72,6 +72,8 @@ def main():
     keep.add_argument("out", type=Path)
     keep.add_argument("--base", type=Path, required=True)
     keep.add_argument("--base-pin", type=Path)
+    visits = actions.add_parser("visits", help="Check SR rebuild counts in solver trial directories")
+    visits.add_argument("directories", nargs="+", type=Path)
     replay = actions.add_parser("report", aliases=["compare"], help="Rebuild the paired report")
     replay.add_argument("out", type=Path)
     replay.add_argument("--candidate-id", help="Require this full measured revision")
@@ -87,6 +89,11 @@ def main():
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
     args = parser.parse_args()
+    if args.action == "visits":
+        from regression import sr_visits
+        records = [sr_visits(path) for path in args.directories]
+        print(encoded(records))
+        return 3 if any(row["mode"] == "unreported" for row in records) else 0
     if args.action == "focus":
         print(encoded(dict(focus(args.repo, args.since, args.until, args.changed),
                            variants=variants(args.candidate_option, args.sweep))))

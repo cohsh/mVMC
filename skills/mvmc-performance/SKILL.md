@@ -30,7 +30,7 @@ python3 benchmarks/bench.py auto standard @settings.args \
 | Use existing artifacts | `pin` identifies archived sources. `run` compares prepared builds. `retain` attaches a verified control to an older direct run. `auto` supports `--base-build` and `--import-control`. |
 | Recover interrupted work | Repeat the command with `--resume`. Investigate identity or numerical failures before attempting a new run. Preserve all failed evidence. |
 | Isolate an effect | Preview [focused suites and combinations](../../benchmarks/README.md#select-workloads-and-compare-algorithms). Use `auto focus` or a fixed suite with `--sweep` and repeated `--candidate-option`. Verify activation in solver output. |
-| Diagnose repeated SR rebuilds | Follow [streaming diagnostics](../../benchmarks/README.md#streaming-diagnostics). Compare `stream` and `reuse` separately and together. Verify the sampling trajectory before interpreting timer 40 or peak memory. |
+| Diagnose repeated SR rebuilds | Follow [streaming diagnostics](../../benchmarks/README.md#streaming-diagnostics). Compare `stream` and `reuse` separately and together. Run `visits` on trial directories and verify the sampling trajectory before interpreting timer 40 or peak memory. |
 | Reanalyze | Use `report` on one campaign or `study` on several. Check costs, profiles, regressions, timers and target precision separately. |
 | Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Verify scatter points against table medians and inspect generated files before publication. |
 

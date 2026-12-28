@@ -1,36 +1,24 @@
 """Repeated projected dimer visits must contribute once per sample to SR."""
 import os
 from pathlib import Path
-import re
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from regression import read_definition_count, read_time
+from regression import read_time, sr_visits
 from runtest_projected_dimer import check_update, dimer, projected_pairs, run_case
 
 
 def check_counts(work, reuse, stream):
-    reports = [line for line in (work / "run.log").read_text().splitlines()
-               if line.startswith(("MVMC_REUSE_MEASUREMENT ", "MVMC_STREAM_SR "))]
-    if not (stream or reuse):
-        if reports:
-            raise AssertionError((work.name, reports))
-        return
-    # This fixture runs one SR step, with both repeated and changed states.
-    if len(reports) != 1:
-        raise AssertionError((work.name, reports))
-    prefix = "MVMC_STREAM_SR" if stream else "MVMC_REUSE_MEASUREMENT"
-    match = re.fullmatch(prefix + r" samples=(\d+) reused=(\d+)(?: shared=(\d+))? rebuilt=(\d+)",
-                         reports[0])
-    if not match:
-        raise AssertionError(reports[0])
-    count, reused, shared, rebuilt = map(int, match.groups("0"))
-    if (count != read_definition_count(work / "modpara.def", "NVMCSample")
-            or (reused > 0) != reuse or (shared > 0) != stream
-            or reused + shared + rebuilt != count):
-        raise AssertionError((work.name, reports))
-    return rebuilt
+    totals = sr_visits(work)
+    mode = "MVMC_STREAM_SR" if stream else "MVMC_REUSE_MEASUREMENT" if reuse else "unreported"
+    if totals["mode"] != mode:
+        raise AssertionError((work.name, totals))
+    if stream or reuse:
+        if (totals["steps"] != 1 or (totals["reused"] > 0) != reuse
+                or (totals["shared"] > 0) != stream):
+            raise AssertionError((work.name, totals))
+        return totals["rebuilt"]
 
 
 def exercise(solver, directory, blocked):

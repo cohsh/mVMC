@@ -232,7 +232,11 @@ the effects of immediate measurement and consecutive duplicate visits.
 The `MVMC_STREAM_SR` line partitions visits into reused contributions,
 shared full factorizations and measurement rebuilds. A missing line means
 the path was inactive. Check that the counts sum to `NVMCSample` at every
-step. Compare the sampling counters and the full SR trajectory with the
+step. Run `python3 benchmarks/bench.py visits TRIAL_DIR ...` on private
+directories containing `run.log` and `modpara.def`. The JSON array follows
+argument order. Missing reports give `unreported` and exit 3. Malformed
+counts or an incomplete series give exit 2. Counts alone establish no
+speedup. Compare sampling counters and the full SR trajectory with the
 buffered control. The dimer regression `SR_ReuseMeasurement` also checks
 the parameter update independently.
 

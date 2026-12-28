@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from benchmark_case import BenchmarkCase
 from provenance import candidate_settings
+from regression import sr_visits
 import workflow
 
 
@@ -20,6 +21,26 @@ class Workflow(BenchmarkCase):
         with patch.object(workflow, "output", side_effect=[
                 "a" * 40, "b" * 40, "src/mVMC/average.c", "+#pragma omp parallel"]):
             self.assertIn("scaling", workflow.focus(repo)["suites"])
+
+    def test_visit_inventory(self):
+        work = self.workspace()
+        (work / "modpara.def").write_text("NVMCSample 8\nNSROptItrStep 2\n")
+        log = work / "run.log"
+        log.write_text("")
+        self.assertEqual(sr_visits(work), {"mode": "unreported"})
+        line = "MVMC_STREAM_SR samples=8 reused=1 shared=3 rebuilt=4\n"
+        log.write_text(line * 2)
+        self.assertEqual(sr_visits(work), dict(mode="MVMC_STREAM_SR", samples=16, steps=2,
+                                               reused=2, shared=6, rebuilt=8))
+        reuse = "MVMC_REUSE_MEASUREMENT samples=8 reused=1 rebuilt=7\n"
+        log.write_text(reuse * 2)
+        self.assertEqual(sr_visits(work)["shared"], 0)
+        for invalid in (line, line * 3, line + reuse, line.replace(" shared=3", "") * 2,
+                        line.replace("rebuilt=4", "rebuilt=5") * 2,
+                        line.replace("8", "9").replace("1", "2") * 2):
+            log.write_text(invalid)
+            with self.assertRaises(ValueError):
+                sr_visits(work)
 
     def test_solver_alternatives(self):
         choices = ["spin", "reuse", "stream", "sr-cg", "sr-sample"]

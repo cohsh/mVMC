@@ -76,6 +76,40 @@ def copy_defs(src, dst):
         shutil.copy(definition, dst)
 
 
+def sr_visits(work):
+    """Audit the partition of SR visits in one solver invocation."""
+    mode = None
+    totals = dict(steps=0, samples=0, reused=0, shared=0, rebuilt=0)
+    with (work / "run.log").open() as stream:
+        for line in stream:
+            if not line.startswith(("MVMC_STREAM_SR", "MVMC_REUSE_MEASUREMENT")):
+                continue
+            match = re.fullmatch(
+                r"(MVMC_STREAM_SR|MVMC_REUSE_MEASUREMENT) samples=(\d+) reused=(\d+)"
+                r"(?: shared=(\d+))? rebuilt=(\d+)", line.rstrip())
+            if not match or (mode and mode != match[1]):
+                raise ValueError("Malformed or mixed SR visit reports")
+            mode = match[1]
+            if (mode == "MVMC_STREAM_SR") != (match[4] is not None):
+                raise ValueError("Unexpected SR sharing field")
+            if not totals["steps"]:
+                fields = modpara_values(work / "modpara.def")
+                samples, steps = (int(fields[key]) for key in ("NVMCSample", "NSROptItrStep"))
+            count, reused, shared, rebuilt = map(int, match.groups("0")[1:])
+            if count < 1 or count != samples or reused + shared + rebuilt != count:
+                raise ValueError("Inconsistent SR visit counts")
+            totals["steps"] += 1
+            totals["samples"] += count
+            totals["reused"] += reused
+            totals["shared"] += shared
+            totals["rebuilt"] += rebuilt
+    if not mode:
+        return {"mode": "unreported"}
+    if totals["steps"] != steps:
+        raise ValueError("Incomplete or repeated SR step reports")
+    return dict(mode=mode, **totals)
+
+
 def read_time(path):
     """Read OutputTime counters, including the optional pair-spin-flip fields."""
     rows = []
