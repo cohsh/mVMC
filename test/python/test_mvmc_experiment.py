@@ -32,9 +32,14 @@ def exercise(build, directory):
         raise AssertionError(single)
     run(DIMER, build, directory / "invalid", "--seeds", 11, 11, status=2)
     tool = PERF / "measure.py"
-    measured = run(tool, "--cwd", directory, "--log", directory / "version.log",
-                   "--", build / "src/mVMC/vmc.out", "-v")
-    if measured["exit_code"] or measured["max_rss_bytes"] <= 0 or measured["wall_seconds"] <= 0:
+    # A version query may exit before the kernel accounts for any pages.
+    # Touch a known working set in the timed child and check the byte units.
+    size = 16 * 1024 * 1024
+    log = directory / "memory.log"
+    measured = run(tool, "--cwd", directory, "--log", log, "--", sys.executable,
+                   "-c", f"data = b'x' * {size}; print(len(data))")
+    if (measured["exit_code"] or measured["max_rss_bytes"] < size
+            or measured["wall_seconds"] <= 0 or log.read_text().strip() != str(size)):
         raise AssertionError(measured)
     failed = run(tool, "--cwd", directory, "--log", directory / "failed.log",
                  "--", sys.executable, "-c", "raise SystemExit(7)", status=1)

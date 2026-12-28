@@ -106,6 +106,12 @@ class Resume(BenchmarkCase):
     def retain(self):
         return baseline.retain(self.out, self.args.base, None, result={"status": "within_budget"})
 
+    def test_missing_peak_cannot_enter_a_comparison(self):
+        for peak in (0, None):
+            with self.assertRaises(ValueError):
+                campaign.checked_cost(dict(status="completed", exit_code=0,
+                                           wall_seconds=1.0, max_rss_bytes=peak))
+
     def test_completed_sweep_rechecks_raw_evidence(self):
         campaign.start(self.args, self.out)
         self.args.action, self.args.resume = "auto", True
