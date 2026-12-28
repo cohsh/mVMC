@@ -1155,7 +1155,7 @@ static void run_spin_pfonly_checks(void) {
  * At beta=0 only A03 survives. Pf=0, but dPf/dF12=A03 is nonzero.
  * Rotation generates the same-spin entries A01 and A23, giving a regular
  * second component. The two-electron case cannot test a nonempty minor. */
-static void run_canonical_pfonly_checks(void) {
+static void run_canonical_pfonly_checks(int real) {
   const double angles[] = {0.0, 0.5 * acos(-1.0)};
   const double weights[] = {0.7, 0.3};
   const int occupied[] = {0, 1, 6, 7};
@@ -1164,9 +1164,9 @@ static void run_canonical_pfonly_checks(void) {
   initialize_antiparallel_fixture(4, 0, 1);
   extend_antiparallel_spin(2, angles, weights);
   for (int p = 0; p < NSlater; ++p) Slater[p] = 0.0;
-  Slater[OrbitalIdx[0][1]] = 1.0 + 0.5 * I;
+  Slater[OrbitalIdx[0][1]] = real ? 1.0 : 1.0 + 0.5 * I;
   Slater[OrbitalIdx[2][3]] = 2.0;
-  Slater[OrbitalIdx[0][3]] = 0.5 + 0.125 * I;
+  Slater[OrbitalIdx[0][3]] = real ? 0.5 : 0.5 + 0.125 * I;
   const double complex ip = rebuild_overlap(4, occupied);
   CHECK(PfM[0] == 0.0 && GCQpState[0] == GC_QP_PFONLY &&
         GCQpState[1] == GC_QP_INVERSE && cabs(ip) > 0.1,
@@ -1186,7 +1186,20 @@ static void run_canonical_pfonly_checks(void) {
     }
   }
   NsizeMax = Nsize;
-  SlaterElmDiff_fcmp(actual, ip, sites);
+  if (real) {
+    double inverse[32], pf[2] = {0.0, creal(PfM[1])};
+    double *saved = PfM_real;
+    PfM_real = pf;
+    for (int i = 0; i < 32; ++i) {
+      inverse[i] = creal(InvM[i]);
+      InvM[i] = NAN;
+    }
+    PfM[0] = PfM[1] = NAN;
+    contractProjectedSlater(actual, ip, sites, Nsize, 0, inverse);
+    PfM_real = saved;
+  } else {
+    SlaterElmDiff_fcmp(actual, ip, sites);
+  }
   for (int d = 0; d < 2 * NSlater; ++d)
     CHECK(finite_close(actual[d], expected[d], 2.0e-9 * (1.0 + cabs(expected[d]))),
           "canonical derivative %d got=(%.17g,%.17g) expected=(%.17g,%.17g)",
@@ -1290,7 +1303,8 @@ int main(int argc, char **argv) {
   } else if (argc > 1 && strcmp(argv[1], "--spin-pfonly") == 0) {
     run_spin_pfonly_checks();
   } else if (argc > 1 && strcmp(argv[1], "--canonical-pfonly") == 0) {
-    run_canonical_pfonly_checks();
+    run_canonical_pfonly_checks(0);
+    run_canonical_pfonly_checks(1);
   } else if (argc > 1 && strcmp(argv[1], "--spin-omp") == 0) {
     run_spin_cofactor_omp_audit();
   } else if (argc > 1 && strcmp(argv[1], "--multiqp") == 0) {

@@ -283,6 +283,11 @@ static size_t realInverseEntries(void) {
   return (size_t)NQPFull * ((size_t)Nsize * Nsize + 1);
 }
 
+static int useRealSRInverse(void) {
+  /* Optimized translations also read the complex Pfaffian array. */
+  return ordinaryRealSR() && !FlagOptTrans;
+}
+
 static void publishRealInverse(void) {
   const size_t count = realInverseEntries();
 #pragma omp parallel for
@@ -310,7 +315,7 @@ static int measuredAmplitude(MeasurementBatch *batch, int sample,
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (measurementFault(batch, sample, "rebuild")) info = 1;
 #endif
-  if (info == 0 && real && !useRealDirectGreen()) publishRealInverse();
+  if (info == 0 && real && !useRealDirectGreen() && !useRealSRInverse()) publishRealInverse();
   StopTimer(40);
   if (info != 0) {
     if (batch->require_complete && sample == batch->next)
@@ -366,6 +371,8 @@ static void measureDerivatives(const MeasurementSample *s, double complex ip,
     SlaterElmBFDiff_fcmp(block, ip, s->idx, s->num, s->cfg, s->proj, s->bf);
   else if (s->spin)
     SlaterElmDiff_fsz(block, ip, s->idx, s->spin);
+  else if (useRealSRInverse())
+    contractProjectedSlater(block, ip, s->idx, Nsize, 0, InvM_real);
   else
     SlaterElmDiff_fcmp(block, ip, s->idx);
   StopTimer(42);

@@ -110,10 +110,11 @@ void UpdateSlaterElm_fcmp() {
 /* Contract d Pf / d A with d A / d F. For the fixed-Sz inverse convention
  * the first factor is -Pf(A) A^{-1} in row-major order. A cofactor matrix
  * already contains this product, including its finite value at Pf(A) = 0. */
-static void contractSlaterComponent(int qp, int count, int stride, int general,
+static inline void contractSlaterComponent(int qp, int count, int stride, int general,
                                     const int *spin, const int *mapped,
                                     const int *sign, const double complex *matrix,
-                                    double complex scale, double complex *buffer) {
+                                    double complex scale, double complex *buffer,
+                                    const double *realMatrix) {
   const int offset = (qp / NSPGaussLeg) * count;
   const int *site = mapped + offset;
   const int *phase = sign + offset;
@@ -131,18 +132,31 @@ static void contractSlaterComponent(int qp, int count, int stride, int general,
   for (int i = 0; i < count; ++i) {
     const int *index = OrbitalIdx[site[i]];
     const int *orbitalSign = OrbitalSgn[site[i]];
-    const double complex *row = matrix + (size_t)i * stride;
+    const size_t base = (size_t)i * stride;
     const double complex *coefficient = alpha[spin[i]];
-    for (int j = 0; j < count; ++j) {
+    /* A canonical real inverse has two contiguous spin sectors. An
+     * exactly zero rotation coefficient removes a whole block of terms. */
+    const int first = realMatrix && coefficient[0] == 0.0 ? Ne : 0;
+    const int end = realMatrix && coefficient[1] == 0.0 ? Ne : count;
+    for (int j = first; j < end; ++j) {
       const int t = site[j];
-      out[index[t]] += row[j] * coefficient[spin[j]] *
-                       (double)(phase[i] * phase[j] * orbitalSign[t]);
+      const double complex factor = coefficient[spin[j]];
+      const double complex term = realMatrix
+          ? realMatrix[base+j] * creal(factor) : matrix[base+j] * factor;
+      out[index[t]] += term * (double)(phase[i] * phase[j] * orbitalSign[t]);
     }
   }
 }
 
-void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
-                         const int *eleIdx, int count, int grandCanonical) {
+/* The real inverse belongs to a fixed-spin SR measurement. Keep the
+ * signed cofactor and complex projection weights on their usual paths. */
+static double complex slaterDerivativePf(int q, const double *realInverse) {
+  return realInverse ? PfM_real[q] : PfM[q];
+}
+
+static void contractProjectedSlater(double complex *srOptO, double complex ip,
+                                const int *eleIdx, int count, int grandCanonical,
+                                const double *realInverse) {
   const int general = grandCanonical && iFlgOrbitalGeneral;
   const int stride = grandCanonical ? NsizeMax : count;
   const int translations = NQPFull / NSPGaussLeg;
@@ -170,7 +184,6 @@ void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
     spin[i] = grandCanonical ? eleIdx[i] / Nsite : i >= Ne;
     occupied[i] = grandCanonical ? eleIdx[i] : eleIdx[i] + spin[i] * Nsite;
   }
-#pragma omp parallel for if(translations > 1)
   for (int t = 0; t < translations; ++t) {
     const int opt = t / NMPTrans;
     const int mp = t % NMPTrans;
@@ -184,7 +197,7 @@ void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
 
   int needGradient = grandCanonical;
   for (int q = 0; q < NQPFull && !needGradient; ++q)
-    needGradient = PfM[q] == 0.0;
+    needGradient = slaterDerivativePf(q, realInverse) == 0.0;
   const int gradientCount = needGradient ? GCCheckedSizeToInt(
       GCCheckedMulSize(count, stride), "Slater cofactor matrix") : 0;
   RequestWorkSpaceComplex(GCCheckedSizeToInt(
@@ -195,17 +208,19 @@ void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
   if (!grandCanonical) {
 #pragma omp parallel for
     for (int q = 0; q < NQPFull; ++q) {
-      if (PfM[q] == 0.0) continue;
-      const double complex *inverse = InvM + (size_t)q * count * count;
+      const double complex pf = slaterDerivativePf(q, realInverse);
+      if (pf == 0.0) continue;
+      const size_t offset = (size_t)q * count * count;
       contractSlaterComponent(q, count, stride, general, spin, mapped, sign,
-                              inverse, -PfM[q], buffer);
+                              realInverse ? NULL : InvM + offset, -pf, buffer,
+                              realInverse ? realInverse + offset : NULL);
     }
   }
   if (needGradient) {
     /* One matrix suffices. The cofactor expansion parallelizes over minors. */
     double complex *gradient = GetWorkSpaceComplex(gradientCount);
     for (int q = 0; q < NQPFull; ++q) {
-      if (!grandCanonical && PfM[q] != 0.0) continue;
+      if (!grandCanonical && slaterDerivativePf(q, realInverse) != 0.0) continue;
       const int status = grandCanonical
           ? GCComponentGradient(q, q, count, occupied, gradient, GCComponentThreadCache())
           : SlaterComponentCofactors(q, count, occupied, gradient, stride, NULL);
@@ -215,7 +230,7 @@ void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
         MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
       }
       contractSlaterComponent(q, count, stride, general, spin, mapped, sign,
-                              gradient, 1.0, buffer);
+                              gradient, 1.0, buffer, NULL);
     }
   }
 
@@ -225,15 +240,22 @@ void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
     for (int k = 0; k < NSlater; ++k) {
       const double complex value = QPFullWeight[q] * row[k];
       srOptO[2*k] += value;
-      srOptO[2*k+1] += value * I;
     }
   }
   for (int k = 0; k < NSlater; ++k) {
+    /* The imaginary direction is a signed component swap. Rotate the
+     * accumulated numerator once, before the original normalization. */
+    srOptO[2*k+1] = srOptO[2*k] * I;
     srOptO[2*k] *= invIP;
     srOptO[2*k+1] *= invIP;
   }
   ReleaseWorkSpaceInt();
   ReleaseWorkSpaceComplex();
+}
+
+void ProjectedSlaterDiff(double complex *srOptO, double complex ip,
+                         const int *eleIdx, int count, int grandCanonical) {
+  contractProjectedSlater(srOptO, ip, eleIdx, count, grandCanonical, NULL);
 }
 
 void SlaterElmDiff_fcmp(double complex *srOptO, const double complex ip, int *eleIdx) {

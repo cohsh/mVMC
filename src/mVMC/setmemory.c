@@ -472,10 +472,14 @@ static size_t configurationSlot(int sample) {
   return sampleStorage.stream ? (size_t)sample % 2 : sampleSlot(sample);
 }
 
-static int ordinarySerialSR(int parentSize) {
-  return parentSize == 1 && NThread == 1 && NVMCCalMode == 0 &&
+static int ordinaryRealSR(void) {
+  return NVMCCalMode == 0 &&
          !AllComplexFlag && !FlagGrandCanonical && !iFlgOrbitalGeneral &&
          !NProjBF && !FlagRBM && !NLanczosMode && !FlagLanczosGuide && !reweight;
+}
+
+static int ordinarySerialSR(int parentSize) {
+  return parentSize == 1 && NThread == 1 && ordinaryRealSR();
 }
 
 static int streamCanonicalSR(MPI_Comm parent) {
