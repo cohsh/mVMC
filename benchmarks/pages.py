@@ -2,6 +2,7 @@
 from collections import defaultdict
 import re
 
+from scatter import scatter
 from history import HISTORY, catalog, load_history
 from provenance import ROOT, commit_id, output, protocol, require
 from results import ARMS, combine, dispersion, ratios
@@ -27,8 +28,11 @@ def case_title(name):
 
 
 def labels(record):
-    _, _, _, generators = catalog(record["suite"], record["version"])
+    plan, _, _, generators = catalog(record["suite"], record["version"])
     titles = {r["name"]: case_title(r["name"]) for r in record["rows"]}
+    for case in plan["cases"]:
+        if case["name"].endswith("-opt") and case["name"] in titles:
+            titles[case["name"]] += " (SR-CG)" if case["fields"]["NSRCG"] else " (direct SR)"
     for key, workload in generators.items():
         model = re.sub(r"-(?:opt|direct|cg|fixed)$", "", workload)
         titles[key] = case_title(model) + " input"
@@ -172,7 +176,7 @@ def tables_by_device(entries):
     return "\n\n".join(f"### {model}\n\n" + "\n\n".join(items) for model, items in grouped.items())
 
 
-def compare_table(record):
+def compare_table(record, points=None):
     titles = labels(record)
     lines = [f"| Case | Speedup | {record['reference'].title()} s | Fork s | "
              f"{record['reference'].title()} MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
@@ -189,6 +193,8 @@ def compare_table(record):
         cells = "— | — | — | — | — | — | —"
         if row["status"] != "invalid":
             x, y, speed, saved = stats(row)
+            if points is not None:
+                points.append((titles[row["name"]], x["wall_seconds"], y["wall_seconds"], speed))
             maximum = max((d["maximum"] for d in row["differences"]), default=None)
             difference = "Identical" if row["stage"] == "generation" else fmt(maximum)
             cells = (f"{speed:.3f}× | {fmt(x['wall_seconds'])} | {fmt(y['wall_seconds'])} | "
@@ -305,6 +311,8 @@ body { max-width: 82rem; margin: 1rem auto; padding: 0 1rem; background: white; 
 h2 { font-size: 1.2rem; margin: 1em 0 .4em }
 h3 { font-size: 1.05rem; margin: 1em 0 .3em }
 p { margin: .45em 0 }
+.timing { overflow-x: auto; margin: .5em 0 }
+.timing svg { display: block; font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums }
 table { display: block; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums }
 td, th { border: 1px solid #aaa; padding: .3em; white-space: nowrap }
 </style>
@@ -332,7 +340,13 @@ def render(candidate_id, repo, extra_revisions=()):
 
     direct = list(describe(primary + previous))
     controls = list(describe(supplementary))
-    tables = [tables_for(direct)] if direct else []
+    rows, figures = [], []
+    for model, text, record in direct:
+        points = []
+        table = compare_table(record, points)
+        rows.append((model, text, table))
+        figures.append((model, text, scatter(points) + "\n\n" + table))
+    tables = [tables_by_device(rows)] if direct else []
     if any(record.get("candidate_options") for _, _, record in direct + controls):
         tables.append("[Experimental options](benchmarks/README.md#isolate-an-experimental-algorithm) "
                       "apply only to eligible cases. Unmarked tables use defaults. "
@@ -360,7 +374,9 @@ def render(candidate_id, repo, extra_revisions=()):
     entry = ROOT / "docs/index.md"
     require(set(entry.parent.glob("*")) <= {entry, HISTORY} and not entry.is_symlink(),
             "Unexpected Pages content")
-    page = site_text(summary, (ROOT / "HIGHLIGHTS.md").read_text())
+    if direct:
+        tables[0] = tables_by_device(figures)
+    page = site_text("\n\n".join(tables), (ROOT / "HIGHLIGHTS.md").read_text())
     (ROOT / "BENCHMARKS.md").write_text(report)
     entry.parent.mkdir(exist_ok=True)
     entry.write_text(page)

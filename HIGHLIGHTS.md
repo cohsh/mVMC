@@ -4,11 +4,14 @@ This unofficial fork builds on the C solver in [mVMC 1.5.0](https://github.com/i
 The original methods and software are the work of the upstream mVMC developers.
 
 - Real stochastic reconfiguration (SR) uses real moments throughout matrix assembly, reducing [workspace memory](src/mVMC/setmemory.c). See the [fixed-work comparison](BENCHMARKS.md).
+- For balanced antiparallel pairs, [optional spin compression](benchmarks/README.md#discrete-spin-projection) preserves the input quadrature moments. Serial real SR can also reuse the energy and derivatives of an identical consecutive state while counting every visit.
+- [Stored-column SR](benchmarks/README.md#stored-sr-columns) can factor a sample-sized system for many active parameters. Single-rank real runs check the original equation before accepting the update. CG remains available when the check fails.
+- [Real canonical rebuilds](benchmarks/README.md#isolate-an-experimental-algorithm) can use a half-size determinant when both occupied same-spin blocks vanish exactly. Singular and ill-conditioned blocks retain the full skew treatment.
 - MPI ranks retain only their assigned samples in canonical runs without BackFlow or Lanczos corrections.
 - Ordinary fixed-spin sampling and SR with antiparallel pairs retain configurations with [singular projection components](skills/mvmc-validation/references/dimer.md) when the total amplitude is nonzero. This path excludes BackFlow and Lanczos.
 - Shared real and complex Pfaffian row updates fix an Intel oneAPI crash for general orbitals. Rebuilds rescale uniformly tiny complex matrices and reject nonfinite inverses.
 - Log-domain Metropolis decisions avoid overflow. Ordinary measurements and SR reject incomplete batches before reporting observables or solving the system.
-- Direct Green functions preserve spin labels, including allowed products of opposite spin flips at fixed spin projection.
+- Direct Green functions preserve spin labels, including paired spin flips at fixed spin projection. Ordinary real measurements with real projection weights avoid the complex inverse copy.
 - Stabilized Lanczos estimators work with either block-update build setting. Selective repair uses immediate inverse updates.
 - [Research tools](skills/README.md) check inputs and restarts, diagnose SR and sampling, extract correlations and compare costs at a specified statistical precision.
 - [Versioned benchmarks](benchmarks/README.md) compare the C solver directly with upstream mVMC 1.5.0. Daily checks can reuse a stored control. Published comparisons measure both revisions together.

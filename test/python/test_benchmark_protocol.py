@@ -15,6 +15,7 @@ from history import stream_ids, verify_streams
 from observables import agree
 from pages import device_title, select_results, statistics_rows, tables_by_device
 from results import evaluate, scaling
+from scatter import scatter
 from workloads import opportunities, recipe
 
 
@@ -209,6 +210,21 @@ class Protocol(unittest.TestCase):
         self.assertEqual(state["standard"], "incomplete")
         current[1]["environment"] = "two"
         self.assertEqual(select_results([failed, current], target, policy)[2]["standard"], "incomplete")
+
+    def test_equal_log_axes(self):
+        import xml.etree.ElementTree as etree
+        plot = scatter([("A", .1, .1, 1), ("B", 1, 1, 1), ("C", 10, 1, 10)])
+        root = etree.fromstring(plot)
+        positions = [(float(p.get("cx")), float(p.get("cy")))
+                     for p in root.iter("{http://www.w3.org/2000/svg}circle")]
+        (a, b), (c, d), (e, f) = positions
+        self.assertGreater(c, a)
+        self.assertAlmostEqual(c-a, b-d, places=2)
+        self.assertAlmostEqual(c-a, e-c, delta=.02)
+        self.assertEqual(d, f)
+        for speed in (1, 2, 5, 10):
+            self.assertIn(f">{speed}×</text>", plot)
+        self.assertEqual(scatter([]), "")
 
     def test_device_title(self):
         env = dict(cpu="AMD EPYC 7763 64-Core Processor", gpus=[dict(product="NVIDIA A100")])
