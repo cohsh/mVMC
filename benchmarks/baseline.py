@@ -6,6 +6,7 @@ from environment import build_fields
 from provenance import digest, read, require, save, verified_build
 from regression import sha256_file
 from results import recorded_pairs, recorded_plan, replay
+from run_checkpoint import tree_digest
 from workloads import input_files
 
 
@@ -21,14 +22,7 @@ def conditions(plan):
 def inventory(directory):
     """Hash the archived build and every retained upstream output in place."""
     roots = [directory / "upstream", *directory.glob("*/*-base")]
-    files = {}
-    for root in roots:
-        require(root.is_dir() and not root.is_symlink(), "Missing upstream artifacts")
-        for path in root.rglob("*"):
-            require(not path.is_symlink(), "Unexpected link in upstream artifacts")
-            if path.is_file():
-                files[str(path.relative_to(directory))] = sha256_file(path)
-    return digest(files)
+    return tree_digest(directory, roots)
 
 
 def original(directory):

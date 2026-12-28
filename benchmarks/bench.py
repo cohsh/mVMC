@@ -18,6 +18,7 @@ def main():
     pin.add_argument("--repo", type=Path, default=ROOT)
     pin.add_argument("--dependencies", type=Path, help="Checkout with the pinned dependencies")
     run = actions.add_parser("run", help="Measure paired builds, compare and write reports")
+    run.add_argument("--resume", action="store_true", help="Verify and extend an interrupted trial journal")
     run.add_argument("suite", choices=("standard", "smoke", "large", "scaling"))
     run.add_argument("--candidate-option", action="append", default=[], choices=tuple(SOLVER_OPTIONS),
                      help="Request an experimental solver option on the candidate only (repeatable)")
@@ -66,7 +67,8 @@ def main():
         return 0
     if args.action == "run":
         from campaign import start
-        out.mkdir(mode=0o700, parents=True)
+        if not args.resume:
+            out.mkdir(mode=0o700, parents=True)
         start(args, out)
     from results import report
     result = report(out, args.candidate_id)

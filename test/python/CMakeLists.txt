@@ -2771,8 +2771,12 @@ add_test(NAME Input_Reader_Check COMMAND ${PYTHON_EXECUTABLE}
 add_test(NAME Build_Inventory COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/test_ctest_inventory.py)
 
-add_test(NAME Benchmark_Paired_Protocol COMMAND ${PYTHON_EXECUTABLE}
-         ${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_protocol.py)
+foreach(module Paired_Protocol Resume)
+    string(TOLOWER "${module}" script)
+    string(REPLACE "paired_" "" script "${script}")
+    add_test(NAME Benchmark_${module} COMMAND ${PYTHON_EXECUTABLE}
+             ${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_${script}.py)
+endforeach()
 
 if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
     add_test(NAME FixedState_Experiment COMMAND ${PYTHON_EXECUTABLE}

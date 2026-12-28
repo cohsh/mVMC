@@ -7,7 +7,8 @@ from provenance import candidate_settings, commit_id, digest, reference_id, requ
 from metadata_schema import ENVIRONMENT, PLACEMENT, UNKNOWN, load_unique, validate
 from regression import sha256_file
 from diagnose import replica_statistics
-from report import elapsed_ratio, positive, precision_cost
+from report import elapsed_ratio, precision_cost
+from run_checkpoint import checked_cost
 from workloads import opportunities
 
 ARMS = ("base", "candidate")
@@ -49,10 +50,7 @@ def check_pairs(plan, block, trials):
     for pair in trials:
         require(pair["input_id"] == inputs[pair["seed"]], "Input identity changed")
         for arm in ARMS:
-            cost = pair[arm]["cost"]
-            require(cost["status"] == "completed" and cost["exit_code"] == 0, "Failed command")
-            positive(cost["wall_seconds"], "wall time")
-            positive(cost["max_rss_bytes"], "peak RSS", True)
+            checked_cost(pair[arm]["cost"])
         if block["stage"] == "generation":
             require(pair["base"]["output_id"] == pair["candidate"]["output_id"]
                     == trials[0]["base"]["output_id"], "Generated files differ")

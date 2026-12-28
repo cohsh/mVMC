@@ -2,15 +2,19 @@
 import json
 import os
 from contextlib import contextmanager
+from pathlib import Path
 import subprocess
 import sys
 from datetime import datetime, timezone
+from tempfile import TemporaryDirectory
 
 from provenance import (ROOT, SOLVER_OPTIONS, candidate_settings, commit_id, describe_build, digest,
                         encoded, reference_id, require, save)
 from baseline import Stored
 from environment import hardware, placement
 from history import archived, verify_streams
+from metadata_schema import load_unique
+from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, exclusive, tree_digest
 from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
 from observables import agree, observe
@@ -54,48 +58,85 @@ def timed(work, command, env):
     save(work / "cost.json", cost)
     require(proc.returncode == 0 and cost.get("exit_code") == 0,
             f"Command failed in {work.name} (exit {cost.get('exit_code')})")
-    require(cost["wall_seconds"] > 0 and cost["max_rss_bytes"] > 0, "Invalid cost")
-    return cost
+    return checked_cost(cost)
 
 
-def generate(out, text, builds, plan, append, name, block, stored):
+def generate(out, text, builds, plan, journal, name, block, stored):
     """Benchmark one generation per distinct Standard input, outside solver runs."""
     parent = out / name
-    parent.mkdir()
+    if not journal.replaying:
+        parent.mkdir(exist_ok=True)
+    require(parent.is_dir() and not parent.is_symlink(), "Missing generation directory")
     expected = None
     env = environment(plan["policy"], 1)
     for round_id, arms in opportunities(plan):
         pair = dict(name=name, round=round_id, seed=None, order=arms, input_id=block)
+        paths = [parent / f"{round_id}-{arm}" for arm in arms]
+        replay = journal.begin(pair, paths)
         if stored:
             pair["base"] = stored.trial(pair)
             expected = pair["base"]["output_id"]
-        for arm in arms:
-            work = parent / f"{round_id}-{arm}"
-            work.mkdir()
-            (work / "StdFace.def").write_text(text)
-            cost = timed(work, [builds[arm] / "src/mVMC/vmcdry.out", "StdFace.def"], env)
+        for arm, work in zip(arms, paths):
+            if replay:
+                require((work / "StdFace.def").read_text() == text, "Changed Standard input")
+                cost = checked_cost(load_unique(work / "cost.json"))
+            else:
+                work.mkdir()
+                (work / "StdFace.def").write_text(text)
+                cost = timed(work, [builds[arm] / "src/mVMC/vmcdry.out", "StdFace.def"], env)
             identity = digest(input_files(work))
             if expected is None:
                 expected = identity
             require(identity == expected, "Generated Expert inputs differ")
             pair[arm] = dict(cost=cost, output_id=identity)
-        append(pair)
+        journal.commit(pair, paths)
     return work
 
 
-def simulations(out, case, template, builds, plan, append, anchors, stored):
+def prepared_inputs(out, case, template, checker, plan, journal):
+    """Install all seeds together, or verify the previously checked inputs."""
     parent = out / case["name"]
-    parent.mkdir()
-    jobs = {}
-    for seed in case["seeds"]:
-        folder = parent / f"input-{seed}"
-        jobs[seed] = prepare(case, seed, folder, template, builds["candidate"])
+    require(not parent.is_symlink(), "Unexpected input directory link")
+    if parent.exists():
+        require(not (parent / "inputs.json").is_symlink(), "Unexpected manifest link")
+        manifests = load_unique(parent / "inputs.json")
+        require(set(manifests) == {str(seed) for seed in case["seeds"]}, "Changed seed inventory")
+        jobs = {seed: manifests[str(seed)] for seed in case["seeds"]}
+        require(encoded(list(jobs.values())) == encoded(case["inputs"]), "Changed input manifest")
+        for seed, entry in jobs.items():
+            folder = parent / f"input-{seed}"
+            require(not folder.is_symlink(), "Unexpected input link")
+            files = input_files(folder)
+            require(entry["seed"] == seed and entry["files"] == files
+                    and entry["initial"] == files["initial.def"]
+                    and entry["input_id"] == digest(files), "Changed prepared inputs")
+    else:
+        require(not journal.replaying and "placement" not in case, "Missing prepared inputs")
+        with TemporaryDirectory(dir=out) as tmp:
+            stage = Path(tmp) / case["name"]
+            stage.mkdir()
+            jobs = {seed: prepare(case, seed, stage / f"input-{seed}", template, checker)
+                    for seed in case["seeds"]}
+            save(stage / "inputs.json", jobs)
+            inputs = list(jobs.values())
+            require(case.setdefault("inputs", inputs) == inputs, "Changed prepared inputs")
+            checkpoint(out / "plan.json", plan)
+            stage.rename(parent)
     require(len({x["initial"] for x in jobs.values()}) == 1, "Different initial states")
-    save(parent / "inputs.json", jobs)
-    case["inputs"] = list(jobs.values())
     verify_streams(archived(), plan, case)
+    return jobs
+
+
+def simulations(out, case, template, builds, plan, journal, anchors, stored):
+    parent = out / case["name"]
+    jobs = prepared_inputs(out, case, template, builds["candidate"], plan, journal)
     if stored:
+        previous = case.get("placement")
         stored.check_case(case)
+        require(previous is None or previous == case["placement"], "Changed stored placement")
+        if previous is None:
+            require(not journal.replaying, "Missing stored placement")
+            checkpoint(out / "plan.json", plan)
     env = environment(plan["policy"], case["threads"])
     options = plan.get("candidate_options", [])
     settings = candidate_settings(options)
@@ -103,25 +144,30 @@ def simulations(out, case, template, builds, plan, append, anchors, stored):
     for round_id, arms in opportunities(plan):
         for seed in case["seeds"]:
             pair = dict(name=case["name"], round=round_id, seed=seed, order=arms,
-                        input_id=jobs[seed]["input_id"])
+                        input_id=jobs[seed]["input_id"], preparation=digest(jobs[seed]))
+            paths = [parent / f"{round_id}-{seed}-{arm}" for arm in arms]
+            replay = journal.begin(pair, paths)
             values = {}
             if stored:
                 pair["base"] = stored.trial(pair)
                 values["base"] = stored.observations(pair, case, tools, jobs[seed]["files"])
-            for arm in arms:
-                work = parent / f"{round_id}-{seed}-{arm}"
-                copy_input(parent / f"input-{seed}", work)
+            for arm, work in zip(arms, paths):
+                if not replay:
+                    copy_input(parent / f"input-{seed}", work)
                 require(input_files(work) == jobs[seed]["files"], "Changed inputs")
                 command = [str(builds[arm] / "src/mVMC/vmc.out"), "-e", "namelist.def", "initial.def"]
                 ranks = case["ranks"]
-                if plan["suite"] == "scaling":
+                if not replay and plan["suite"] == "scaling":
                     wrapper = [sys.executable, str(MEASURE), "--cwd", ".", "--rank",
                                "--log", "rank.log", "--", *command]
                     launcher = os.getenv("MVMC_MPIEXEC", "").replace("{threads}", str(case["threads"]))
                     command = mpi_command(ranks, wrapper, launcher=launcher or None)
-                cost = timed(work, command, dict(env, **settings) if arm == "candidate" else env)
+                if replay:
+                    cost = checked_cost(load_unique(work / "cost.json"))
+                else:
+                    cost = timed(work, command, dict(env, **settings) if arm == "candidate" else env)
                 rank_files = sorted(work.glob("rank.*.json"))
-                records = [json.loads(p.read_text()) for p in rank_files]
+                records = [load_unique(p) for p in rank_files]
                 if plan["suite"] == "scaling":
                     require(len(records) == ranks, "Missing rank costs")
                     cost["launcher_rss_bytes"] = cost["max_rss_bytes"]
@@ -132,9 +178,13 @@ def simulations(out, case, template, builds, plan, append, anchors, stored):
                 if not logs:
                     logs = [(work / "run.log").read_text(errors="replace")]
                 layout = placement(case, logs, plan["policy"], jobs[seed]["settings"], records)
-                require(layout == case.setdefault("placement", layout), "Placement differs across trials")
+                if not replay and "placement" not in case:
+                    case["placement"] = layout
+                    checkpoint(out / "plan.json", plan)
+                require(layout == case.get("placement"), "Placement differs across trials")
                 with configured(env):
-                    data, values[arm] = observe(case, work, tools, None, round_id == 0, seed)
+                    data, values[arm] = observe(case, work, tools, None, round_id == 0, seed,
+                                                stored=replay)
                 # Use the same random stream across repeat timings. Scaling
                 # layouts and equivalent dimer representations share an anchor.
                 key = (case["workload"], seed, arm)
@@ -149,10 +199,16 @@ def simulations(out, case, template, builds, plan, append, anchors, stored):
                 if arm == "candidate" and options:
                     pair[arm]["options"] = options
             pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
-            append(pair)
+            journal.commit(pair, paths)
 
 
 def start(args, out):
+    resume = getattr(args, "resume", False)
+    with exclusive(out, resume):
+        run(args, out, resume)
+
+
+def run(args, out, resume):
     require(not any(name in os.environ for name, _ in SOLVER_OPTIONS.values()),
             "Unset experimental solver variables and use --candidate-option")
     candidate_settings(args.candidate_option)
@@ -168,7 +224,7 @@ def start(args, out):
     if args.reuse_upstream:
         require(args.reference == "upstream" and args.base_pin is None,
                 "Stored controls are only available for the pinned upstream release")
-        stored = Stored(args.reuse_upstream, digest(plan), expected)
+        stored = getattr(args, "_stored", None) or Stored(args.reuse_upstream, digest(plan), expected)
         require(stored.timer == sha256_file(MEASURE), "Different timing tool")
         environments.update(stored.environments)
     else:
@@ -186,8 +242,9 @@ def start(args, out):
         if left[field] != right[field]:
             differences.append(field)
     if differences:
-        save(out / "mismatch.json", dict(builds=descriptions, environments=environments,
-                                        differences=differences, status="invalid"))
+        if not resume:
+            save(out / "mismatch.json", dict(builds=descriptions, environments=environments,
+                                            differences=differences, status="invalid"))
         raise ValueError("Conditions differ: " + ", ".join(differences))
     engine = {str(path.relative_to(ROOT)): sha256_file(path)
               for pattern in ("benchmarks/*.py", "test/python/*.py", "skills/*/scripts/*.py")
@@ -199,36 +256,47 @@ def start(args, out):
         plan["candidate_options"] = sorted(args.candidate_option)
     if stored:
         plan["reused"] = stored.identity
-    save(out / "plan.json", plan)
-    templates, anchors = {}, {}
-    with (out / "trials.jsonl").open("x") as stream:
-        def append(pair):
-            stream.write(encoded(pair) + "\n")
-            stream.flush()
+    sources, templates, anchors = {}, {}, {}
+    for case in plan["cases"]:
+        if "input" in case:
+            text = standard_input(case)
+            name, identity = generator_id(text)
+            require(sources.setdefault(name, text) == text, "Ambiguous Standard input")
+            case.update(generation=name, standard_id=identity)
+        for key in ("backflow", "expert"):
+            if key in case:
+                directory = ROOT / "test/python/data" / case[key]
+                engine[str(directory.relative_to(ROOT))] = tree_digest(directory)
+    for name, identity in analysis_tools(builds["candidate"]).items():
+        engine["tool/" + name] = identity
 
-        for case in plan["cases"]:
-            print("Running " + case["name"], file=sys.stderr, flush=True)
-            try:
-                template = None
-                if "input" in case:
-                    text = standard_input(case)
-                    name, identity = generator_id(text)
-                    case.update(generation=name, standard_id=identity)
-                    if text not in templates:
-                        templates[text] = generate(out, text, builds, plan, append, name, identity, stored)
-                    template = templates[text]
-                simulations(out, case, template, builds, plan, append, anchors, stored)
-                if plan["suite"] != "scaling" and "dimer" not in case:
-                    anchors.clear()
-            except (OSError, ValueError, RuntimeError, AssertionError, KeyError,
-                    subprocess.CalledProcessError) as exc:
-                case["failure"] = str(exc)
-                print(f"{case['name']} failed: {exc}", file=sys.stderr)
-            save(out / "plan.json", plan)
+    journal = Journal(out, plan, resume)
+    for case in plan["cases"]:
+        print("Running " + case["name"], file=sys.stderr, flush=True)
+        try:
+            name = case.get("generation")
+            if name and name not in templates:
+                templates[name] = generate(out, sources[name], builds, plan, journal, name,
+                                           case["standard_id"], stored)
+            simulations(out, case, templates.get(name), builds, plan, journal, anchors, stored)
+            if plan["suite"] != "scaling" and "dimer" not in case:
+                anchors.clear()
+        except (OSError, ValueError, RuntimeError, AssertionError, KeyError,
+                subprocess.CalledProcessError) as exc:
+            # A failed replay must leave the original evidence untouched.
+            if resume and not journal.measuring:
+                raise
+            case["failure"] = str(exc)
+            print(f"{case['name']} failed: {exc}", file=sys.stderr)
+            checkpoint(out / "plan.json", plan)
+            if resume:
+                raise
+    journal.finish()
     for arm, build in builds.items():
         require(descriptions[arm] == describe_build(build, environments, system, pins[arm]), "Build changed during run")
     require(system == hardware(), "Environment changed during run")
-    plan.update(finished=datetime.now(timezone.utc).isoformat(),
-                trials_digest=sha256_file(out / "trials.jsonl"))
-    save(out / "plan.json", plan)
-    save(out / "completed.json", dict(plan_digest=sha256_file(out / "plan.json")))
+    if "finished" not in plan:
+        plan.update(finished=datetime.now(timezone.utc).isoformat(),
+                    trials_digest=sha256_file(out / "trials.jsonl"))
+        checkpoint(out / "plan.json", plan)
+    checkpoint(out / "completed.json", dict(plan_digest=sha256_file(out / "plan.json")))

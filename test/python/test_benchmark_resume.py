@@ -1,0 +1,189 @@
+"""Interrupt synthetic benchmark pairs without running a solver or a timer."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+import campaign
+from baseline import Stored
+from provenance import digest, read, save
+from results import recorded_pairs, recorded_plan
+from workloads import input_files, recipe
+
+
+class Resume(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(root.cleanup)
+        self.out = Path(root.name)
+        suite = recipe("v2", "standard")
+        suite["cases"] = suite["cases"][:1]
+        suite["cases"][0]["seeds"] = [17, 23]
+        suite["policy"].update(warmups=1, repeats=2)
+        self.case = suite["cases"][0]["name"]
+        self.args = SimpleNamespace(version="v2", suite="standard", reference="upstream",
+                                    candidate_option=["sr-auto"], candidate_id="a" * 40,
+                                    candidate=self.out / "candidate",
+                                    base=self.out / "base", base_id=None,
+                                    base_pin=None, candidate_pin=None, reuse_upstream=None)
+        self.calls, self.inspected = [], []
+        self.stop = None
+        self.value = 1.0
+        self.binary = "first"
+        self.machine = {"threads": 1}
+
+        def describe(build, environments, system, pin):
+            environments["env"] = system
+            base = build == self.args.base
+            return dict(environment_id="env", linkage={}, submodules={},
+                        binaries={"vmc.out": "base" if base else self.binary},
+                        revision=suite["policy"]["upstream"] if base else self.args.candidate_id)
+
+        fixtures = patch.multiple(campaign, recipe=lambda *_: deepcopy(suite),
+                                  describe_build=describe, hardware=lambda: self.machine,
+                                  archived=lambda: (), timed=self.timed, prepare=self.prepare,
+                                  observe=self.observe, placement=lambda *args: {"cores": 1})
+        fixtures.start()
+        self.addCleanup(fixtures.stop)
+
+    @staticmethod
+    def prepare(case, seed, folder, template, checker):
+        campaign.copy_input(template, folder)
+        (folder / "initial.def").write_text("state")
+        (folder / "modpara.def").write_text("RndSeed " + str(seed))
+        files = input_files(folder)
+        return dict(files=files, seed=seed, input_id=digest(files),
+                    initial=files["initial.def"], settings={})
+
+    def timed(self, work, command, env):
+        self.calls.append(work.name)
+        (work / "run.log").write_text("started")
+        if work.name == self.stop:
+            raise KeyboardInterrupt
+        if work.parent.name == self.case:
+            (work / "measurement").write_text(str(self.value))
+        else:
+            (work / "namelist.def").write_text("ModPara modpara.def")
+        cost = dict(status="completed", exit_code=0, wall_seconds=1.5, max_rss_bytes=256)
+        save(work / "cost.json", cost)
+        return cost
+
+    def observe(self, case, work, tools, env, diagnostic, seed, *, stored):
+        self.inspected.append((work.name, stored))
+        value = float((work / "measurement").read_text())
+        return dict(timers={0: 1.0}, means={"energy": value}), {"energy": np.array([value])}
+
+    def interrupt(self, name="1-17-base"):
+        self.stop = name
+        with self.assertRaises(KeyboardInterrupt):
+            campaign.start(self.args, self.out)
+        self.stop = None
+        self.calls.clear()
+        self.inspected.clear()
+        self.args.resume = True
+
+    def test_recheck_complete_pairs_and_repeat_only_the_interrupted_pair(self):
+        self.interrupt()
+        started = read(self.out / "plan.json")["started"]
+        prefix = (self.out / "trials.jsonl").read_bytes()
+        campaign.start(self.args, self.out)
+        self.assertEqual(self.calls, ["1-17-candidate", "1-17-base", "1-23-candidate", "1-23-base"])
+        self.assertEqual(sum(old for _, old in self.inspected), 8)
+        self.assertTrue((self.out / "trials.jsonl").read_bytes().startswith(prefix))
+        self.assertEqual(recorded_plan(self.out)["started"], started)
+        self.assertEqual(len(list(recorded_pairs(self.out))), 9)
+        self.assertEqual(len(list((self.out / self.case).glob(".interrupted-*/1-17-*"))), 2)
+        with self.assertRaises(ValueError):
+            campaign.start(self.args, self.out)
+
+    def test_generation_and_multiple_interruptions(self):
+        self.interrupt("0-candidate")
+        self.interrupt("0-23-base")
+        campaign.start(self.args, self.out)
+        self.assertEqual(self.calls[0], "0-23-base")
+        self.assertEqual(len(list(recorded_pairs(self.out))), 9)
+
+    def test_interrupt_between_flush_and_checkpoint(self):
+        mark = campaign.Journal.mark
+
+        def interrupted(journal, pending):
+            if pending is None and journal.index == 1:
+                raise KeyboardInterrupt
+            mark(journal, pending)
+
+        with patch.object(campaign.Journal, "mark", interrupted):
+            self.interrupt()
+        campaign.start(self.args, self.out)
+        self.assertEqual(self.calls[0], "0-base")
+        self.assertEqual(len(list(recorded_pairs(self.out))), 9)
+
+    def test_replay_restores_anchors(self):
+        self.interrupt()
+        self.value = 2.0  # Both new arms agree with each other but drift from round zero.
+        with self.assertRaisesRegex(ValueError, "Mismatch across repetitions"):
+            campaign.start(self.args, self.out)
+        self.assertFalse((self.out / "completed.json").exists())
+        self.value = 1.0
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "failed benchmark plan"):
+            campaign.start(self.args, self.out)
+        self.assertFalse(self.calls)
+
+    def test_changed_conditions_fail_before_timing(self):
+        self.interrupt()
+        for obj, name, change in ((self, "binary", "other"), (self, "machine", {"threads": 2}),
+                                  (self.args, "candidate_option", []),
+                                  (self.args, "candidate_id", "c" * 40)):
+            with self.subTest(field=name), patch.object(obj, name, change):
+                with self.assertRaises(ValueError):
+                    campaign.start(self.args, self.out)
+                self.assertFalse(self.calls)
+
+    def test_changed_evidence_never_appends(self):
+        self.interrupt()
+        parent = self.out / self.case
+        trial = parent / "0-17-base"
+        for path in (self.out / "prepared.json", self.out / "plan.json",
+                     self.out / "trials.jsonl", parent / "inputs.json",
+                     parent / "input-17" / "initial.def", trial / "modpara.def",
+                     trial / "measurement", trial / "cost.json", trial / "run.log"):
+            with self.subTest(record=path.name):
+                previous = path.read_bytes()
+                path.write_bytes(previous + b"!" if path.suffix else b"3")
+                with self.assertRaises(ValueError):
+                    campaign.start(self.args, self.out)
+                self.assertFalse(self.calls)
+                self.assertFalse((self.out / "completed.json").exists())
+                path.write_bytes(previous)
+
+    def test_retained_base_is_never_timed(self):
+        campaign.start(self.args, self.out)
+        plan = recorded_plan(self.out)
+        stored = Stored.__new__(Stored)
+        stored.timer = plan["engine"]["skills/mvmc-performance/scripts/measure.py"]
+        stored.environments = plan["environments"]
+        stored.build = plan["builds"]["base"]
+        stored.identity = {"plan": digest(plan)}
+        stored.cases = {c["name"]: c for c in plan["cases"]}
+        stored.pairs = {(p["name"], p["round"], p["seed"]): p for p in recorded_pairs(self.out)}
+        stored.observations = lambda *_: {"energy": np.array([1.0])}
+        self.args.reuse_upstream = self.out
+        self.args._stored = stored
+        self.out = self.out / "daily"
+        self.out.mkdir()
+        self.interrupt("1-17-candidate")
+        with patch.object(stored, "identity", {"plan": "other"}), self.assertRaises(ValueError):
+            campaign.start(self.args, self.out)
+        campaign.start(self.args, self.out)
+        self.assertEqual(self.calls, ["1-17-candidate", "1-23-candidate"])
+        self.assertEqual(recorded_plan(self.out)["reused"], stored.identity)
+
+
+if __name__ == "__main__":
+    unittest.main()
