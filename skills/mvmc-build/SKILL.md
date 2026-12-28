@@ -29,6 +29,8 @@ and an authorized allocation for builds and runs.
    `SerialMPI_Unit` exercises the serial interface even in an MPI build.
    For MPI, request `Version_Option_mpi` and `HubbardChain_mpi` explicitly.
    The helper checks selection without running tests unless given `--run`.
+   Use the [regression guide](../mvmc-validation/references/regression.md)
+   for staged coverage, CTest parallelism and test cost comparisons.
 4. For a no-MPI control add `-DCMAKE_DISABLE_FIND_PACKAGE_MPI=ON` and
    `-DUSE_SCALAPACK=OFF` in a fresh build directory. Compare output for the
    same logical chains and seeds. See [validation](../mvmc-validation/SKILL.md).
@@ -43,7 +45,7 @@ only on an allocated GPU.
 
 ```sh
 python3 skills/mvmc-build/scripts/check_build.py build-cuda ProjectedDimer_NoDevice --run
-python3 skills/mvmc-build/scripts/check_build.py build-cuda FullSkewRecovery_CUDA ProjectedDimer_CUDA --run
+python3 skills/mvmc-build/scripts/check_build.py build-cuda --area cuda --run
 ```
 
 Set `MVMC_CUDA_BATCH=1` for the solver process only. Start with a single
@@ -74,9 +76,8 @@ registrations and MPI launch modes under shared test names.
 python3 skills/mvmc-build/scripts/check_build.py build-mpi --mpi-against build-serial --json
 ```
 
-Add `--run` inside the allocation. The JSON describes the selection.
-Check the exit status and CTest results separately for execution, skipped
-cases and failures. Verify actual rank counts in the solver output.
+Add `--run` inside the allocation for a focused MPI run. Check the JSON
+status, exit code and actual rank counts in the solver output.
 A label or name suffix alone misses some cases. Use one CTest process
 per build directory so fixtures can share resource locks.
 

@@ -28,11 +28,13 @@ the test depends on its independence.
 ## Work a discrepancy backwards
 
 For a Pfaffian discrepancy, start with the existing partial-singularity
-fixture and the full-skew recovery test. From the source root, select both tests in a configured build.
+fixture and the full-skew recovery test. Follow the
+[regression guide](../mvmc-validation/references/regression.md) to expand
+the focused run before committing or merging.
 
 ```sh
 python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
-  ClassicPfaffianLegacyExecutionAB_Unit FullSkewRecovery_Unit --run
+  --tier edit --area pfaffian --run
 ```
 
 Compare the strict inverse status with `RebuildCanonicalRange` in

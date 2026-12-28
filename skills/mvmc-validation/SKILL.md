@@ -1,9 +1,20 @@
 ---
 name: mvmc-validation
-description: Validate mVMC results against exact trial states, diagnose numerical discrepancies and separate variational bias from sampling error. Use for regression evidence and MPI parity checks.
+description: Validate mVMC results against exact trial states, diagnose numerical discrepancies and separate variational bias from sampling error. Use for selecting regression tests, auditing CTest growth and runtime, checking MPI parity and assessing release coverage.
 ---
 
 # Validate an mVMC calculation
+
+## Choose regression coverage
+
+Follow the [regression guide](references/regression.md) for focused edits,
+pre-commit physics checks, routine coverage and serial plus MPI release runs.
+Start with a plan. Compare enabled sets and elapsed time before attributing
+a slowdown to new tests.
+
+```sh
+python3 skills/mvmc-build/scripts/check_build.py build --tier edit --area sr
+```
 
 ## Identify the calculation
 
@@ -15,16 +26,7 @@ Follow the dispatch in [vmcmain.c](../../src/mVMC/vmcmain.c) and the C files
 included by [vmcmain.h](../../src/mVMC/include/vmcmain.h).
 
 Record the source revision, dependency pins, build options, BLAS provider and
-thread counts. Use the configured CTest inventory to confirm which tests exist,
-which are disabled and how many processes they start. For a build with testing
-and MPI, select all three checks from the repository root. The
-[build helper](../mvmc-build/SKILL.md) rejects missing or disabled tests.
-
-```sh
-python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
-  HubbardChain HubbardChain_mpi Regression_Nonfinite_Comparison --run
-```
-
+thread counts. Check which tests are enabled in each build.
 Verify the actual process count from the solver or per-rank diagnostics.
 A test name ending in `_mpi` alone cannot distinguish a single process,
 several independent serial processes and an MPI group.

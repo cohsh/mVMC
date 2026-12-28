@@ -15,6 +15,7 @@ source root. Use a separate writable directory for each calculation.
 | Extract energy, ordered correlations and reciprocal-space paths | [Analysis](mvmc-analysis/SKILL.md) |
 | Compare time, memory and precision under matched controls | [Performance](mvmc-performance/SKILL.md) |
 | Distinguish numerical, sampling and variational errors | [Validation](mvmc-validation/SKILL.md) |
+| Choose regression coverage or diagnose a slow test suite | [Regression guide](mvmc-validation/references/regression.md) |
 | Trace a calculation or add a regression | [Development](mvmc-development/SKILL.md) |
 
 ## Try a small case

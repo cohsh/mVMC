@@ -18,6 +18,15 @@ run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
 on each trial. A CPU fallback preserves the measurement but cannot
 demonstrate GPU throughput.
 
+Compare three runs of the same device-capable executable on eligible input.
+Use the default CPU path, then `MVMC_PAIR_DETERMINANT=1` alone and finally
+`MVMC_CUDA_BATCH=1` alone. Check actual path selection and full observables.
+If changing the projection grid makes a case eligible, repeat every control
+on that grid and keep it in a separate series. Vary the sample count across
+matched sets to expose setup costs. Report separate ratios against each CPU
+control and assess uncertainty with independent chains before claiming a
+gain at equal precision.
+
 ## Run the workflow
 
 Use [bench.py](../../benchmarks/bench.py) from the repository root.
@@ -95,6 +104,10 @@ launcher alone. Use the scheduler or node instrumentation for aggregate job
 memory. Summing individual peaks can overestimate a simultaneous peak.
 Use the paired runner for comparisons. A standalone command lacks the
 shared environment, workload and numerical checks.
+
+To investigate regression suite cost, use the
+[CTest timing procedure](../mvmc-validation/references/regression.md#measure-the-cost-of-the-suite).
+Keep test harness timings separate from solver benchmarks.
 
 ## Decide what to change
 
