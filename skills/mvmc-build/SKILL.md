@@ -54,7 +54,8 @@ projection, observables and accumulation stay on the CPU. Leave
 `MVMC_PAIR_DETERMINANT` and `MVMC_STREAM_FIXED` unset since both CPU
 options take precedence.
 
-Check `accelerated` and `fallback` counts on standard error. A successful
+Check `accelerated` and `fallback` counts on standard error with the
+[batch audit](../../benchmarks/README.md#cuda-measurement-diagnostics). A successful
 exit alone gives no evidence of GPU execution. Unsupported modes, oversized
 projection groups, numerical rejection or a device failure use the CPU.
 The dimer check verifies the counts and all reported observables with the

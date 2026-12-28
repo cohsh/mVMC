@@ -289,6 +289,31 @@ still evaluates the observables. Check the energy moments, Green
 functions and acceptance counters against the buffered run. A changed
 particle order precludes reuse even if all occupations match.
 
+### CUDA measurement diagnostics
+
+Keep device trials separate from the fixed CPU suites. Follow the
+[build and device checks](../skills/mvmc-build/SKILL.md#check-optional-cuda-measurements).
+In a private directory, retain the Expert inputs, the initial wave function
+and the combined solver output as `run.log`. After a successful run, use
+
+```sh
+python3 benchmarks/bench.py cuda-batches TRIAL_DIR ...
+```
+
+The JSON array follows the input order. For each fixed-state bin, accepted
+GPU reconstructions plus CPU fallbacks must equal `NVMCSample`. The number
+of records must match `NDataQtySmp`. A missing report or zero GPU results
+in any trial gives exit 3. A partial or inconsistent report gives exit 2.
+Exit 0 confirms some GPU use in every trial. It says nothing about speed
+or numerical agreement. A singular component can require a CPU rebuild
+of the entire configuration.
+
+Match the random stream and compare observables and proposal counts with
+the CPU control. Include setup, transfers and cleanup in elapsed time.
+Check the CPU determinant option separately to isolate the cost of the
+device from the benefit of reducing the matrix dimension. Report host RSS
+and device memory separately. Keep the projection rule fixed across arms.
+
 ### Discrete spin projection
 
 For $p$ up and $p$ down electrons, every Pfaffian matching contains

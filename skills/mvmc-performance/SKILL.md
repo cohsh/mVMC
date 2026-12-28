@@ -13,6 +13,10 @@ optimization and frozen-state measurements in separate directories.
 Use a CPU build for the fixed suites. Leave `MVMC_CUDA_BATCH` unset and
 `MVMC_CUDA` off. A device experiment needs separate evidence for device
 assignment, actual offload, fallback counts, transfers and device memory.
+After the [device checks](../mvmc-build/SKILL.md#check-optional-cuda-measurements),
+run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
+on each trial. A CPU fallback preserves the measurement but cannot
+demonstrate GPU throughput.
 
 ## Run the workflow
 
@@ -81,8 +85,8 @@ From the repository root, with an existing Expert calculation directory and
 new output and log names, run
 
 ```sh
-python3 skills/mvmc-performance/scripts/measure.py --cwd "$CASE" --log run.log \
-  -- "$PWD/build/src/mVMC/vmc.out" -e namelist.def initial.def > cost.json
+python3 skills/mvmc-performance/scripts/measure.py --cwd "$CASE" --log "$CASE/run.log" \
+  -- "$PWD/build/src/mVMC/vmc.out" -e namelist.def initial.def > "$CASE/cost.json"
 ```
 
 Record the exit status and retain the log. On Linux and macOS the helper uses

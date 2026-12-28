@@ -154,62 +154,62 @@ def charge_inversions(work):
     return dict(attempts=attempts, accepted=accepted)
 
 
-def cuda_batches(work):
-    """Check the single-rank CUDA/CPU split against every fixed-state bin."""
-    fields = modpara_values(work / "modpara.def")
-    size, bins = (int(fields[key]) for key in ("NVMCSample", "NDataQtySmp"))
-    total = fallback = 0
-    with (work / "run.log").open() as stream:
-        for line in stream:
-            if not line.startswith("MVMC_CUDA_BATCH"):
-                continue
-            match = re.fullmatch(r"MVMC_CUDA_BATCH samples=(\d+) accelerated=(\d+) fallback=(\d+)",
-                                 line.rstrip())
-            if not match:
-                raise ValueError("Malformed CUDA batch report")
-            samples, accelerated, rejected = map(int, match.groups())
-            if samples != size or samples != accelerated + rejected:
-                raise ValueError("Inconsistent CUDA batch counts")
-            total += samples
-            fallback += rejected
-    if min(bins, size) < 1 or total != size * bins:
-        raise ValueError("Incomplete CUDA batch reports")
-    return dict(samples=total, accelerated=total - fallback, fallback=fallback)
-
-
-def sr_visits(work):
-    """Audit the partition of SR or fixed-state visits in one invocation."""
+def _visit_counts(work, prefixes, schemas):
+    """Check one partition of the requested samples per bin or SR step."""
     mode = None
-    totals = dict(steps=0, samples=0, reused=0, shared=0, rebuilt=0)
+    totals = dict(steps=0, samples=0)
     with (work / "run.log").open() as stream:
         for line in stream:
-            if not line.startswith(("MVMC_STREAM_", "MVMC_REUSE_MEASUREMENT")):
+            if not line.startswith(prefixes):
                 continue
-            match = re.fullmatch(
-                r"(MVMC_STREAM_SR|MVMC_STREAM_FIXED|MVMC_REUSE_MEASUREMENT) samples=(\d+) reused=(\d+)"
-                r"(?: shared=(\d+))? rebuilt=(\d+)", line.rstrip())
-            if not match or (mode and mode != match[1]):
+            label = line.split()[0]
+            if label not in schemas or (mode and mode != label):
                 raise ValueError("Malformed or mixed visit reports")
-            mode = match[1]
-            if mode.startswith("MVMC_STREAM_") != (match[4] is not None):
-                raise ValueError("Unexpected sharing field")
-            if not totals["steps"]:
+            if not mode:
+                mode = label
+                steps_key, names = schemas[mode]
+                pattern = re.compile(mode + r" samples=(\d+)" +
+                                     "".join(rf" {name}=(\d+)" for name in names))
                 fields = modpara_values(work / "modpara.def")
-                steps_key = "NDataQtySmp" if mode == "MVMC_STREAM_FIXED" else "NSROptItrStep"
                 samples, steps = (int(fields[key]) for key in ("NVMCSample", steps_key))
-            count, reused, shared, rebuilt = map(int, match.groups("0")[1:])
-            if count < 1 or count != samples or reused + shared + rebuilt != count:
+                if mode == "MVMC_CUDA_BATCH" and int(fields["NVMCCalMode"]) != 1:
+                    raise ValueError("Expected fixed-state CUDA measurements")
+                totals.update(dict.fromkeys(names, 0))
+            match = pattern.fullmatch(line.rstrip())
+            if not match:
+                raise ValueError("Malformed visit report")
+            count, *parts = map(int, match.groups())
+            if count < 1 or count != samples or sum(parts) != count:
                 raise ValueError("Inconsistent visit counts")
             totals["steps"] += 1
             totals["samples"] += count
-            totals["reused"] += reused
-            totals["shared"] += shared
-            totals["rebuilt"] += rebuilt
+            for name, value in zip(names, parts):
+                totals[name] += value
     if not mode:
         return {"mode": "unreported"}
     if totals["steps"] != steps:
         raise ValueError("Incomplete or repeated visit reports")
     return dict(mode=mode, **totals)
+
+
+def cuda_batches(work):
+    """Audit the single-rank CUDA/CPU split across fixed-state bins."""
+    return _visit_counts(work, "MVMC_CUDA_BATCH", {
+        "MVMC_CUDA_BATCH": ("NDataQtySmp", ("accelerated", "fallback")),
+    })
+
+
+def sr_visits(work):
+    """Audit reuse in SR or fixed-state measurements."""
+    streamed = ("reused", "shared", "rebuilt")
+    result = _visit_counts(work, ("MVMC_STREAM_", "MVMC_REUSE_MEASUREMENT"), {
+        "MVMC_STREAM_SR": ("NSROptItrStep", streamed),
+        "MVMC_STREAM_FIXED": ("NDataQtySmp", streamed),
+        "MVMC_REUSE_MEASUREMENT": ("NSROptItrStep", ("reused", "rebuilt")),
+    })
+    if result["mode"] == "MVMC_REUSE_MEASUREMENT":
+        result["shared"] = 0
+    return result
 
 
 def read_time(path):

@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflow import SUITES, focus, measure, variants
 from provenance import ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
+from regression import cuda_batches, sr_solvers, sr_visits
 
 
 EXIT = {"invalid": 2, "regression": 1, "inconclusive": 3, "within_budget": 0}
@@ -76,8 +77,11 @@ def main():
     trace.add_argument("base", type=Path)
     trace.add_argument("candidate", type=Path)
     trace.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
-    for name, detail in (("visits", "measurement rebuild counts"), ("solvers", "SR solver choices and residuals")):
+    for name, reader, detail in (("visits", sr_visits, "measurement rebuild counts"),
+                                 ("solvers", sr_solvers, "SR solver choices and residuals"),
+                                 ("cuda-batches", cuda_batches, "GPU and CPU measurement counts")):
         audit = actions.add_parser(name, help=f"Check {detail} in solver trial directories")
+        audit.set_defaults(reader=reader)
         audit.add_argument("directories", nargs="+", type=Path)
     replay = actions.add_parser("report", aliases=["compare"], help="Rebuild the paired report")
     replay.add_argument("out", type=Path)
@@ -101,12 +105,12 @@ def main():
         result = trajectory(args.base, args.candidate, args.version)
         print(encoded(result))
         return 0 if result["matches"] else 1
-    if args.action in ("visits", "solvers"):
-        from regression import sr_solvers, sr_visits
-        reader = sr_solvers if args.action == "solvers" else sr_visits
-        records = [reader(path) for path in args.directories]
+    if hasattr(args, "reader"):
+        records = [args.reader(path) for path in args.directories]
         print(encoded(records))
-        return 3 if any(row["mode"] == "unreported" for row in records) else 0
+        if any(row["mode"] == "unreported" or row.get("accelerated") == 0 for row in records):
+            return EXIT["inconclusive"]
+        return 0
     if args.action == "focus":
         print(encoded(dict(focus(args.repo, args.since, args.until, args.changed),
                            variants=variants(args.candidate_option, args.sweep))))

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from benchmark_case import BenchmarkCase
 from provenance import candidate_settings
-from regression import charge_inversions, sr_solvers, sr_visits
+from regression import charge_inversions, cuda_batches, sr_solvers, sr_visits
 import workflow
 
 
@@ -33,6 +33,30 @@ class Workflow(BenchmarkCase):
             log.write_text(invalid)
             with self.assertRaises(ValueError):
                 charge_inversions(work)
+
+    def test_cuda_inventory(self):
+        work = self.workspace()
+        params = work / "modpara.def"
+        params.write_text("NVMCSample 8\nNDataQtySmp 2\nNVMCCalMode 1\n")
+        log = work / "run.log"
+        log.write_text("")
+        self.assertEqual(cuda_batches(work), {"mode": "unreported"})
+        mixed = "MVMC_CUDA_BATCH samples=8 accelerated=6 fallback=2\n"
+        cpu = "MVMC_CUDA_BATCH samples=8 accelerated=0 fallback=8\n"
+        log.write_text(mixed + cpu)
+        self.assertEqual(cuda_batches(work), dict(mode="MVMC_CUDA_BATCH", steps=2, samples=16,
+                                                 accelerated=6, fallback=10))
+        log.write_text(cpu * 2)
+        self.assertEqual(cuda_batches(work)["accelerated"], 0)
+        for invalid in (cpu, mixed * 3, mixed[:-3], mixed.replace("=6", "=7") * 2,
+                        cpu.replace("=8", "=4") * 2):
+            log.write_text(invalid)
+            with self.assertRaises(ValueError):
+                cuda_batches(work)
+        params.write_text("NVMCSample 8\nNDataQtySmp 2\nNVMCCalMode 0\n")
+        log.write_text(mixed * 2)
+        with self.assertRaises(ValueError):
+            cuda_batches(work)
 
     def test_visit_inventory(self):
         work = self.workspace()
