@@ -54,7 +54,8 @@ class Protocol(BenchmarkCase):
                          {"MVMC_SR_SOLVER": "auto-direct"})
         self.assertEqual(candidate_settings(["small-skew", "cg-panels"]),
                          {"MVMC_SMALL_SKEW": "1", "MVMC_CG_PANELS": "1"})
-        for methods in (["sr-sample", "sr-direct"], ["sr-auto", "sr-auto-direct"]):
+        self.assertEqual(candidate_settings(["no-reuse"]), {"MVMC_REUSE_MEASUREMENT": "0"})
+        for methods in (["sr-sample", "sr-direct"], ["sr-auto", "sr-auto-direct"], ["reuse", "no-reuse"]):
             with self.assertRaises(ValueError):
                 candidate_settings(methods)
         self.plan["candidate_options"] = options

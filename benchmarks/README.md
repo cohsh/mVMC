@@ -223,7 +223,8 @@ actual use and fallbacks before attributing a speedup.
 | `small-skew` | `MVMC_SMALL_SKEW=1` | Real spin-major matrices of order 2 through 8 in direct SR or fixed-state measurements. Paired principal pivots compute the signed Pfaffian and inverse together. Unsafe pivots, conditioning, products or inverse residuals trigger the original factorization. Stored-column SR stays on the original path. |
 | `cg-panels` | `MVMC_CG_PANELS=1` | Single-rank SR-CG. Apply each derivative panel and its transpose while the data are in cache. Inspect the width and active dimension in the solver log. The independent Gram residual still uses the full matrix. |
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
-| `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Consecutive identical ordered states within an ordinary serial real SR step. Each visit still contributes its own sample. Check the reuse count. |
+| `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Report automatic reuse in ordinary serial real SR. Each visit still contributes one sample. |
+| `no-reuse` | `MVMC_REUSE_MEASUREMENT=0` | Recompute every visit, including immediate returns. |
 | `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
 | `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
@@ -235,8 +236,18 @@ stopping point needs separate numerical review.
 
 ### Streaming diagnostics
 
-Use `--sweep --candidate-option stream --candidate-option reuse` to separate
-the effects of immediate measurement and consecutive duplicate visits.
+Serial real SR automatically reuses the overlap, local energy and logarithmic
+derivatives when the ordered particle indices, configuration, occupations and
+projection counts match within one optimization step. With stored derivatives,
+the search covers the preceding eight visits. Their unit weights allow use of
+the existing columns without a second derivative buffer. Streaming or direct
+accumulation without stored columns can reuse only the preceding visit.
+The sampler still makes every proposal. Each visit enters the moments in order.
+
+Use `--sweep --candidate-option stream --candidate-option no-reuse` to
+separate the effects of immediate measurement and repeated visits. Request
+`reuse` for counts in buffered runs. Earlier versions required that setting
+to reuse even consecutive states.
 The `MVMC_STREAM_SR` line partitions visits into reused contributions,
 shared full factorizations and measurement rebuilds. A missing line means
 the path was inactive. Check that the counts sum to `NVMCSample` at every

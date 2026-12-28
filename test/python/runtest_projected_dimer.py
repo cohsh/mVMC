@@ -74,13 +74,15 @@ def check_observables(work, local, ratio=dimer.PAIR):
 
 
 def run_case(solver, work, pair, procs, cg=None, path=0, *,
-             samples=512, seed=SEED, optimize=ONE_ENTRY):
+             samples=512, seed=SEED, optimize=ONE_ENTRY, store=None):
     # SR-CG supports independent chains only. Split a single
     # chain over all ranks for fixed-state and direct SR runs.
     settings = dict(NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
     if cg is not None:
         settings.update(NVMCCalMode=0, NSROptItrStep=1, NSROptItrSmp=1,
                         NSRCG=cg, DSROptStepDt=DT, DSROptStaDel=SHIFT)
+    if store is not None:
+        settings["NStore"] = store
     dimer.prepare(work, samples, seed, pair_matrix=pair, n_mp_trans=2,
                   optimize=optimize, settings=settings)
     try:

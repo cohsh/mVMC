@@ -24,6 +24,7 @@ def require(condition, message):
 SOLVER_OPTIONS = {
     "spin": ("MVMC_COMPRESS_SPIN", "1"),
     "reuse": ("MVMC_REUSE_MEASUREMENT", "1"),
+    "no-reuse": ("MVMC_REUSE_MEASUREMENT", "0"),
     "stream": ("MVMC_STREAM_SR", "1"),
     "small-skew": ("MVMC_SMALL_SKEW", "1"),
     "cg-panels": ("MVMC_CG_PANELS", "1"),

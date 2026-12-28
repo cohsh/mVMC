@@ -149,7 +149,8 @@ static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
 typedef struct {
   int *idx, *cfg, *num, *proj, *spin, *bf;
   double complex *rbm;
-  int reuse, current;
+  const double *reuse;
+  int current;
 } MeasurementSample;
 
 static MeasurementSample measurementSample(int index) {
@@ -174,14 +175,22 @@ static int sameFixedSzState(const MeasurementSample *a, const MeasurementSample 
          (NProj == 0 || memcmp(a->proj, b->proj, (size_t)NProj * sizeof(int)) == 0);
 }
 
-static int canReuseMeasurement(const MeasurementBatch *batch) {
+enum { SR_HISTORY = 8 };
+typedef struct {
+  double complex ip, energy;
+} SRVisit;
+
+static int measurementHistory(const MeasurementBatch *batch) {
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (batch->fault[0]) return 0;
 #endif
   /* Dynamic OpenMP reductions can give a different local energy on each
    * visit. Keep this path restricted to serial, ordinary real SR. */
-  return batch->require_complete && ordinarySerialSR(batch->parentSize) &&
-         mvmcOptionEnabled("MVMC_REUSE_MEASUREMENT");
+  if (!batch->require_complete || !ordinarySerialSR(batch->parentSize)) return 0;
+  if (!mvmcOptionOrDefault("MVMC_REUSE_MEASUREMENT", 1)) return 0;
+  /* Streaming retains only the previous configuration. Without stored
+   * columns only the preceding derivative is available. */
+  return sampleStorage.stream || !(NSRCG || NStoreO) ? 1 : SR_HISTORY;
 }
 
 #ifdef MVMC_ENABLE_FAULT_INJECTION
@@ -400,7 +409,8 @@ static void accumulateMeasurement(MeasurementBatch *batch, int sample,
   if (measurementFault(batch, sample, "derivative")) SROptO[0] = NAN;
 #endif
   for (int i = 0; i < rows; ++i) {
-    const double complex value = real ? creal(SROptO[2*i]) : SROptO[i];
+    const double complex value = s->reuse ? s->reuse[i] :
+                                 real ? creal(SROptO[2*i]) : SROptO[i];
     if (!finite_complex(value)) {
       batch->error = "nonfinite logarithmic derivative";
       return;
@@ -775,7 +785,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #endif
   MeasurementBatch batch = beginMeasurement(comm_parent, comm, NULL);
   const int rank = batch.rank;
-  const int reuseEnabled = canReuseMeasurement(&batch);
+  const int history = measurementHistory(&batch);
+  SRVisit visits[SR_HISTORY];
   int reused = 0, shared = 0;
   CanonicalChain chain;
   double *const sampler = InvM_real;
@@ -871,12 +882,19 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     MeasurementSample s = measurementSample(sample);
     if(FlagLanczosGuide) NearZeroGuideStat[NZG_SAMPLES] += 1.0;
 
-    /* Within one SR step ip, e and SROptO still hold the last contribution.
-     * A gap disables reuse. Each visit keeps its own weight, checks and
-     * accumulation, including a separate column when storing derivatives. */
-    if (reuseEnabled && sample > batch.start && sample == batch.next) {
-      const MeasurementSample previous = measurementSample(sample - 1);
-      s.reuse = sameFixedSzState(&previous, &s);
+    /* The contiguous prefix contains only completed visits at unit weight.
+     * Thus stored sqrt(w)*O columns are the unscaled derivatives. Keep the
+     * original order, finite checks and a separate contribution per visit. */
+    if (history && sample == batch.next) {
+      for (int lag = 1; lag <= history && lag <= sample - batch.start; ++lag) {
+        const int source = sample - lag;
+        const MeasurementSample previous = measurementSample(source);
+        if (!sameFixedSzState(&previous, &s)) continue;
+        ip = visits[source % SR_HISTORY].ip;
+        e = visits[source % SR_HISTORY].energy;
+        s.reuse = lag == 1 ? SROptO_real : SROptO_Store_real + sampleSlot(source)*SRRows();
+        break;
+      }
     }
     if (s.reuse) {
       ++reused;
@@ -1001,6 +1019,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
       }
     }
     accumulateMeasurement(&batch, sample, &s, ip, w, e);
+    if (history && batch.next == sample + 1)
+      visits[sample % SR_HISTORY] = (SRVisit){ip, e};
     if (NVMCCalMode == 1) {
       if(NLanczosMode>0){
 #ifdef _DEBUG_VMCCAL
@@ -1219,7 +1239,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   if (sampleStorage.stream) {
     printf("MVMC_STREAM_SR samples=%d reused=%d shared=%d rebuilt=%d\n",
            count, reused, shared, count - reused - shared);
-  } else if (reuseEnabled) {
+  } else if (history && mvmcOptionEnabled("MVMC_REUSE_MEASUREMENT")) {
     printf("MVMC_REUSE_MEASUREMENT samples=%d reused=%d rebuilt=%d\n",
            count, reused, count - reused);
   }

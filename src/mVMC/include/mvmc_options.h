@@ -5,9 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static inline int mvmcOptionEnabled(const char *name) {
+static inline int mvmcOptionOrDefault(const char *name, int fallback) {
   const char *value = getenv(name);
-  return value != NULL && strcmp(value, "1") == 0;
+  return value ? strcmp(value, "1") == 0 : fallback;
+}
+
+static inline int mvmcOptionEnabled(const char *name) {
+  return mvmcOptionOrDefault(name, 0);
 }
 
 /* A bound on the occupied matrix cannot bound the effect of roundoff

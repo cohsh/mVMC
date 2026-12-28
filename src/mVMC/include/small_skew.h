@@ -46,25 +46,28 @@ static inline int pivotSkewBlock(int n, double *a, double *pf) {
     if (!isnormal(product)) return 0;
 
     const double reciprocal = 1.0 / pivot;
+    /* Already pivoted rows still participate in the transform. Exclude
+     * just this pair once, outside the triangular update. */
     double u[8], v[8];
+    int other[8], count = 0;
     for (int i = 0; i < n; ++i) {
+      if (i == j || i == k) continue;
+      other[count++] = i;
       u[i] = m[k][i]*reciprocal;
       v[i] = -m[j][i]*reciprocal;
     }
-    for (int row = 0; row < n; ++row) {
-      if (row == j || row == k) continue;
-      for (int col = row+1; col < n; ++col) {
-        if (col == j || col == k) continue;
-        m[row][col] -= m[j][row]*u[col] + m[k][row]*v[col];
+    for (int r = 0; r < count; ++r) {
+      const int row = other[r];
+      const double arow = m[j][row], brow = m[k][row];
+      for (int c = r+1; c < count; ++c) {
+        const int col = other[c];
+        m[row][col] -= arow*u[col] + brow*v[col];
         m[col][row] = -m[row][col];
       }
-    }
-    for (int i = 0; i < n; ++i) {
-      if (i == j || i == k) continue;
-      m[j][i] = u[i];
-      m[i][j] = -u[i];
-      m[k][i] = v[i];
-      m[i][k] = -v[i];
+      m[j][row] = u[row];
+      m[row][j] = -u[row];
+      m[k][row] = v[row];
+      m[row][k] = -v[row];
     }
     m[j][k] = -reciprocal;
     m[k][j] = reciprocal;
@@ -73,12 +76,16 @@ static inline int pivotSkewBlock(int n, double *a, double *pf) {
   /* Check every column before committing. Skew symmetry gives the
    * transpose residual for the opposite multiplication order. */
   for (int i = 0; i < n; ++i) {
+    /* Accumulate independent columns together, in the original k order. */
+    double dot[8] = {0};
+    for (int k = 0; k < n; ++k) {
+      if (k == i) continue;
+      for (int j = 0; j < n; ++j) dot[j] += original[i][k]*m[k][j];
+    }
     double error = 0.0, norm = 0.0;
     for (int j = 0; j < n; ++j) {
       norm += fabs(m[i][j]);
-      double dot = 0.0;
-      for (int k = 0; k < n; ++k) dot -= original[i][k]*m[j][k];
-      error += fabs(dot - (i == j));
+      error += fabs(dot[j] - (i == j));
     }
     if (!(error <= 4096*DBL_EPSILON && n*scale*norm < 1/sqrt(DBL_EPSILON))) return 0;
   }
