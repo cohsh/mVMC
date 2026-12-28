@@ -18,7 +18,7 @@ typedef int MPI_Comm;
 
 static int fault, inversions, last_info, failures, cases, rank_id, rank_count=1;
 static int pair_lus;
-static int snapshot;
+static int snapshot, small;
 static double max_residual, max_scaled_skew, max_cofactor_error;
 static void spy_dgetrf(const int *m,const int *n,double *a,const int *ld,int *p,int *info) {
   M_DGETRF(m,n,a,ld,p,info);
@@ -113,10 +113,18 @@ static void reference_inverse(const double complex *a,int n,double scale,
     }
   }
 }
-enum { PAIR_BLOCK=9 };
+enum { PAIR_BLOCK=9, DENSE_SMALL };
 /* Analytic block/tridiagonal Pfaffians, with an optional odd permutation. */
 static double complex make_matrix(double complex *a,int n,int kind,int cx,double scale,double complex phase) {
   double complex expected=1;
+  if(kind==DENSE_SMALL) {
+    for (int j=1; j<n; ++j) for (int i=0; i<j; ++i) {
+      double value = scale * (((31*i + 7*j + 13*i*j) % 37) - 18) / 17.0;
+      a[i*n+j] = value;
+      a[j*n+i] = -value;
+    }
+    return direct_pf(a,n);
+  }
   if(kind==PAIR_BLOCK) {
     /* Cyclically permute a triangular F to force nontrivial LU pivots. */
     const int b=n/2;
@@ -223,7 +231,7 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
   inversions=pair_lus=last_info=0;
   int status=kind==PAIR_BLOCK ? RebuildCanonicalRange(idx,start,end,1)
                               : rebuild(cx,fsz,idx,spn,start,end);
-  if(n==6 && !fault && (kind==0 || kind==3 || kind==4 || kind==5))
+  if(n==6 && !small && !fault && (kind==0 || kind==3 || kind==4 || kind==5))
     CHECK(last_info==(kind==5?5:4),"U-order hidden singular INFO vector");
   ++cases;
   if (expect_ok && status != 0)
@@ -234,6 +242,8 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
     CHECK(status==0,"nonsingular wrapper succeeds");
     if(kind==PAIR_BLOCK)
       CHECK(inversions==0 && pair_lus==2,"both projections use half-size LU");
+    else if (small)
+      CHECK(inversions==0,"both small matrices use the pivot transform");
     else CHECK(inversions==2,"both rank-local QPs inverted");
     double complex reference[64];
     if(n<=8) reference_inverse(a,n,scale,reference);
@@ -279,7 +289,7 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
         puts("");
       }
     }
-    if(kind==1 && !fault) CHECK(last_info==0,"normal-path fixture has INFO=0");
+    if(kind==1 && !small && !fault) CHECK(last_info==0,"normal-path fixture has INFO=0");
   } else {
     CHECK(fault==1?status==-4:status>0,"failure status is preserved or positive");
     if(kind==8) {
@@ -311,6 +321,7 @@ int main(int argc,char **argv) {
 #ifdef _mpi_use
   MPI_Init(&argc,&argv);MPI_Comm_rank(MPI_COMM_WORLD,&rank_id);MPI_Comm_size(MPI_COMM_WORLD,&rank_count);
 #endif
+  CHECK(unsetenv("MVMC_SMALL_SKEW")==0,"start with the full factorization");
   snapshot=argc>1 && strcmp(argv[1],"--normal-snapshot")==0;
   NThread=argc>1 && !strcmp(argv[1],"--parallel") ? 2 : 1;
   omp_set_dynamic(0);
@@ -347,6 +358,24 @@ int main(int argc,char **argv) {
     }
   }
   if(!snapshot) {
+    CHECK(setenv("MVMC_SMALL_SKEW","1",1)==0,"enable small skew pivots");
+    small=1;
+    for(int n=2;n<=8;n+=2)
+      for(int kind=0;kind<3;kind++) run_case(n,kind,0,0,1,1);
+    for(int n=4;n<=8;n+=2) run_case(n,DENSE_SMALL,0,0,1,1);
+    small=0;
+    NSRCG=1;
+    run_case(8,1,0,0,1,1);
+    NSRCG=0;
+    run_case(8,3,0,0,1,0);
+    run_case(4,0,0,0,1e-180,1); /* The product underflows before the inverse. */
+    /* A finite, poorly conditioned block must reach the original solver
+     * with its authoritative triangle and output slot intact. */
+    double a[16] = {[4] = 0x1p-30, [14] = 1.0}, original[16], pf = 7.0;
+    memcpy(original, a, sizeof(a));
+    CHECK(!pivotSmallSkew(4, a, &pf) && pf == 7.0 && !memcmp(a, original, sizeof(a)),
+          "ill-conditioned pivot fallback preserves the input and Pfaffian");
+    CHECK(unsetenv("MVMC_SMALL_SKEW")==0,"clear small skew pivots");
     for(int n=4;n<=8;n+=2) run_case(n,PAIR_BLOCK,0,0,1,1);
     const double complex phases[]={1,I};
     const int kinds[]={0,3,4,5};

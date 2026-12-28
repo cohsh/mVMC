@@ -25,6 +25,8 @@ SOLVER_OPTIONS = {
     "spin": ("MVMC_COMPRESS_SPIN", "1"),
     "reuse": ("MVMC_REUSE_MEASUREMENT", "1"),
     "stream": ("MVMC_STREAM_SR", "1"),
+    "small-skew": ("MVMC_SMALL_SKEW", "1"),
+    "cg-panels": ("MVMC_CG_PANELS", "1"),
     "pair": ("MVMC_PAIR_DETERMINANT", "1"),
     **{"sr-" + method: ("MVMC_SR_SOLVER", method)
        for method in ("cg", "direct", "sample", "auto", "auto-direct")},

@@ -27,6 +27,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  *-------------------------------------------------------------*/
 #include "./include/matrix.h"
 #include "./include/classic_pfaffian_matrix.h"
+#include "./include/small_skew.h"
 #include "./include/finite_complex.h"
 #include "./include/mvmc_options.h"
 #ifndef _SRC_MATRIX
@@ -232,7 +233,7 @@ static int CheckClassicTransition(const int *idx, int start, int end,
   return refresh;
 }
 
-static int rebuildProjection(const int *idx, const int *spin, int start, int q,
+static int rebuildProjection(const int *idx, const int *spin, int start, int q, int small,
                              int *pivots, double *work, double *scratch,
                              double *pf, double *inverse,
                              double complex *zwork, double complex *zscratch) {
@@ -240,6 +241,7 @@ static int rebuildProjection(const int *idx, const int *spin, int start, int q,
   double *matrix = inverse ? inverse + output : NULL;
   double complex *zmatrix = inverse ? NULL : InvM + output;
   if (!buildComponent(idx, spin, start + q, matrix, zmatrix)) return -1;
+  if (small && pivotSmallSkew(Nsize, matrix, pf+q)) return 0;
   return fullSkewInverse(Nsize, pivots, q+1, matrix, work, scratch, pf ? pf+q : NULL,
                          zmatrix, zwork, zscratch, zmatrix ? PfM+q : NULL);
 }
@@ -289,6 +291,8 @@ static int rebuildProjectionWorker(const int *idx, const int *spin, int start, i
   double *work = GetWorkSpaceThreadDouble(LapackLWork);
   double complex *zmatrix = real ? NULL : GetWorkSpaceThreadComplex(square);
   double complex *zwork = real ? NULL : GetWorkSpaceThreadComplex(LapackLWork);
+  const int small = real && !spin && Nsize <= 8 &&
+      mvmcPairReductionAllowed(NVMCCalMode, NSRCG) && mvmcOptionEnabled("MVMC_SMALL_SKEW");
   int local_error = 0;
   for (size_t index = worker; index < (size_t)(end - start); index += workers) {
     const int q = (int)index;
@@ -299,7 +303,7 @@ static int rebuildProjectionWorker(const int *idx, const int *spin, int start, i
       local_error = calculateMAll_BF_fsz_child(idx, spin, start, end, q,
                        zmatrix, pivots, zwork, LapackLWork, work, PfM, InvM);
     else
-      local_error = rebuildProjection(idx, spin, start, q, pivots, work, matrix,
+      local_error = rebuildProjection(idx, spin, start, q, small, pivots, work, matrix,
                         real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
     if (mode == ALLOW_SINGULAR && local_error >= 0 &&
         (local_error || (real ? PfM_real[q] : PfM[q]) == 0)) {
@@ -385,7 +389,7 @@ int CalculateMAll_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, co
 
 int calculateMAll_child_fsz(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd, const int qpidx,
     double complex *bufM, int *iwork, double complex *work, int lwork,double *rwork) {
-  return rebuildProjection(eleIdx, eleSpn, qpStart, qpidx, iwork,
+  return rebuildProjection(eleIdx, eleSpn, qpStart, qpidx, 0, iwork,
                            NULL, NULL, NULL, NULL, work, bufM);
 }
 
@@ -396,7 +400,7 @@ int CalculateMAll_fsz_real(const int *eleIdx,const int *eleSpn, const int qpStar
 
 int calculateMAll_child_fsz_real(const int *eleIdx,const int *eleSpn, const int qpStart, const int qpEnd, const int qpidx,
     double *bufM, int *iwork, double *work, int lwork) {
-  return rebuildProjection(eleIdx, eleSpn, qpStart, qpidx, iwork,
+  return rebuildProjection(eleIdx, eleSpn, qpStart, qpidx, 0, iwork,
                            work, bufM, PfM_real, InvM_real, NULL, NULL);
 }
 
@@ -408,7 +412,7 @@ int CalculateMAll_fcmp(const int *eleIdx, const int qpStart, const int qpEnd) {
 
 int calculateMAll_child_fcmp(const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
     double complex *bufM, int *iwork, double complex *work, int lwork,double *rwork) {
-  return rebuildProjection(eleIdx, NULL, qpStart, qpidx, iwork,
+  return rebuildProjection(eleIdx, NULL, qpStart, qpidx, 0, iwork,
                            NULL, NULL, NULL, NULL, work, bufM);
 }
 
@@ -766,7 +770,7 @@ int CalculateMAll_real(const int *eleIdx, const int qpStart, const int qpEnd) {
 
 int calculateMAll_child_real(const int *eleIdx, const int qpStart, const int qpEnd, const int qpidx,
     double *bufM, int *iwork, double *work, int lwork, double* PfM_real, double *InvM_real) {
-  return rebuildProjection(eleIdx, NULL, qpStart, qpidx, iwork,
+  return rebuildProjection(eleIdx, NULL, qpStart, qpidx, 0, iwork,
                            work, bufM, PfM_real, InvM_real, NULL, NULL);
 }
 

@@ -220,11 +220,18 @@ actual use and fallbacks before attributing a speedup.
 | Option | Standalone setting | Applicability |
 |---|---|---|
 | `spin` | `MVMC_COMPRESS_SPIN=1` | Balanced fixed-spin antiparallel pairs with at least two retained angles. Excludes block updates, BackFlow, Lanczos and reweighting. |
+| `small-skew` | `MVMC_SMALL_SKEW=1` | Real spin-major matrices of order 2 through 8 in direct SR or fixed-state measurements. Paired principal pivots compute the signed Pfaffian and inverse together. Unsafe pivots, conditioning, products or inverse residuals trigger the original factorization. Stored-column SR stays on the original path. |
+| `cg-panels` | `MVMC_CG_PANELS=1` | Single-rank SR-CG. Apply each derivative panel and its transpose while the data are in cache. Inspect the width and active dimension in the solver log. The independent Gram residual still uses the full matrix. |
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Consecutive identical ordered states within an ordinary serial real SR step. Each visit still contributes its own sample. Check the reuse count. |
 | `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
 | `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
+
+Both paired pivots and BLAS panel boundaries can change roundoff. Check
+sampling counters, all intermediate energies, parameter histories and CG
+iteration counts on the intended machine. A shorter solve with a different
+stopping point needs separate numerical review.
 
 ### Streaming diagnostics
 

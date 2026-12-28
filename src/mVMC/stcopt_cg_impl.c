@@ -20,7 +20,72 @@ You should have received a copy of the GNU General Public License
 along with this program. If not, see http://www.gnu.org/licenses/. 
 */
 
+#include "mvmc_options.h"
+
 #ifdef MVMC_SRCG_REAL
+/* Both scalar types use the real part of the covariance. A complex
+ * derivative supplies two real matrices, accumulated in that order. */
+typedef struct {
+  MPI_Comm comm;
+  int distributed, width;
+} SRCGProduct;
+
+static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
+  int size;
+  MPI_Comm_size(comm, &size);
+  SRCGProduct plan = {comm, size > 1, NVMCSample};
+  if (allowPanels && size == 1 && n > 0 && mvmcOptionEnabled("MVMC_CG_PANELS")) {
+    /* Target 256 KiB of columns with at least one group of eight.
+     * BLAS may round the partial products differently from a full call. */
+    int width = (256 * 1024 / sizeof(double)) / n;
+    width = width < 8 ? 8 : width - width % 8;
+    if (width < plan.width) {
+      plan.width = width;
+      fprintf(stderr, "MVMC_CG_PANELS active=%d samples=%d width=%d\n",
+              n, NVMCSample, width);
+    }
+  }
+  return plan;
+}
+
+static void SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *work,
+                             SRCGProduct plan) {
+  const int inc = 1;
+  const double one = 1.0, zero = 0.0, invW = 1.0 / Wc;
+  double *local = plan.distributed ? work->partialSum : z;
+  if (plan.distributed) MPI_Bcast(x, n, MPI_DOUBLE, 0, plan.comm);
+
+  StartTimer(53);
+  /* The first panel overwrites the output. DGEMV returns immediately for
+   * an empty matrix, so only an empty product needs explicit zeros. */
+  if (NVMCSample == 0) memset(local, 0, (size_t)n * sizeof(*local));
+  for (int part = 0; part < (work->imag ? 2 : 1); ++part) {
+    const double *columns = part ? work->imag : work->real;
+    double *y = part ? work->yImag : work->yReal;
+    for (int j = 0; j < NVMCSample; ) {
+      const int left = NVMCSample - j;
+      const int count = left < plan.width ? left : plan.width;
+      const double *panel = columns + (size_t)j * n;
+      M_DGEMV("T", &n, &count, &one, panel, &n, x, &inc, &zero, y + j, &inc);
+      M_DGEMV("N", &n, &count, &one, panel, &n, y + j, &inc,
+              (part || j) ? &one : &zero, local, &inc);
+      j += count;
+    }
+  }
+  if (plan.distributed) {
+    MPI_Barrier(plan.comm);
+    SafeMpiAllReduce(local, z, n, plan.comm);
+  }
+
+  const double coef = xdot(n, work->mean, x);
+#pragma omp parallel for
+  for (int i = 0; i < n; ++i) {
+    z[i] = invW*z[i] - coef*work->mean[i];
+    z[i] += SRDiagonalShift(work->diagonal[i]) * x[i];
+  }
+  StopTimer(53);
+}
+
   #define fn_Rescale4SRCG Rescale4SRCG_real
   
   #define fn_StochasticOptCG StochasticOptCG_real
@@ -190,10 +255,11 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
   double *x = work->x, *g = work->g, *q = work->q, *d = work->d, *r = work->r;
   const int limit = NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat;
   const double threshold = SRCGThreshold(nSmat);
+  const SRCGProduct product = SRCGPlanProduct(nSmat, comm, 1);
   /* CG writes every other scratch vector before reading it. Neither
    * attempt changes the packed columns, the moments or the RHS. */
   memset(x, 0, (size_t)nSmat * sizeof(*x));
-  if (scaled) fn_operate_by_S(nSmat, x, r, work, comm);
+  if (scaled) SRCGApplyProduct(nSmat, x, r, work, product);
 #pragma omp parallel for
   for (int i = 0; i < nSmat; ++i) {
     r[i] = scaled ? g[i] - r[i] : g[i];
@@ -205,7 +271,7 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
   for (iter = 0; iter < limit; ++iter) {
     if (!isfinite(delta)) return -(iter + 1);
     if (fabs(delta) < threshold) break;
-    fn_operate_by_S(nSmat, d, q, work, comm);
+    SRCGApplyProduct(nSmat, d, q, work, product);
     const double dq = xdot(nSmat, d, q);
     const double alpha = SRCGQuotient(delta, dq);
     if (!isfinite(alpha)) return -(iter + 1);
@@ -214,7 +280,7 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
 
     /* Recompute the residual from the original right-hand side periodically. */
     if ((iter + 1) % 20 == 0) {
-      fn_operate_by_S(nSmat, x, r, work, comm);
+      SRCGApplyProduct(nSmat, x, r, work, product);
       SRCGSubtractProduct(nSmat, work);
     } else {
 #pragma omp parallel for
@@ -235,67 +301,11 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
   return iter;
 }
 
-/* calculate  z = S*x */
-/* S is the overlap matrix*/
-/* S[i][j] = OO[i+1][j+1] - OO[i+1][0] * OO[0][j+1]; */
+/* Keep the full-width operator for the independent Gram residual check
+ * and the diagnostic matrix, even when iterative CG uses panels. */
 int fn_operate_by_S(int nSmat, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm) {
-  int info=0;
-  int si;
-  int incx = 1, incy = 1;
-  double coef;
-  double one = 1.0, zero = 0.0;
-  double invW = 1.0/Wc;
-  char transT='T';
-  char transN='N';
-
-  double *sdiag = work->diagonal, *stcO = work->mean, *z_local = work->partialSum;
-  double *stcOs_real = work->real, *y_real = work->yReal;
-#ifndef MVMC_SRCG_REAL
-  double *stcOs_imag = work->imag, *y_imag = work->yImag;
-#endif
-
-  MPI_Bcast(x, nSmat, MPI_DOUBLE, 0, comm);
-  
-  StartTimer(53);
-  #pragma omp parallel for default(shared) private(si)
-  #pragma loop noalias
-  for(si=0;si<nSmat;++si) {
-    z[si] = 0.0;
-    z_local[si] = 0.0;
-  }
-
-  // y_real[sample] = sum{si} x[si] * O_real[si][sample]
-  M_DGEMV(&transT, &nSmat, &NVMCSample, &one, stcOs_real, &nSmat, x, &incx, &zero, y_real, &incy);
-#ifndef MVMC_SRCG_REAL
-  // y_imag[sample] = sum{si} x[si] * O_imag[si][sample]
-  M_DGEMV(&transT, &nSmat, &NVMCSample, &one, stcOs_imag, &nSmat, x, &incx, &zero, y_imag, &incy);
-#endif
-
-  // z_local[si] = sum{sample} O_real[si][sample] * y_real[sample] + O_imag[si][sample] * y_imag[sample]
-  M_DGEMV(&transN, &nSmat, &NVMCSample, &one, stcOs_real, &nSmat, y_real, &incx, &zero, z_local, &incy);
-
-#ifndef MVMC_SRCG_REAL
-  M_DGEMV(&transN, &nSmat, &NVMCSample, &one, stcOs_imag, &nSmat, y_imag, &incx, &one, z_local, &incy);
-#endif
-
-  MPI_Barrier(comm);
-  /* compute <OO>*x */
-  SafeMpiAllReduce(z_local, z, nSmat, comm);
- 
-  /* compute <O>*x */
-  coef = xdot(nSmat, stcO, x);
-
-  /* y = S*x */
-  #pragma omp parallel for default(shared) private(si)
-  #pragma loop noalias
-  for(si=0;si<nSmat;++si) {
-    z[si] = invW*z[si] - coef*stcO[si];
-    z[si] += SRDiagonalShift(sdiag[si]) * x[si];
-  }
-
-  StopTimer(53);
-
-  return info;
+  SRCGApplyProduct(nSmat, x, z, work, SRCGPlanProduct(nSmat, comm, 0));
+  return 0;
 }
 
 void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm){

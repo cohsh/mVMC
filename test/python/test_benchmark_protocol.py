@@ -52,6 +52,8 @@ class Protocol(BenchmarkCase):
                          {"MVMC_COMPRESS_SPIN": "1", "MVMC_SR_SOLVER": "auto"})
         self.assertEqual(candidate_settings(["sr-auto-direct"]),
                          {"MVMC_SR_SOLVER": "auto-direct"})
+        self.assertEqual(candidate_settings(["small-skew", "cg-panels"]),
+                         {"MVMC_SMALL_SKEW": "1", "MVMC_CG_PANELS": "1"})
         for methods in (["sr-sample", "sr-direct"], ["sr-auto", "sr-auto-direct"]):
             with self.assertRaises(ValueError):
                 candidate_settings(methods)
