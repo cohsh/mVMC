@@ -61,14 +61,19 @@ def check_pairs(plan, block, trials):
             continue
         require(pair["candidate"].get("options", []) == plan.get("candidate_options", [])
                 and not pair["base"].get("options"), "Solver options changed across measurements")
+        require(pair["base"]["acceptance"]["steps"] == pair["candidate"]["acceptance"]["steps"],
+                "Different numbers of completed steps")
+        if plan["suite"] == "mixing":
+            counts = pair["candidate"]["inversions"]
+            require("errors" not in pair and 0 <= counts["accepted"] <= counts["attempts"],
+                    "Invalid mixing diagnostic")
+            continue
         require(pair["errors"], "No observable comparisons")
         for key, error in pair["errors"].items():
             if not 0 <= error["tolerance_fraction"] <= 1:
                 raise NumericalMismatch(f"Numerical mismatch in {key}")
             name = key.split("_")[0]
             maxima[name] = max(maxima.get(name, 0), error["max_abs"])
-        require(pair["base"]["acceptance"]["steps"] == pair["candidate"]["acceptance"]["steps"],
-                "Different numbers of completed steps")
     return maxima
 
 
@@ -131,6 +136,33 @@ def evaluate(plan, block, trials):
     groups = [[pair for pair in trials if pair["round"] == r] for r in range(policy["repeats"])]
     arms = {key: summarize_arm(block, groups, key) for key in ARMS}
     base, candidate = arms.values()
+    precision = {}
+    placement = None
+    if block["stage"] != "generation":
+        placement = validate(block["placement"], PLACEMENT)
+        require(base["proposals"] == candidate["proposals"], "Different local proposal budgets")
+        require(len(set(base["proposals"])) == 1, "Nonrepeatable proposal counts")
+        if block.get("targets"):
+            precision = {k: uncertainty(block, groups, k, arms[k]["wall_seconds"], policy)
+                         for k in ARMS}
+    if plan["suite"] == "mixing" and placement is not None:
+        # Different kernels consume different draws. Compare uncertainties
+        # at the measured budget, never a paired trajectory or work ratio.
+        require(precision and set(block["targets"]) == {"energy", "density", "green"},
+                "Incomplete mixing targets")
+        for arm, stats in precision.items():
+            for name, item in stats.items():
+                require(item["ordered_chains"] == len(block["seeds"]), "Missing ordered chains")
+                traces = [p[arm]["series"][name] for p in groups[0]]
+                require(all(len(t) == block["fields"]["NDataQtySmp"] for t in traces),
+                        "Incomplete observable trace")
+                item["bin_ranges"] = [[min(t), max(t)] for t in traces]
+        candidate["inversions"] = {
+            key: sum(pair["candidate"]["inversions"][key] for pair in groups[0])
+            for key in ("attempts", "accepted")}
+        return dict(name=block["name"], stage=block["stage"], arms=arms, precision=precision,
+                    placement=placement, status="inconclusive",
+                    holds=["trajectory"], reasons=["Different samplers. No fixed-work ratio."])
     ratio, saving = ratios(base, candidate)
     paired = "reused" not in plan
     timing = budget(base["wall"]["values"], candidate["wall"]["values"],
@@ -139,27 +171,22 @@ def evaluate(plan, block, trials):
                     policy["relative_memory_budget"], paired=paired)
     row = dict(name=block["name"], stage=block["stage"], arms=arms, max_abs=maxima,
                wall_ratio=ratio, memory_reduction=saving,
-               time_check=timing, memory_check=memory, reasons=[], holds=[], precision={})
+               time_check=timing, memory_check=memory, reasons=[], holds=[], precision=precision)
 
     def hold(code, message):
         row["holds"].append(code)
         row["reasons"].append(message)
 
-    if block["stage"] != "generation":
-        row["placement"] = validate(block["placement"], PLACEMENT)
-        require(base["proposals"] == candidate["proposals"], "Different proposal budgets")
-        require(len(set(base["proposals"])) == 1, "Nonrepeatable proposal counts")
+    if placement is not None:
+        row["placement"] = placement
         if plan["suite"] == "scaling" and UNKNOWN in (
                 block["placement"]["threads_observed"], block["placement"]["cores_used"]):
             hold("placement", "Worker placement unresolved")
     if block["stage"] == "optimization":
         if any(a["sr"]["convergence"] != "converged" for a in arms.values()):
             hold("convergence", "Fixed step count does not certify SR convergence")
-    if block.get("targets"):
-        for key in ARMS:
-            row["precision"][key] = uncertainty(block, groups, key, arms[key]["wall_seconds"], policy)
-        if any(t["reasons"] for stats in row["precision"].values() for t in stats.values()):
-            hold("precision", "Precision or mixing unresolved")
+    if any(t["reasons"] for stats in precision.values() for t in stats.values()):
+        hold("precision", "Precision or mixing unresolved")
     if "dimer" in block:
         exact = dict(groups[0][0]["candidate"]["exact"])
         exact["identity_residual"] = max(pair[arm]["exact"]["identity_residual"]
@@ -271,15 +298,25 @@ def markdown(result):
         lines[3:3] = ["", "Requested candidate options (diagnostic run) " +
                        ", ".join(result["candidate_options"]) + "."]
     notes = []
+    if result["suite"] == "mixing":
+        notes.append("The candidate uses charge inversion. The two samplers follow different trajectories.")
     for row in result["cases"]:
         values = "— | — | — | — | —"
         if "arms" in row:
             a, b = (row["arms"][k] for k in ARMS)
-            values = (f"{a['wall_seconds']:.6f} | {b['wall_seconds']:.6f} | {row['wall_ratio']:.3f} | "
+            ratio = f"{row['wall_ratio']:.3f}" if "wall_ratio" in row else "—"
+            values = (f"{a['wall_seconds']:.6f} | {b['wall_seconds']:.6f} | {ratio} | "
                       f"{a['peak_rss']['median']/2**20:.2f} | {b['peak_rss']['median']/2**20:.2f}")
         lines.append(f"| {row['name']} | {values} | {row['status']} |")
         if row["reasons"]:
             notes.append(f"- {row['name']} — " + ". ".join(row["reasons"]))
+    if result["suite"] == "mixing":
+        for row in result["cases"]:
+            for arm, estimates in row.get("precision", {}).items():
+                for name, item in estimates.items():
+                    se = "unresolved" if item["se"] is None else f"{item['se']:.5g}"
+                    notes.append(f"- {arm} {name} — mean {item['mean']:.6g}, SE {se}, "
+                                 f"target {item['target']}, {item['status']}")
     return "\n".join(lines + [""] + notes) + "\n"
 
 

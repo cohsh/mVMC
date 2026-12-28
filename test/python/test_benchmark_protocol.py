@@ -104,6 +104,34 @@ class Protocol(BenchmarkCase):
         self.assertIsNone(energy["measured_seconds"])
         self.assertIsNone(energy["projected_seconds"])
 
+    def test_separate_sampling_trajectories(self):
+        plan = recipe("v2", "mixing")
+        block, = plan["cases"]
+        block.update(inputs=self.block["inputs"], placement=self.block["placement"])
+        self.assertEqual(block["seeds"], self.block["seeds"])
+        bins = block["fields"]["NDataQtySmp"]
+        for pair in self.pairs:
+            del pair["errors"]
+            pair["candidate"]["inversions"] = dict(attempts=40, accepted=4)
+            for arm in ("base", "candidate"):
+                data = pair[arm]
+                data["acceptance"]["steps"] = bins
+                value = data["means"]["energy"] + (0.1 if arm == "candidate" else 0)
+                data["means"] = dict.fromkeys(block["targets"], value)
+                data["ordered"] = dict.fromkeys(block["targets"], dict(
+                    n=bins, status="estimated", reasons=[], se=0.1, effective_samples=64, tau_int=1))
+                data["series"] = dict.fromkeys(block["targets"], [value - 0.1, value + 0.1]*(bins//2))
+        row = evaluate(plan, block, self.pairs)
+        self.assertEqual(row["status"], "inconclusive")
+        self.assertNotIn("wall_ratio", row)
+        self.assertEqual(row["arms"]["candidate"]["inversions"]["accepted"], 4*len(block["seeds"]))
+        self.assertEqual(len(row["precision"]["base"]["density"]["bin_ranges"]), len(block["seeds"]))
+        with self.assertRaisesRegex(KeyError, "errors"):
+            self.evaluate()
+        self.pairs[-1]["candidate"]["inversions"]["accepted"] = 41
+        with self.assertRaisesRegex(ValueError, "mixing diagnostic"):
+            evaluate(plan, block, self.pairs)
+
     def test_regression_with_unresolved_precision(self):
         self.block["targets"]["energy"] = 1e-8
         for pair in self.pairs:

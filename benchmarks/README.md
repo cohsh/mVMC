@@ -225,6 +225,7 @@ actual use and fallbacks before attributing a speedup.
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Report automatic reuse in ordinary serial real SR. Each visit still contributes one sample. |
 | `no-reuse` | `MVMC_REUSE_MEASUREMENT=0` | Recompute every visit, including immediate returns. |
+| `stream-fixed` | `MVMC_STREAM_FIXED=1` | Ordinary serial real fixed-state measurements with unblocked updates. Keep two configurations and reuse an exact inverse on immediate returns. |
 | `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
 | `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
@@ -278,6 +279,15 @@ distinct. After a low-rank update the measurement rebuilds into a
 separate buffer so the chain keeps its original rounding history.
 That buffer can offset the storage savings for small sample counts
 or many projections. Compare peak RSS as well as timer 40 and wall time.
+
+For fixed-state measurements, pass `--candidate-option stream-fixed`.
+Run `visits` on the candidate directory. Expect one `MVMC_STREAM_FIXED`
+record per bin. Here `shared` counts full factorizations borrowed from
+the sampler and `reused` counts consecutive visits with an identical
+ordered configuration and a valid measurement inverse. Every visit
+still evaluates the observables. Check the energy moments, Green
+functions and acceptance counters against the buffered run. A changed
+particle order precludes reuse even if all occupations match.
 
 ### Discrete spin projection
 
@@ -522,6 +532,52 @@ Read the real part of the selected `density` operator from each
 Keep one scalar trace per seed. Compare the replica means and use the
 [ordered-chain diagnostics](../skills/mvmc-sampling/references/cli.md#ordered-chains).
 Do not quote a time to matched precision while mixing is unresolved.
+
+### Charge inversion at half filling
+
+In a real fixed-state run with one rank and one OpenMP thread,
+`MVMC_CHARGE_INVERSION=1` adds a nonlocal proposal after each interval
+with probability one half, including warmup. It requires balanced fixed
+spin populations, half filling, no localized spins and `NExUpdatePath`
+0 or 1. General orbitals, BackFlow, RBM, Lanczos and reweighting are
+excluded. The default chain uses no extra draws.
+
+Pair the doubly occupied and empty sites in ascending site order and
+transfer both spins of every pair. This sends $n_{i,\sigma}$ to
+$1-n_{i,\bar\sigma}$ while leaving singly occupied sites unchanged.
+Half filling makes the lists equally long. Repeating the map restores
+the original electron labels, so the proposal probabilities cancel.
+The [sampler](../src/mVMC/vmcmake_real.c) recomputes the projected
+amplitudes at both ends and includes the full correlation-factor ratio
+in the Metropolis decision. The two weights can differ. This kernel
+and the ordinary local kernel each preserve the target distribution.
+They need not connect every component of its support.
+
+Use the same verified builds as for `run large` and leave the environment
+switch unset. The following diagnostic activates inversion only on the
+candidate. It fixes the v2 trial state, 12 seeds, 128 bins of eight
+samples and the three observable targets in [the recipe](workloads.py).
+
+~~~sh
+python3 benchmarks/bench.py run mixing --version v2 --reference upstream \
+  --base upstream-build --candidate candidate-build \
+  --candidate-id "$CANDIDATE_ID" --out "$WORK/mixing"
+python3 benchmarks/bench.py report "$WORK/mixing"
+~~~
+
+Use `--resume` for an interrupted run. Add `--candidate-option stream-fixed`
+to check both features together. The solver reports nonidentity attempts
+and acceptances separately from the ordinary local counters. Inspect
+`arms.candidate.inversions` and the per-seed `bin_ranges` for each
+observable in `report.json`. Only the first scored round contributes
+statistical evidence. Repeated timings reuse the same seeds.
+
+A complete diagnostic returns exit code 3 because the two samplers follow
+different trajectories. Check each observable's target and reasons.
+Use measured seconds only for an achieved target, including a check of
+between-chain scatter. A single budget cannot identify the earliest
+stopping time. The diagnostic cannot enter a fixed-work study or archive.
+The regular timing suites continue to require matched numerical outputs.
 
 ## Maintain the public record
 

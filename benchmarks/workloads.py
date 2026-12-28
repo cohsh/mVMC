@@ -9,6 +9,15 @@ from regression import (copy_defs, modpara_values, sha256_file, sha256_text, upd
 
 
 def recipe(version, suite):
+    if suite == "mixing":
+        require(version == "v2", "The mixing diagnostic requires the v2 fixed state")
+        plan = recipe(version, "large")
+        case, = [c for c in plan["cases"] if c["name"] == "hubbard-8x8-fixed"]
+        case["fields"].update(NDataQtySmp=128, NVMCSample=8)
+        case.update(replicas=True, seeds=plan["policy"]["seeds"],
+                    targets=dict(energy=0.8, green=0.015, density=0.015))
+        plan.update(suite=suite, cases=[case], sampler="MVMC_CHARGE_INVERSION")
+        return plan
     directory = ROOT / "benchmarks/v1"
     policy = protocol(version)
     description = read(directory / (suite + ".json"))

@@ -14,6 +14,7 @@ from results import ARMS, budget, combine, recorded_pairs, recorded_plan, replay
 
 def load_run(directory, number):
     plan = recorded_plan(directory)
+    require(plan['suite'] != 'mixing', 'Use report for separate sampling trajectories')
     report = replay(plan, recorded_pairs(directory))
     fixed, names, standard, _ = catalog(report["suite"], report["version"])
     require(plan["recipe_id"] == digest(fixed) and plan["policy"] == fixed["policy"],

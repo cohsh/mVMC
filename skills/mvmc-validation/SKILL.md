@@ -48,6 +48,10 @@ measurement. Keep the chain identity and time index when combining estimates.
   to check transitions, Green functions and SR updates. Compare the
   full projected sum before rejecting a configuration. A zero component
   can have a nonzero derivative.
+- For [charge inversion](../../benchmarks/README.md#charge-inversion-at-half-filling),
+  run `InitialSample_Unit` for label reversibility, `ProjectedDimer_np1` for
+  asymmetric weights and `SR_ReuseMeasurement` for buffered and streamed
+  outputs. Compare traces only within the same sampling kernel.
 - For Green functions, preserve the original ordered site and spin labels.
   Check repeated indices, transverse exchange and fermionic signs on a small
   Fock basis. Read the support condition for split products in

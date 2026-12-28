@@ -131,6 +131,29 @@ def sr_solvers(work):
                 max_residual=max((r["residual"] for r in records if "residual" in r), default=None))
 
 
+def charge_inversions(work):
+    """Require one counter record per bin, including warmup attempts."""
+    fields = modpara_values(work / "modpara.def")
+    bins = int(fields["NDataQtySmp"])
+    attempts = accepted = reports = 0
+    with (work / "run.log").open() as stream:
+        for line in stream:
+            if not line.startswith("MVMC_CHARGE_INVERSION"):
+                continue
+            match = re.fullmatch(r"MVMC_CHARGE_INVERSION attempts=(\d+) accepted=(\d+)", line.rstrip())
+            if not match:
+                raise ValueError("Malformed charge inversion report")
+            count, moves = map(int, match.groups())
+            if moves > count:
+                raise ValueError("Inconsistent charge inversion counts")
+            reports += 1
+            attempts += count
+            accepted += moves
+    if reports != bins or bins < 1:
+        raise ValueError("Incomplete charge inversion reports")
+    return dict(attempts=attempts, accepted=accepted)
+
+
 def sr_visits(work):
     """Audit the partition of SR or fixed-state visits in one invocation."""
     mode = None

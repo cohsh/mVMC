@@ -18,7 +18,7 @@ from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, ex
 from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
 from observables import agree, observe
-from regression import mpi_command, sha256_file
+from regression import charge_inversions, mpi_command, sha256_file, sr_visits
 
 MEASURE = ROOT / "skills/mvmc-performance/scripts/measure.py"
 
@@ -140,6 +140,9 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     env = environment(plan["policy"], case["threads"])
     options = plan.get("candidate_options", [])
     settings = candidate_settings(options)
+    mixing = plan["suite"] == "mixing"
+    if mixing:
+        settings["MVMC_CHARGE_INVERSION"] = "1"
     tools = builds["candidate"] / "tool"
     for round_id, arms in opportunities(plan):
         for seed in case["seeds"]:
@@ -196,10 +199,17 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                     repeated = agree(first, values[arm], plan["policy"])
                     require(all(v["tolerance_fraction"] <= 1 for v in repeated.values()),
                             "Mismatch across repetitions, layouts or equivalent states")
+                if arm == "candidate" and mixing:
+                    data["inversions"] = charge_inversions(work)
+                    if "stream-fixed" in options:
+                        visits = sr_visits(work)
+                        require(visits["mode"] == "MVMC_STREAM_FIXED", "Fixed streaming inactive")
+                        data["visits"] = visits
                 pair[arm] = dict(data, cost=cost)
                 if arm == "candidate" and options:
                     pair[arm]["options"] = options
-            pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
+            if not mixing:
+                pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
             journal.commit(pair, paths)
 
 
@@ -217,6 +227,9 @@ def run(args, out, resume):
             "Unset experimental solver variables and use --candidate-option")
     candidate_settings(args.candidate_option)
     plan = recipe(args.version, args.suite)
+    if args.suite == "mixing":
+        require(set(args.candidate_option) <= {"stream-fixed"},
+                "Only fixed streaming may accompany the mixing diagnostic")
     builds = dict(candidate=args.candidate.resolve())
     policy = plan["policy"]
     expected = reference_id(policy, args.reference, args.base_id)

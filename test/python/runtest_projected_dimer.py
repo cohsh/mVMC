@@ -1,6 +1,5 @@
 """Test equivalent regular and partially singular canonical pair states."""
 import os
-import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-valida
 import hubbard_dimer as dimer
 from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
-from regression import check_mpi_size, sr_solvers
+from regression import charge_inversions, check_mpi_size, sr_solvers
 
 
 SEED = 11
@@ -103,9 +102,8 @@ def charge_inversion(solver, directory):
     work = directory / "asymmetric"
     dimer.prepare(work, 8192, SEED, pair_matrix=np.diag([1., 2.]))
     dimer.run(solver, work)
-    counts = re.findall(r"MVMC_CHARGE_INVERSION attempts=(\d+) accepted=(\d+)",
-                        (work / "run.log").read_text())
-    if len(counts) != 1 or not 0 < int(counts[0][1]) < int(counts[0][0]):
+    counts = charge_inversions(work)
+    if not 0 < counts["accepted"] < counts["attempts"]:
         raise AssertionError(counts)
     hops, occupations = dimer.read_correlators(work, SEED)
     np.testing.assert_allclose(occupations, [0.2, 0.8], atol=0.05, rtol=0)

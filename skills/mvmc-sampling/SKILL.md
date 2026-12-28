@@ -65,6 +65,12 @@ short chains in the result. For a [fixed-state mixing check](../../benchmarks/RE
 compare the range of density bin means across seeds. A short within-chain
 autocorrelation time can coexist with very different replica means.
 
+If chains remain in different charge configurations at half filling,
+check the [charge inversion conditions](../../benchmarks/README.md#charge-inversion-at-half-filling).
+Use `bench.py run mixing` to compare the original and augmented kernels.
+Inspect inversion acceptance separately from hopping. Require agreement
+across replicas for each observable even when both density ranges appear.
+
 Use the [diagnostic CLI](scripts/diagnose.py) from the repository root with
 Python and NumPy. Start with `python3 skills/mvmc-sampling/scripts/diagnose.py acceptance output/zvo_time_001.dat --json`.
 Follow [the examples](references/cli.md) to choose between a raw trace,

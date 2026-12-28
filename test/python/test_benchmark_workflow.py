@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from benchmark_case import BenchmarkCase
 from provenance import candidate_settings
-from regression import sr_solvers, sr_visits
+from regression import charge_inversions, sr_solvers, sr_visits
 import workflow
 
 
@@ -21,6 +21,18 @@ class Workflow(BenchmarkCase):
         with patch.object(workflow, "output", side_effect=[
                 "a" * 40, "b" * 40, "src/mVMC/average.c", "+#pragma omp parallel"]):
             self.assertIn("scaling", workflow.focus(repo)["suites"])
+
+    def test_inversion_reports(self):
+        work = self.workspace()
+        (work / "modpara.def").write_text("NDataQtySmp 2\n")
+        log = work / "run.log"
+        line = "MVMC_CHARGE_INVERSION attempts=4 accepted=1\n"
+        log.write_text(line * 2)
+        self.assertEqual(charge_inversions(work), dict(attempts=8, accepted=2))
+        for invalid in (line, line * 3, line + line.replace("=4", "=0"), line + line[:-3]):
+            log.write_text(invalid)
+            with self.assertRaises(ValueError):
+                charge_inversions(work)
 
     def test_visit_inventory(self):
         work = self.workspace()

@@ -53,7 +53,7 @@ def main():
     pin.add_argument("--repo", type=Path, default=ROOT)
     pin.add_argument("--dependencies", type=Path, help="Checkout with the pinned dependencies")
     run = actions.add_parser("run", help="Measure paired builds, compare and write reports")
-    measurement(run, SUITES)
+    measurement(run, (*SUITES, "mixing"))
     source = run.add_mutually_exclusive_group(required=True)
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
