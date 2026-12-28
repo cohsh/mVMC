@@ -1,11 +1,8 @@
 """Replay synthetic paired campaigns through the same study API as the CLI."""
 from copy import deepcopy
-from pathlib import Path
-import sys
-from tempfile import TemporaryDirectory
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+from benchmark_case import BenchmarkCase
 import test_benchmark_protocol as protocol
 from metadata_schema import ENVIRONMENT, load_unique
 from provenance import digest, encoded, save
@@ -14,11 +11,9 @@ from study import summarize
 from workloads import generator_id, opportunities, recipe, standard_input
 
 
-class Study(unittest.TestCase):
+class Study(BenchmarkCase):
     def setUp(self):
-        tmp = TemporaryDirectory(dir=".")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = self.workspace()
         self.out = self.root / "summary"
         self.fixture = protocol.Protocol()
         self.fixture.setUp()

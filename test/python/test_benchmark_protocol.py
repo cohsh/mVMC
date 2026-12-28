@@ -1,13 +1,12 @@
 """Check paired performance arithmetic without timing the machine in CI."""
 from copy import deepcopy
 from pathlib import Path
-import sys
 import unittest
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+from benchmark_case import BenchmarkCase
 from provenance import candidate_settings, digest, encoded, output, reference_id, save, verify_source
 from baseline import Stored, conditions, inventory
 from regression import sha256_file, write_initial_parameter
@@ -19,7 +18,7 @@ from scatter import scatter
 from workloads import opportunities, recipe
 
 
-class Protocol(unittest.TestCase):
+class Protocol(BenchmarkCase):
     def setUp(self):
         self.plan = recipe("v1", "standard")
         self.block = next(case for case in self.plan["cases"] if case.get("replicas"))

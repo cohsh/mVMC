@@ -1,15 +1,12 @@
 """Interrupt synthetic benchmark pairs without running a solver or a timer."""
 from copy import deepcopy
-from pathlib import Path
-import sys
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+from benchmark_case import BenchmarkCase
 import campaign
 from baseline import Stored
 from provenance import digest, read, save
@@ -17,11 +14,9 @@ from results import recorded_pairs, recorded_plan
 from workloads import input_files, recipe
 
 
-class Resume(unittest.TestCase):
+class Resume(BenchmarkCase):
     def setUp(self):
-        root = TemporaryDirectory(dir=Path.cwd())
-        self.addCleanup(root.cleanup)
-        self.out = Path(root.name)
+        self.out = self.workspace()
         suite = recipe("v2", "standard")
         suite["cases"] = suite["cases"][:1]
         suite["cases"][0]["seeds"] = [17, 23]
