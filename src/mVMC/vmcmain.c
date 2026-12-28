@@ -1128,6 +1128,9 @@ int main(int argc, char* argv[])
 
   StartTimer(12);
   if(rank0==0) fprintf(stdout,"Start: Set memories.\n");
+  if (rank0 == 0 && mvmcOptionEnabled("MVMC_PAIR_DETERMINANT") &&
+      !mvmcPairReductionAllowed(NVMCCalMode, NSRCG))
+    fprintf(stdout, "Pair determinant: retained full skew rebuilds for stored-column SR.\n");
   double *spinRule = prepareSpinRule(comm0, rank0);
   SetMemory(comm0, rank1, size1);
   if (FlagGrandCanonical != 0 && GCComponentInit() != GC_MALL_OK) {

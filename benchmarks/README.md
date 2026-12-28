@@ -220,7 +220,7 @@ actual use and fallbacks before attributing a speedup.
 | Option | Standalone setting | Applicability |
 |---|---|---|
 | `spin` | `MVMC_COMPRESS_SPIN=1` | Balanced fixed-spin antiparallel pairs with at least two retained angles. Excludes block updates, BackFlow, Lanczos and reweighting. |
-| `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical rebuilds with exactly zero occupied same-spin blocks. Singular, ill-conditioned or out-of-range results return to the full skew path. |
+| `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Consecutive identical ordered states within an ordinary serial real SR step. Each visit still contributes its own sample. Check the reuse count. |
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Select one method for stored SR columns (`NSRCG=1` or `2`). Conventional direct SR (`NSRCG=0`) remains an independent control. |
 

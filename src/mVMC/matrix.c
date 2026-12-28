@@ -283,7 +283,8 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
   const int square = Nsize * Nsize;
   const int count = end - start;
   const int try_pair = real && !spin && mode == ALLOW_SINGULAR &&
-      Ne <= Nsite && LapackLWork >= Ne && mvmcOptionEnabled("MVMC_PAIR_DETERMINANT");
+      Ne <= Nsite && LapackLWork >= Ne && mvmcPairReductionAllowed(NVMCCalMode, NSRCG) &&
+      mvmcOptionEnabled("MVMC_PAIR_DETERMINANT");
   int first = count, status = 0;
   RequestWorkSpaceThreadInt(Nsize);
   RequestWorkSpaceThreadDouble(LapackLWork + (real ? square : 0));

@@ -10,4 +10,11 @@ static inline int mvmcOptionEnabled(const char *name) {
   return value != NULL && strcmp(value, "1") == 0;
 }
 
+/* A bound on the occupied matrix cannot bound the effect of roundoff
+ * on a truncated CG iteration. All stored-column solvers can fall back
+ * to CG after sampling, so keep the original factorization throughout. */
+static inline int mvmcPairReductionAllowed(int mode, int stored) {
+  return mode == 1 || (mode == 0 && !stored);
+}
+
 #endif

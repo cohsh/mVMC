@@ -210,6 +210,15 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
     CHECK(RebuildCanonicalRange(idx,start,end,1)==0,"default canonical rebuild");
     CHECK(inversions==2 && pair_lus==0,"full skew by default");
     CHECK(setenv("MVMC_PAIR_DETERMINANT","1",1)==0,"enable pair option");
+    NSRCG=1;
+    inversions=pair_lus=0;
+    CHECK(RebuildCanonicalRange(idx,start,end,1)==0,"stored-column SR rebuild");
+    CHECK(inversions==2 && pair_lus==0,"stored SR retains the full skew path");
+    NVMCCalMode=1;
+    inversions=pair_lus=0;
+    CHECK(RebuildCanonicalRange(idx,start,end,1)==0,"fixed-state pair rebuild");
+    CHECK(pair_lus==2,"fixed-state measurements remain eligible");
+    NVMCCalMode=NSRCG=0;
   }
   inversions=pair_lus=last_info=0;
   int status=kind==PAIR_BLOCK ? RebuildCanonicalRange(idx,start,end,1)
