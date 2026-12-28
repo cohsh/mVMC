@@ -47,18 +47,23 @@ checkout. For automatic discovery on systems supporting symbolic links,
 choose only the desired skills and link them into the project directory
 used by [Codex](https://developers.openai.com/codex/skills/) or
 [Claude Code](https://code.claude.com/docs/en/skills). For example, the
-following optional commands register the input guide in both clients.
+following optional commands register the performance guide in both clients.
 Run them only in a trusted checkout. Keep the links local.
 
 ```sh
 for location in .agents/skills .claude/skills; do
   mkdir -p "$location"
-  target="$location/mvmc-input"
+  target="$location/mvmc-performance"
   if [ ! -e "$target" ] && [ ! -L "$target" ]; then
-    ln -s ../../skills/mvmc-input "$target"
+    ln -s ../../skills/mvmc-performance "$target"
   fi
 done
 ```
+
+For a read-only discovery check, ask the client to use `mvmc-performance`
+to plan coverage for `src/mVMC/stcopt_cg.c`. Compare its plan with
+`python3 benchmarks/bench.py focus --changed src/mVMC/stcopt_cg.c`.
+Expect standard and large. No solver launch is needed.
 
 Use the original checkout paths for commands and references. Reopen the
 agent session if its skill list is cached. The CLI tools work without an

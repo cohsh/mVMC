@@ -13,36 +13,115 @@ source tree. A comparison needs Python 3.9 or later, NumPy, Git, CMake,
 the [solver dependencies](../skills/mvmc-build/SKILL.md) and a system
 supporting process resource accounting with `wait4`.
 
-## Prepare the pair
+## Run a comparison from local sources
 
-Use separate, clean CMake Release builds with the same toolchain, math
-libraries and settings. Check out the submodule revisions recorded by
-each source tree. Enable testing and build the tools in the candidate
-tree. The candidate provides the common input checker, `greenr2k` and
-`mvmc_series` for both sides. A historical control can omit these tools.
-
-For example, in a Linux CPU allocation with OpenBLAS available, let
-`REFERENCE` and `CANDIDATE` point to the two source checkouts.
-Use an empty build directory for each revision.
+Use clean checkouts with the recorded submodules available locally. Set
+`REFERENCE` to the unmodified release and `CANDIDATE` to the fork. Verify
+the public development tip independently. In the following Linux CPU example
+the allocation provides GCC and OpenBLAS. Choose a private writable workspace
+outside the checkout for `WORK`.
 
 ~~~sh
-build_pair_member() {
-  cmake -S "$1" -B "$2" -DCMAKE_BUILD_TYPE=Release -DCONFIG=gcc \
-    -DGIT_SUBMODULE_UPDATE=OFF -DTesting=ON -DCMAKE_DISABLE_FIND_PACKAGE_MPI=ON \
-    -DBLA_VENDOR=OpenBLAS -DUSE_GEMMT=OFF -DPFAFFIAN_BLOCKED=OFF
-  cmake --build "$2" --parallel
-}
 CANDIDATE_ID=$(git -C "$CANDIDATE" rev-parse refs/heads/develop)
 REFERENCE_ID=$(git -C "$REFERENCE" rev-parse HEAD)
-build_pair_member "$REFERENCE" control
-build_pair_member "$CANDIDATE" candidate
+python3 benchmarks/bench.py auto standard \
+  --base-source "$REFERENCE" --candidate-source "$CANDIDATE" \
+  --candidate-id "$CANDIDATE_ID" --cache "$WORK/cache" \
+  --cmake-arg=-DCONFIG=gcc --cmake-arg=-DBLA_VENDOR=OpenBLAS \
+  --cmake-arg=-DCMAKE_DISABLE_FIND_PACKAGE_MPI=ON \
+  --fresh --out "$WORK/release"
+~~~
+
+`auto` checks both revisions and dependencies, prepares out-of-tree
+Release builds with testing enabled and submodule updates disabled, times
+the runs, verifies the numerical outputs and writes `study.md` and
+`study.json`. The directory `release/standard-default` contains the paired
+report and evidence. Use that child as `paired-standard` in the examples
+below. Change the suite to `smoke`, `large` or `scaling` as needed. For
+scaling, remove the MPI exclusion, provide a working MPI toolchain and
+follow the [launcher instructions](#what-each-suite-measures).
+
+- Keep a persistent owner-only cache and choose a new output directory
+  each time. Daily runs omit `--fresh`. They look up the matching retained
+  upstream trial and time only the candidate when possible. Keep both the
+  cache and original directories. `--fresh` retimes both arms while reusing
+  verified builds. Use it for publication and after environmental changes.
+- To adopt an existing trusted control, supply `--base-build control` and
+  the same CMake settings. To seed the cache for one suite, also pass
+  `--import-control paired-standard` once. A missing or inconsistent
+  requested control stops the run. Inspect compiler, library, dependency
+  and binary changes before replacing it.
+- Use `--jobs` for build parallelism. Each `--cmake-arg=-DNAME=VALUE`
+  applies to both builds. GEMMT and blocked updates default to off.
+  Keep site-specific settings outside the repository. A trusted private
+  argument file can hold repeated settings, one argument per line, without
+  shell quoting or expansion. Pass it as `@settings.args`. Keep revisions,
+  workload choices and result directories explicit.
+- Upon interruption, repeat the **same command** with `--resume`. The
+  journal verifies the original plan, tools, builds, placement, input files
+  and output digests before appending. It replays numerical checks to restore
+  cross-round comparisons. A complete pair is never timed again. Both arms
+  of an unfinished direct pair restart together and the partial files
+  are preserved. A changed condition, partial journal line or failed
+  measurement needs investigation. Keep the original evidence intact.
+
+## Select workloads and compare algorithms
+
+~~~sh
+python3 benchmarks/bench.py focus --repo "$CANDIDATE" --since "$PREVIOUS" \
+  --sweep --candidate-option spin --candidate-option reuse
+python3 benchmarks/bench.py auto focus @settings.args \
+  --base-source "$REFERENCE" --candidate-source "$CANDIDATE" \
+  --candidate-id "$CANDIDATE_ID" --cache "$WORK/cache" --since "$PREVIOUS" \
+  --sweep --candidate-option spin --candidate-option reuse --out "$WORK/sweep"
+python3 benchmarks/bench.py study "$WORK"/sweep/standard-* --out "$WORK/replay"
+~~~
+
+`focus` prints a JSON plan without running calculations. It compares
+committed paths and parallel directives against the first parent or
+`--since`. Set `--until` to preview a specific revision. For archives,
+supply repository-relative paths with repeated `--changed` arguments.
+The heuristic always includes standard. It adds smoke for special physics
+paths, large for matrix, sampling and SR changes, and scaling for parallel
+changes. It selects entire versioned suites. Review resource requirements
+before `auto focus`. To constrain a sweep, specify one suite directly.
+
+`--sweep` includes defaults, each individual option and every compatible
+combination. For example, two independent switches and two mutually
+exclusive SR alternatives generate 12 variants per suite. Without
+`--sweep`, the selected options describe a single run. Check
+[eligibility and fallback](#isolate-an-experimental-algorithm) in the
+solver output before attributing speedup to a requested algorithm.
+
+`study` reads completed campaign directories without launching a solver.
+It reports each control comparison, then compares each variant with its
+available strict subsets on the same build. Check the following fields.
+
+| Evidence | Interpretation |
+|---|---|
+| `comparisons` | Fixed work, dispersion, peak RSS, numerical checks and run numbers. Unconfirmed placement makes cost comparisons provisional. |
+| `profiles` | Zero-based row indices by sites, declared parameters, samples per bin or SR step, MPI ranks and OpenMP threads. Compare like models, stages, solvers and environments. |
+| `precision` | Measured and projected costs and their separate ratios when both arms supply the same precision metric. Chain ESS totals and median autocorrelation times describe individual chains. |
+| `regressions`, `bottleneck` | Repeatable budget overruns and the largest reported rank-zero phases. Nested timers overlap. |
+| `speedup`, `efficiency` | Strong scaling within each executable, relative to its own serial layout, when the existing scaling checks permit it. |
+
+These files are private working reports. Only the
+[archive procedure](#maintain-the-public-record) creates public records.
+
+## Use prepared builds
+
+Use separate, clean CMake Release builds with the same toolchain and
+numerical libraries. The candidate provides the common input checker,
+`greenr2k` and `mvmc_series` for both sides. A historical control can
+omit these tools. With builds in `control` and `candidate`, run
+
+~~~sh
 python3 benchmarks/bench.py run standard --reference upstream \
   --base control --candidate candidate --candidate-id "$CANDIDATE_ID" --out paired-standard
 ~~~
 
-The last command runs the suite and writes its comparison. Substitute
-`smoke`, `large` or `scaling` for other suites. Use a new output
-directory for each run. The [protocol](v1/protocol.json) pins the original
+`run` also supports `--resume` for an interrupted measurement.
+The [protocol](v1/protocol.json) pins the original
 upstream and initial stable revisions. All revision arguments are full
 40-character commit IDs.
 
@@ -251,7 +330,9 @@ the same executable and workload. CPU measurements imply no GPU speedup.
   per round. Nested [rank-zero timers](../src/mVMC/vmcclock.c) overlap.
 - The repeatability rule checks each paired candidate/reference cost
   against the predeclared budget. All pairs over budget flag a regression.
-  All at or below the budget are within it. Mixed results remain
+  All at or below the budget are within it. For a stored control or
+  separate algorithm runs, check every combination of recorded rounds.
+  This conservative comparison adds no independent observations. Mixed results remain
   inconclusive. This rule describes repeatability on one machine and
   makes no claim about a population significance level. A repeatable
   cost regression remains visible even if the scientific interpretation
@@ -324,7 +405,11 @@ Assess convergence and statistical precision separately from measurement coverag
 Supply `--public-revision SHA` for
 each additional verified public revision outside the original release pins.
 The renderer uses one Markdown comparison table for the repository and
-GitHub Pages. The site includes only that summary and the bullets from
+GitHub Pages. Before each direct comparison table, the site plots its
+valid wall-time medians on equally scaled logarithmic axes. Upstream time
+runs horizontally and fork time vertically. A point below the diagonal
+indicates shorter fork time. Guides show 1×, 2×, 5× and 10×. Failed
+comparisons remain in the table. The summary is followed by bullets from
 [the highlights](../HIGHLIGHTS.md). Matching environments share one record
 in the [immutable history](../docs/data/). The latest comparison for a
 suite, version, environment and reference follows completion time in UTC.

@@ -1,6 +1,6 @@
 ---
 name: mvmc-performance
-description: Run and replay paired mVMC benchmark suites, diagnose performance regressions, and distinguish fixed-work speed from time to a target statistical uncertainty.
+description: Plan, build, run, resume and compare mVMC benchmarks. Use for matched upstream timings, solver option sweeps, memory or scaling regressions, target precision and benchmark tables or scatter plots.
 ---
 
 # Profile mVMC with matched controls
@@ -10,29 +10,32 @@ affinity, MPI ranks, OpenMP team size and BLAS threads. Freeze the Hamiltonian,
 trial parameters, output list and projection grid. Keep input generation, SR
 optimization and frozen-state measurements in separate directories.
 
-## Measure a run
+## Run the workflow
 
-For a solver change start with the [versioned suites](../../benchmarks/README.md).
-Use unmodified upstream mVMC 1.5.0 as the cumulative control. Resolve the
-public `develop` tip independently and pin it before timing both builds.
-Run a fresh direct pair for significant improvements, changed environments
-and published results. Reuse a verified build when possible.
-For [algorithm experiments](../../benchmarks/README.md#isolate-an-experimental-algorithm),
-measure each candidate option separately and in combination. Check which
-paths actually ran. Keep diagnostic timings separate from default results.
+Use [bench.py](../../benchmarks/bench.py) from the repository root.
+Start with the [one-command procedure](../../benchmarks/README.md#run-a-comparison-from-local-sources).
+Resolve the public development revision independently. Keep private build
+settings in a trusted argument file and raw outputs outside the checkout.
 
 ```sh
-CANDIDATE_ID=$(git rev-parse refs/heads/develop)
-python3 benchmarks/bench.py run standard --base control --candidate candidate \
-  --candidate-id "$CANDIDATE_ID" --out paired-standard
-python3 benchmarks/bench.py report paired-standard --candidate-id "$CANDIDATE_ID"
+python3 benchmarks/bench.py focus --repo "$CANDIDATE" --since "$PREVIOUS"
+python3 benchmarks/bench.py auto standard @settings.args \
+  --base-source "$REFERENCE" --candidate-source "$CANDIDATE" \
+  --candidate-id "$CANDIDATE_ID" --cache "$WORK/cache" --out "$WORK/run"
 ```
 
-For daily checks [reuse a stored upstream measurement](../../benchmarks/README.md#reuse-a-stored-upstream-measurement)
-and time only the candidate under matching conditions. Label these results
-with the original date. Reserve stable and pre-change controls for diagnosing
-individual changes. Never fill a missing upstream comparison with an older
-candidate or a chain of speed ratios.
+| Task | Action |
+|---|---|
+| Publish or verify a major change | Add `--fresh` to time unmodified upstream 1.5.0 and the current candidate together. Daily runs may reuse the last matching control. |
+| Use existing artifacts | `pin` identifies archived sources. `run` compares prepared builds. `retain` attaches a verified control to an older direct run. `auto` supports `--base-build` and `--import-control`. |
+| Recover interrupted work | Repeat the command with `--resume`. Investigate identity or numerical failures before attempting a new run. Preserve all failed evidence. |
+| Isolate an effect | Preview [focused suites and combinations](../../benchmarks/README.md#select-workloads-and-compare-algorithms). Use `auto focus` or a fixed suite with `--sweep` and repeated `--candidate-option`. Verify activation in solver output. |
+| Reanalyze | Use `report` on one campaign or `study` on several. Check costs, profiles, regressions, timers and target precision separately. |
+| Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Verify scatter points against table medians and inspect generated files before publication. |
+
+Label reused controls with their original dates. Reserve stable and
+pre-change controls for diagnosis. Never fill a missing upstream
+comparison with an older candidate or a chain of speed ratios.
 
 Read [the comparison tables](../../BENCHMARKS.md) one environment at a time.
 Check both commit links, the device model, library versions and thread layout
