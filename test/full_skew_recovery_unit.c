@@ -17,8 +17,16 @@ typedef int MPI_Comm;
 #include "blas_externs.h"
 
 static int fault, inversions, last_info, failures, cases, rank_id, rank_count=1;
+static int pair_lus;
 static int snapshot;
 static double max_residual, max_scaled_skew, max_cofactor_error;
+static void spy_dgetrf(const int *m,const int *n,double *a,const int *ld,int *p,int *info) {
+  M_DGETRF(m,n,a,ld,p,info);
+  if (*m==Ne && *n==Ne && *ld==Ne) {
+#pragma omp atomic update
+    ++pair_lus;
+  }
+}
 static void spy_dsktrf(const char *u,const char *m,const int *n,double *a,
     const int *lda,int *p,double *w,const int *lw,int *info) {
   M_DSKTRF(u,m,n,a,lda,p,w,lw,info);
@@ -60,6 +68,8 @@ static void spy_pf_z(int n,double complex *a,int ld,int *p,double complex *pf) {
 }
 #undef M_DSKTRF
 #undef M_ZSKTRF
+#undef M_DGETRF
+#define M_DGETRF spy_dgetrf
 #define M_DSKTRF spy_dsktrf
 #define M_ZSKTRF spy_zsktrf
 #define utu2inv_d spy_inv_d
@@ -103,9 +113,22 @@ static void reference_inverse(const double complex *a,int n,double scale,
     }
   }
 }
+enum { PAIR_BLOCK=9 };
 /* Analytic block/tridiagonal Pfaffians, with an optional odd permutation. */
 static double complex make_matrix(double complex *a,int n,int kind,int cx,double scale,double complex phase) {
   double complex expected=1;
+  if(kind==PAIR_BLOCK) {
+    /* Cyclically permute a triangular F to force nontrivial LU pivots. */
+    const int b=n/2;
+    for(int i=0;i<b;i++) {
+      const int row=(i+1)%b, col=b+i;
+      a[row*n+col]=1.5+i;
+      a[col*n+row]=-a[row*n+col];
+      if(i) { a[row*n+col-1]=0.125; a[(col-1)*n+row]=-0.125; }
+      expected*=a[row*n+col];
+    }
+    return (b*(b-1)/2+b-1)%2 ? -expected : expected;
+  }
   for(int i=0;i<n;i+=2) {
     double complex v=scale*(1.5+(i/2)%3)*phase;
     if(kind==3 && i==0) v=0;
@@ -129,6 +152,32 @@ static int rebuild(int cx,int fsz,int *idx,int *spn,int start,int end) {
   return cx ? (fsz?CalculateMAll_fsz(idx,spn,start,end):CalculateMAll_fcmp(idx,start,end))
             : (fsz?CalculateMAll_fsz_real(idx,spn,start,end):CalculateMAll_real(idx,start,end));
 }
+static void pair_fallback_checks(const int *idx,int start,int end,int stride) {
+  double *s=SlaterElm_real+start*stride;
+  /* The other projection must still use the reduced kernel. */
+  for(int spin=0;spin<2;spin++) {
+    const int i=idx[spin*Ne]+spin*Nsite, j=idx[spin*Ne+1]+spin*Nsite;
+    s[i*Nsite2+j]=0x1p-60;
+    s[j*Nsite2+i]=-0x1p-60;
+    inversions=pair_lus=0;
+    CHECK(RebuildCanonicalRange(idx,start,end,1)==0,"nonzero same-spin entry");
+    CHECK(inversions==1 && pair_lus==1,"no tolerance for same-spin entries");
+    s[i*Nsite2+j]=s[j*Nsite2+i]=0;
+  }
+  /* One ill-conditioned invertible pair and one exact zero. */
+  const int j=idx[Ne]+Nsite;
+  for(int k=0;k<Ne;k++) {
+    s[idx[k]*Nsite2+j]*=0x1p-42;
+    s[j*Nsite2+idx[k]]*=0x1p-42;
+  }
+  memset(s+stride,0,stride*sizeof(*s));
+  inversions=pair_lus=0;
+  CHECK(RebuildCanonicalRange(idx,start,end,1)==0,"canonical singular recovery");
+  CHECK(inversions==1 && pair_lus==2,"guarded fallback and singular factor");
+  CHECK(isnormal(PfM_real[0]) && PfM_real[1]==0,"finite and zero weights stay distinct");
+  for(int k=Nsize*Nsize;k<2*Nsize*Nsize;k++)
+    CHECK(InvM_real[k]==0,"zero component clears the previous inverse");
+}
 static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect_ok,double complex phase) {
   const int start=2+2*rank_id, end=start+2, nsq=n*n;
   int *idx=allocate(n,sizeof(*idx)), *spn=allocate(n,sizeof(*spn));
@@ -141,7 +190,7 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
   InvM=allocate(3*nsq,sizeof(*InvM));InvM_real=allocate(3*nsq,sizeof(*InvM_real));
   PfM=allocate(3,sizeof(*PfM));PfM_real=allocate(3,sizeof(*PfM_real));
   for(int i=0;i<n;i++) {idx[i]=(i+1)%Nsite;spn[i]=fsz?i%2:i/Ne;}
-  double complex expected=make_matrix(a,n,kind>=7?0:kind,cx,scale,phase);
+  double complex expected=make_matrix(a,n,kind==7 || kind==8 ? 0 : kind,cx,scale,phase);
   if(n<=8 && fabs(scale)<1e10) {
     double complex oracle=direct_pf(a,n);
     CHECK(cabs(oracle-expected)<=1e-12*fmax(1,cabs(expected)),"independent Pfaffian oracle");
@@ -155,8 +204,16 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
   }
   for(int i=0;i<3;i++) PfM[i]=PfM_real[i]=1234567;
   for(int i=0;i<3*nsq;i++) InvM[i]=InvM_real[i]=7654321;
-  inversions=0;last_info=0;
-  int status=rebuild(cx,fsz,idx,spn,start,end);
+  if(kind==PAIR_BLOCK) {
+    CHECK(unsetenv("MVMC_PAIR_DETERMINANT")==0,"clear pair option");
+    inversions=pair_lus=0;
+    CHECK(RebuildCanonicalRange(idx,start,end,1)==0,"default canonical rebuild");
+    CHECK(inversions==2 && pair_lus==0,"full skew by default");
+    CHECK(setenv("MVMC_PAIR_DETERMINANT","1",1)==0,"enable pair option");
+  }
+  inversions=pair_lus=last_info=0;
+  int status=kind==PAIR_BLOCK ? RebuildCanonicalRange(idx,start,end,1)
+                              : rebuild(cx,fsz,idx,spn,start,end);
   if(n==6 && !fault && (kind==0 || kind==3 || kind==4 || kind==5))
     CHECK(last_info==(kind==5?5:4),"U-order hidden singular INFO vector");
   ++cases;
@@ -166,7 +223,9 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
             status, rank_id, n, kind, cx, fsz, scale, creal(phase), cimag(phase), last_info);
   if(expect_ok) {
     CHECK(status==0,"nonsingular wrapper succeeds");
-    CHECK(inversions==2,"both rank-local QPs inverted");
+    if(kind==PAIR_BLOCK)
+      CHECK(inversions==0 && pair_lus==2,"both projections use half-size LU");
+    else CHECK(inversions==2,"both rank-local QPs inverted");
     double complex reference[64];
     if(n<=8) reference_inverse(a,n,scale,reference);
     for(int qp=0;qp<2 && status==0;qp++) {
@@ -227,6 +286,10 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
     } else if(kind!=8 && fault!=5 && scale!=1e-310)
       CHECK(inversions==0,"invalid factors/Pf do not reach inverse");
   }
+  if(kind==PAIR_BLOCK) {
+    pair_fallback_checks(idx,start,end,stride);
+    CHECK(unsetenv("MVMC_PAIR_DETERMINANT")==0,"restore pair option");
+  }
   CHECK(PfM[2]==1234567 && PfM_real[2]==1234567,"QP output boundary");
   for(int i=2*nsq;i<3*nsq;i++) CHECK(InvM[i]==7654321 && InvM_real[i]==7654321,"inverse output boundary");
   CHECK(rebuild(cx,fsz,idx,spn,start,start)==0,"empty QP slice succeeds");
@@ -275,6 +338,7 @@ int main(int argc,char **argv) {
     }
   }
   if(!snapshot) {
+    for(int n=4;n<=8;n+=2) run_case(n,PAIR_BLOCK,0,0,1,1);
     const double complex phases[]={1,I};
     const int kinds[]={0,3,4,5};
     /* A nonzero complex pivot may have either component zero. True zero pairs

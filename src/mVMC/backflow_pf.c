@@ -35,42 +35,14 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "./include/pfupdate_real.h"
 
 
-enum { BF_FAIL_PROPOSAL=1, BF_FAIL_ACCEPT_LU, BF_FAIL_ACCEPT_INVERSE,
-       BF_FAIL_ACCEPT_PF, BF_FAIL_FULL_PF, BF_FAIL_FULL_INVERSE, BF_FAIL_PERIODIC };
-#ifdef MVMC_ENABLE_FAULT_INJECTION
-static unsigned BFFailureMask, BFFailureNegativeMask, BFFailureNanMask, BFFailureConsumed;
-static int BFFailureForceAccept;
-static int BFInjectNumericalInfo(int stage, int globalQp, int info) {
-  const unsigned bit=1u<<stage;
-  if(globalQp != 0 || !(BFFailureMask & bit) || (BFFailureConsumed & bit)
-      || (BFFailureNanMask & bit)) return info;
-  BFFailureConsumed |= bit;
-  return BFFailureNegativeMask & bit ? -4 : 1;
-}
-static int BFInjectNumericalNan(int stage, int globalQp) {
-  const unsigned bit=1u<<stage;
-  if(globalQp != 0 || !(BFFailureNanMask & bit) || (BFFailureConsumed & bit)) return 0;
-  BFFailureConsumed |= bit;
-  return 1;
-}
-#else
-#define BFInjectNumericalInfo(stage,globalQp,info) (info)
-#define BFInjectNumericalNan(stage,globalQp) 0
-#endif
+#include "backflow_stable.c"
 
-/* A normalized status is safe to aggregate with MPI_MAX; raw LAPACK info is
- * signed and must never be used as a collective severity. */
-static int BFStatusFromLapack(int info) {
-  return info < 0 ? BF_PF_INVALID_ARGUMENT : (info > 0 ? BF_PF_LAPACK_FAILURE : BF_PF_OK);
-}
 static void BFRequirePfSuccess(int status, const char *stage) {
   if(status != BF_PF_OK) {
     fprintf(stderr,"Error: BackFlow %s failed (status=%d).\n",stage,status);
     MPI_Abort(MPI_COMM_WORLD,EXIT_FAILURE);
   }
 }
-
-#include "backflow_stable.c"
 
 int CalculateMAll_BF_fcmp(const int *eleIdx, const int qpStart, const int qpEnd) {
   const int qpNum = qpEnd-qpStart;
@@ -189,20 +161,8 @@ int CalculateMAll_BF_real_from_workspace(const double *sltElmBF,
     const int *eleIdx, const int qpStart, const int qpEnd,
     double *pfMOut, double *invMOut, const size_t invMQpStride,
     double *bufM, int *iwork, double *work, int lwork) {
-  if(qpStart<0 || qpEnd<qpStart || qpEnd>NQPFull) return BF_PF_INVALID_ARGUMENT;
-  if(qpStart==qpEnd) return BF_PF_OK;
-  if(Nsize<=0 || !pfMOut || !invMOut || !bufM || !iwork || !work
-     || lwork<Nsize || invMQpStride<(size_t)Nsize*Nsize
-     || invMQpStride>(size_t)PTRDIFF_MAX/sizeof(*invMOut)/(size_t)(qpEnd-qpStart))
-    return BF_PF_INVALID_ARGUMENT;
-  for(int q=qpStart;q<qpEnd;q++) {
-    int status=BFStableBuild_real(sltElmBF,eleIdx,q,0,NULL,NULL,bufM,iwork);
-    if(status!=BF_PF_OK) return status;
-    status=BFStableFactor_real(bufM,pfMOut+q-qpStart,
-        invMOut+(size_t)(q-qpStart)*invMQpStride,iwork,work,lwork,q,0);
-    if(status!=BF_PF_OK) return status;
-  }
-  return BF_PF_OK;
+  return BFStableRange_real(sltElmBF,eleIdx,qpStart,qpEnd,pfMOut,invMOut,
+      invMQpStride,bufM,iwork,work,lwork);
 }
 
 //==============e real =============//
@@ -628,18 +588,7 @@ int CalculateMAll_BF_fcmp_from_workspace(const double complex *sltElmBF,
     const int *eleIdx, int qpStart, int qpEnd,
     double complex *pfMOut, double complex *invMOut, size_t invMQpStride,
     double complex *bufM, int *iwork, double complex *work, int lwork, double *rwork) {
-  if(qpStart<0 || qpEnd<qpStart || qpEnd>NQPFull) return BF_PF_INVALID_ARGUMENT;
-  if(qpStart==qpEnd) return BF_PF_OK;
-  if(Nsize<=0 || !pfMOut || !invMOut || !bufM || !iwork || !work
-     || lwork<Nsize || invMQpStride<(size_t)Nsize*Nsize
-     || invMQpStride>(size_t)PTRDIFF_MAX/sizeof(*invMOut)/(size_t)(qpEnd-qpStart))
-    return BF_PF_INVALID_ARGUMENT;
-  for(int q=qpStart;q<qpEnd;q++) {
-    int status=BFStableBuild_fcmp(sltElmBF,eleIdx,q,0,NULL,NULL,bufM,iwork);
-    if(status!=BF_PF_OK) return status;
-    status=BFStableFactor_fcmp(bufM,pfMOut+q-qpStart,
-        invMOut+(size_t)(q-qpStart)*invMQpStride,iwork,work,lwork, rwork,q,0);
-    if(status!=BF_PF_OK) return status;
-  }
-  return BF_PF_OK;
+  (void)rwork;
+  return BFStableRange_fcmp(sltElmBF,eleIdx,qpStart,qpEnd,pfMOut,invMOut,
+      invMQpStride,bufM,iwork,work,lwork);
 }

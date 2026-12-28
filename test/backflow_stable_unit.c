@@ -13,12 +13,6 @@ typedef int MPI_Comm;
 #include "blas_externs.h"
 
 static int Nsize, Ne, Nsite, Nsite2, NQPFull=1, LapackLWork=1024;
-enum { BF_FAIL_PROPOSAL=1, BF_FAIL_ACCEPT_LU, BF_FAIL_ACCEPT_INVERSE, BF_FAIL_ACCEPT_PF };
-#define BFInjectNumericalInfo(stage,qp,info) (info)
-#define BFInjectNumericalNan(stage,qp) 0
-static int BFStatusFromLapack(int info) {
-  return info<0 ? BF_PF_INVALID_ARGUMENT : (info>0 ? BF_PF_LAPACK_FAILURE : BF_PF_OK);
-}
 #include "../src/mVMC/backflow_stable.c"
 
 #define CHECK(c) do { if(!(c)) { fprintf(stderr,"line %d: %s\n",__LINE__,#c); return 1; } } while(0)

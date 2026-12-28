@@ -28,6 +28,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "./include/matrix.h"
 #include "./include/classic_pfaffian_matrix.h"
 #include "./include/finite_complex.h"
+#include "./include/mvmc_options.h"
 #ifndef _SRC_MATRIX
 #define _SRC_MATRIX
 #include <complex.h>
@@ -38,6 +39,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <float.h>
 #include "./include/global.h"
 #include "workspace.c"
+#include "backflow_stable.c"
 
 #define D_PfLimit 1.0e-100
 
@@ -241,6 +243,35 @@ static int rebuildProjection(const int *idx, const int *spin, int start, int q,
 
 enum RebuildMode { REQUIRE_INVERSE, ALLOW_SINGULAR, BACKFLOW_FSZ };
 
+static double pairOneNorm(const double *f) {
+  double norm = 0;
+  for (int j = 0; j < Ne; ++j) {
+    double column = 0;
+    for (int i = 0; i < Ne; ++i) column += fabs(f[(size_t)j * Ne + i]);
+    if (column > norm) norm = column;
+  }
+  return norm;
+}
+
+/* The mirrored inverse requires both same-spin blocks to vanish.
+ * The occupied kernel checks the authoritative triangle exactly.
+ * Estimate kappa_1(F) from the factor buffer before and after GETRI.
+ * If roundoff could cost half the digits, defer to the full skew path.
+ * That path also owns the distinction between a zero and underflow. */
+static int tryPairDeterminant(const int *idx, int qp, double *f, int *pivots,
+                              double *work, double *pf, double *inverse) {
+  if (BFStableBuild_real(SlaterElm_real, idx, qp, 0, NULL, NULL, f, pivots) != BF_PF_OK)
+    return 0;
+  const double norm = pairOneNorm(f);
+  double candidate;
+  if (BFStableFactor_real(f, &candidate, inverse, pivots, work, LapackLWork,
+                          qp, 0) != BF_PF_OK || !isnormal(candidate)) return 0;
+  const double condition = norm * pairOneNorm(f);
+  if (!(condition > 0 && condition < 1 / sqrt(DBL_EPSILON))) return 0;
+  *pf = candidate;
+  return 1;
+}
+
 /* Rebuild independent projections in parallel. No worker inspects another
  * worker's failure flag. Report the same first failing index as an ordered
  * serial pass, including negative LAPACK argument errors. */
@@ -251,6 +282,8 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
     return -1;
   const int square = Nsize * Nsize;
   const int count = end - start;
+  const int try_pair = real && !spin && mode == ALLOW_SINGULAR &&
+      Ne <= Nsite && LapackLWork >= Ne && mvmcOptionEnabled("MVMC_PAIR_DETERMINANT");
   int first = count, status = 0;
   RequestWorkSpaceThreadInt(Nsize);
   RequestWorkSpaceThreadDouble(LapackLWork + (real ? square : 0));
@@ -267,6 +300,9 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
 #pragma omp for schedule(static)
     for (int q = 0; q < count; ++q) {
       if (local_error) continue;
+      if (try_pair && tryPairDeterminant(idx, start + q, matrix, pivots, work,
+                                        PfM_real + q, InvM_real + (size_t)q * square))
+        continue;
       if (mode == BACKFLOW_FSZ)
         local_error = calculateMAll_BF_fsz_child(idx, spin, start, end, q,
                          zmatrix, pivots, zwork, LapackLWork, work, PfM, InvM);
