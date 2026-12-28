@@ -98,6 +98,7 @@ static int RebuildCanonicalMatrices(CanonicalProposal *p) {
   FreeCanonicalBlocks(p);
   const int info = RebuildFixedSz(TmpEleIdx, p->start, p->end, p->real_mode);
   if (info) return info;
+  p->fresh = 1;
   p->singular = 0;
   for (int q = 0; q < p->end - p->start; ++q)
     p->singular |= (p->real_mode ? PfM_real[q] : PfM[q]) == 0;
@@ -206,6 +207,7 @@ static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move,
     if (RebuildCanonicalMatrices(p)) CanonicalFailure("accepted transition");
     return;
   }
+  p->fresh = 0;
 #ifdef _pf_block_update
   if (p->updator) {
     CommitSamplerBlocks(p);
@@ -302,47 +304,75 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
   StopTimer(31 + rows);
 }
 
-static void MakeCanonicalSample(MPI_Comm comm, int real_mode) {
-  CanonicalProposal state = PartitionProjections(comm, real_mode);
-  const int count = state.end - state.start;
-  double values[real_mode && count ? count : 1];
-  double complex zvalues[!real_mode && count ? count : 1];
-  int proj[NProj > 0 ? NProj : 1];
-  const int neurons = FlagRBM ? NRBM_PhysLayerIdx + Nneuron : 0;
-  double complex rbm[neurons ? neurons : 1];
-  state.pf_real = values;
-  state.pf_complex = zvalues;
-  state.projection = proj;
-  state.rbm = rbm;
-  StartTimer(30);
-  StartCanonicalChain(&state);
-  const int intervals = BeginCanonicalIntervals();
-  if (Sr.enabled) SamplerRepairRecompute();
-  int accepted = 0;
-  FOR_EACH_INTERVAL(out, intervals) {
-    FOR_EACH_PROPOSAL(in) {
-      AttemptCanonicalMove(&state, getUpdateType(NExUpdatePath), out, in, &accepted);
-      if (accepted > Nsite) {
-        StartTimer(34);
-        const double before = creal(state.log_ip);
-        if (RebuildCanonicalMatrices(&state)) CanonicalFailure("periodic rebuild");
-        state.log_ip = CanonicalLog(&state, 0);
-        if (Sr.enabled) {
-          SamplerRepairCurrent(out, in, 0, before, creal(state.log_ip), "check-after-full-recompute");
-          SamplerRepairRequireCurrent(creal(state.log_ip), 0, "abort-full-recompute");
-          SamplerRepairRecompute();
-        }
-        if (!finite_complex(state.log_ip)) CanonicalFailure("periodic projection");
-        StopTimer(34);
-        accepted = 0;
+/* An interval is the only point at which measurement may inspect the
+ * chain. Preserve the proposal sequence and refresh counter across visits. */
+typedef struct {
+  CanonicalProposal state;
+  int warmup, accepted;
+} CanonicalChain;
+
+static void advanceCanonicalChain(CanonicalChain *chain, int out) {
+  CanonicalProposal *state = &chain->state;
+  FOR_EACH_PROPOSAL(in) {
+    AttemptCanonicalMove(state, getUpdateType(NExUpdatePath), out, in, &chain->accepted);
+    if (chain->accepted > Nsite) {
+      StartTimer(34);
+      const double before = creal(state->log_ip);
+      if (RebuildCanonicalMatrices(state)) CanonicalFailure("periodic rebuild");
+      state->log_ip = CanonicalLog(state, 0);
+      if (Sr.enabled) {
+        SamplerRepairCurrent(out, in, 0, before, creal(state->log_ip), "check-after-full-recompute");
+        SamplerRepairRequireCurrent(creal(state->log_ip), 0, "abort-full-recompute");
+        SamplerRepairRecompute();
       }
+      if (!finite_complex(state->log_ip)) CanonicalFailure("periodic projection");
+      StopTimer(34);
+      chain->accepted = 0;
     }
-    saveCanonicalSample(out - (intervals - NVMCSample), state.log_ip);
   }
+}
+
+static void beginCanonicalChain(CanonicalChain *chain, MPI_Comm comm, int real_mode) {
+  CanonicalProposal *p = &chain->state;
+  *p = PartitionProjections(comm, real_mode);
+  const int count = p->end - p->start;
+  if (real_mode)
+    p->pf_real = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(*p->pf_real)), "real proposal");
+  else
+    p->pf_complex = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(*p->pf_complex)), "proposal");
+  p->projection = GCCheckedMalloc(GCCheckedMulSize(NProj, sizeof(int)), "proposal counts");
+  if (FlagRBM)
+    p->rbm = GCCheckedMalloc(GCCheckedMulSize(NRBM_PhysLayerIdx + Nneuron, sizeof(*p->rbm)),
+                             "proposal RBM");
+  StartTimer(30);
+  StartCanonicalChain(p);
+  chain->warmup = BeginCanonicalIntervals() - NVMCSample;
+  chain->accepted = 0;
+  if (Sr.enabled) SamplerRepairRecompute();
+  FOR_EACH_INTERVAL(out, chain->warmup) advanceCanonicalChain(chain, out);
+}
+
+static void nextCanonicalSample(CanonicalChain *chain, int sample) {
+  advanceCanonicalChain(chain, chain->warmup + sample);
+  saveCanonicalSample(sample, chain->state.log_ip);
+}
+
+static void finishCanonicalChain(CanonicalChain *chain) {
   copyToBurnSample(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
   if (FlagRBM) copyToBurnSampleRBM(TmpRBMCnt);
   BurnFlag = 1;
-  FreeCanonicalBlocks(&state);
+  FreeCanonicalBlocks(&chain->state);
+  free(chain->state.pf_real);
+  free(chain->state.pf_complex);
+  free(chain->state.projection);
+  free(chain->state.rbm);
+}
+
+static void MakeCanonicalSample(MPI_Comm comm, int real_mode) {
+  CanonicalChain chain;
+  beginCanonicalChain(&chain, comm, real_mode);
+  FOR_EACH_INTERVAL(sample, NVMCSample) nextCanonicalSample(&chain, sample);
+  finishCanonicalChain(&chain);
 }
 
 void VMCMakeSample(MPI_Comm comm) { MakeCanonicalSample(comm, 0); }

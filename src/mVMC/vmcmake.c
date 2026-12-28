@@ -91,7 +91,7 @@ typedef struct {
   double complex log_ip;
   int *projection;
   double complex *rbm;
-  int singular;
+  int singular, fresh;
 #ifdef _pf_block_update
   void **updator;
 #endif
