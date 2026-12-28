@@ -84,10 +84,10 @@ def sr_solver_steps(lines, history, samples):
             continue
         match = re.fullmatch(
             r"SR solver: (direct|sample|cg) active=(\d+) samples=(\d+) "
-            r"(?:order=(\d+) residual=(\S+)|reason=([a-z-]+))", line.rstrip())
+            r"(?:order=(\d+) residual=(\S+)(?: ranks=(\d+))?|reason=([a-z-]+))", line.rstrip())
         if not match:
             raise ValueError("Malformed SR solver report")
-        method, active, count, order, value, reason = match.groups()
+        method, active, count, order, value, ranks, reason = match.groups()
         i = len(records)
         if i >= len(history) or int(active) != history[i][1] or int(count) != samples:
             raise ValueError("SR solver dimensions disagree with input or SRinfo")
@@ -98,9 +98,14 @@ def sr_solver_steps(lines, history, samples):
             record["reason"] = reason
         else:
             residual = float(value)
-            expected = samples if method == "sample" else int(active)
+            if ranks is not None:
+                if method != "sample" or int(ranks) < 2:
+                    raise ValueError("Invalid distributed SR solver report")
+                record["ranks"] = int(ranks)
+            total = samples * record.get("ranks", 1)
+            expected = total if method == "sample" else int(active)
             if (method == "cg" or int(order) != expected or
-                    not 0 < expected <= min(samples, int(active)) or
+                    not 0 < expected <= min(total, int(active)) or
                     not math.isfinite(residual) or residual < 0):
                 raise ValueError("Invalid SR factor order or residual")
             record.update(order=expected, residual=residual)

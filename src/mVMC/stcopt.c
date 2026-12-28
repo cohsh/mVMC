@@ -51,8 +51,8 @@ static const char *SRSolverMode(void) {
   return mode && *mode ? mode : "cg";
 }
 
-static int SRGramSupported(int size) {
-  return !AllComplexFlag && !FlagGrandCanonical && size == 1 && NSplitSize == 1;
+static int SRGramSupported(void) {
+  return !AllComplexFlag && !FlagGrandCanonical && NSplitSize == 1;
 }
 
 static int SRPositiveShift(void) {
@@ -67,7 +67,7 @@ static const char *srDirectReason;
 static const char *SRDirectRestriction(MPI_Comm comm) {
   int size;
   MPI_Comm_size(comm, &size);
-  if (!SRGramSupported(size) || reweight || SRFlag) return "unsupported";
+  if (size != 1 || !SRGramSupported() || reweight || SRFlag) return "unsupported";
   if (NStoreO != 1) return "storage";
   /* The conventional diagonal is variance * (1 + shift). A shift
    * rounded away in this sum cannot regularize the direct system. */

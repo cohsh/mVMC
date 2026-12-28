@@ -89,7 +89,7 @@ static void SRInitMoments(const SRActiveSet *set, const SRCGWorkspace *work) {
 /* Gather either the original columns or the centered, scaled real matrix
  * directly from the stored derivatives. Keep the sample order unchanged. */
 static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
-                          const double *scale) {
+                          const double *scale, double *packed, int block) {
   const int n = set->count;
   const int rows = SRRows();
   const double invNorm = scale ? 1.0 / sqrt(creal(Wc)) : 0.0;
@@ -105,7 +105,10 @@ static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
         work->imag[dest + i] = cimag(SROptO_Store[index]);
       } else {
         const double value = SROptO_Store_real[index];
-        work->real[dest + i] = scale ? (value - sqrtw * work->mean[i]) * invNorm * scale[i]
+        /* Send one contiguous block of active rows to each rank. */
+        const size_t at = block == n ? dest + i :
+            ((size_t)(i / block) * NVMCSample + j) * block + i % block;
+        packed[at] = scale ? (value - sqrtw * work->mean[i]) * invNorm * scale[i]
                                      : value;
       }
     }
@@ -175,11 +178,13 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
  * In sample space use h - B (I + B^T B)^(-1) B^T h for the inner
  * solution. Both forms require a strictly positive shift on every row.
  * Reuse CG's packed matrix for B and its residual vector for D^(-1/2). */
-static const char *SRSolveGram(const SRActiveSet *set, int sample, const SRCGWorkspace *work) {
-  const int n = set->count, m = NVMCSample;
-  const int order = sample ? m : n, inner = sample ? n : m, inc = 1;
+static const char *SRSolveGram(const SRActiveSet *set, int sample,
+                               const SRCGWorkspace *work, MPI_Comm comm, int size) {
+  const int n = set->count, m = NVMCSample * size, inc = 1;
+  const int order = sample ? m : n;
   const double one = 1.0, zero = 0.0, minus = -1.0;
   double *b = work->real, *x = work->x, *scale = work->r;
+  /* The moments and active map have already been reduced globally. */
   for (int i = 0; i < n; ++i) {
     const double shift = SRDiagonalShift(work->diagonal[i]);
     if (!isfinite(shift) || shift <= 0.0) return "diagonal";
@@ -188,21 +193,49 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample, const SRCGWor
     if (!isfinite(x[i])) return "rhs";
   }
   const size_t count = GCCheckedMulSize(order, order);
-  /* partialSum, q and d are dead until the true residual check. The
-   * parameter solve also leaves yReal unused. Both spans end at scale. */
   double *gram = sample ? work->partialSum : work->yReal;
+  double *rhs = sample ? work->yReal : x;
   double *allocation = NULL;
-  if (count > (size_t)(scale - gram)) {
+  int block = n, start = 0, rows = n;
+  if (size > 1) {
+    /* Redistribute by parameter, retaining all cross-rank sample pairs.
+     * Padding is confined to the transport and excluded from BLAS. */
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+    block = n / size + (n % size != 0);
+    start = rank * block;
+    rows = start >= n ? 0 : (n - start < block ? n - start : block);
+    const size_t entries = GCCheckedAddSize(count, m);
+    const size_t extra = n % size ? GCCheckedMulSize(block, m) : 0;
+    allocation = calloc(GCCheckedAddSize(entries, extra), sizeof(double));
+    int failed = allocation == NULL, any;
+    MPI_Allreduce(&failed, &any, 1, MPI_INT, MPI_MAX, comm);
+    if (any) {
+      free(allocation);
+      return "allocation";
+    }
+    gram = allocation;
+    rhs = gram + count;
+    if (extra) b = rhs + m;
+  } else if (count > (size_t)(scale - gram)) {
+    /* Borrow idle CG vectors whenever the triangular factor fits. */
     allocation = malloc(GCCheckedMulSize(count, sizeof(*allocation)));
     if (!allocation) return "allocation";
     gram = allocation;
   }
-  SRPackColumns(set, work, scale);
-  /* SRSolvePositive reads only the upper triangle. */
-  M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &n, &zero, gram, &order);
-  double *rhs = sample ? work->yReal : x;
-  if (sample)
-    M_DGEMV("T", &n, &m, &one, b, &n, x, &inc, &zero, rhs, &inc);
+  SRPackColumns(set, work, scale, b, block);
+#ifdef _mpi_use
+  if (size > 1)
+    MPI_Alltoall(MPI_IN_PLACE, 0, MPI_DOUBLE, b, block * NVMCSample, MPI_DOUBLE, comm);
+#endif
+  const int inner = sample ? rows : m;
+  if (rows) {
+    M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &block, &zero, gram, &order);
+    if (sample)
+      M_DGEMV("T", &rows, &m, &one, b, &block, x + start, &inc, &zero, rhs, &inc);
+  }
+  if (size > 1)
+    MPI_Allreduce(MPI_IN_PLACE, gram, (int)(count + m), MPI_DOUBLE, MPI_SUM, comm);
   for (int j = 0; j < order; ++j) {
     double *diagonal = gram + (size_t)j * order + j;
     *diagonal += 1.0;
@@ -211,11 +244,18 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample, const SRCGWor
       return "gram";
     }
   }
-  const int info = SRSolvePositive(order, gram, rhs);
+  int info = SRSolvePositive(order, gram, rhs) != 0;
+  if (size > 1)
+    MPI_Allreduce(MPI_IN_PLACE, &info, 1, MPI_INT, MPI_MAX, comm);
+  if (!info && sample && rows)
+    M_DGEMV("N", &rows, &m, &minus, b, &block, rhs, &inc, &one, x + start, &inc);
   free(allocation);
   if (info) return "factorization";
-  if (sample)
-    M_DGEMV("N", &n, &m, &minus, b, &n, rhs, &inc, &one, x, &inc);
+  if (size > 1) {
+    for (int i = 0; i < n; ++i)
+      if (i < start || i - start >= rows) x[i] = 0.0;
+    MPI_Allreduce(MPI_IN_PLACE, x, n, MPI_DOUBLE, MPI_SUM, comm);
+  }
   for (int i = 0; i < n; ++i) {
     x[i] *= scale[i];
     if (!isfinite(x[i])) return "update";
@@ -256,16 +296,25 @@ static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
  * A rejected solution never leaves the workspace. */
 static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *work,
                                  MPI_Comm comm, int sample) {
-  const int n = set->count, m = NVMCSample;
+  int size, rank;
+  MPI_Comm_size(comm, &size);
+  MPI_Comm_rank(comm, &rank);
+  const int n = set->count, m = NVMCSample * size;
   StartTimer(53);
-  const char *reason = SRSolveGram(set, sample, work);
-  SRPackColumns(set, work, NULL);
+  const char *reason = SRSolveGram(set, sample, work, comm, size);
+  SRPackColumns(set, work, NULL, work->real, set->count);
   StopTimer(53);
   if (reason) return reason;
   double residual;
-  if (!SRCheckStoredSolve(n, work, comm, &residual)) return "residual";
-  fprintf(stderr, "SR solver: %s active=%d samples=%d order=%d residual=%.17g\n",
-          sample ? "sample" : "direct", n, m, sample ? m : n, residual);
+  int accepted = SRCheckStoredSolve(n, work, comm, &residual);
+  if (size > 1) MPI_Allreduce(MPI_IN_PLACE, &accepted, 1, MPI_INT, MPI_MIN, comm);
+  if (!accepted) return "residual";
+  if (rank == 0) {
+    fprintf(stderr, "SR solver: %s active=%d samples=%d order=%d residual=%.17g",
+            sample ? "sample" : "direct", n, NVMCSample, sample ? m : n, residual);
+    if (size > 1) fprintf(stderr, " ranks=%d", size);
+    fputc('\n', stderr);
+  }
   return NULL;
 }
 
@@ -284,19 +333,32 @@ static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI
 static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
                                 MPI_Comm comm, int rank, int size, int limit) {
   const char *mode = SRSolverMode();
-  const int requested = strcmp(mode, "cg") && strcmp(mode, "auto-direct");
-  const int n = set->count, m = NVMCSample;
-  const int automatic = requested && !strcmp(mode, "auto");
-  const int sample = automatic ? m < n : requested && !strcmp(mode, "sample");
+  /* All ranks must enter the same collectives, even when only the
+   * parent process received an explicit solver option. */
+  enum { CG, AUTO, SAMPLE, DIRECT };
+  int choice = CG;
+  if (!strcmp(mode, "auto")) choice = AUTO;
+  else if (!strcmp(mode, "sample")) choice = SAMPLE;
+  else if (!strcmp(mode, "direct")) choice = DIRECT;
+  else if (strcmp(mode, "cg") && strcmp(mode, "auto-direct")) choice = -1;
+  if (size > 1) MPI_Bcast(&choice, 1, MPI_INT, 0, comm);
+  const int requested = choice != CG, automatic = choice == AUTO;
+  const int n = set->count, m = NVMCSample > INT_MAX / size ? 0 : NVMCSample * size;
+  const int sample = automatic ? m < n : choice == SAMPLE;
   const int order = sample ? m : n, inner = sample ? n : m;
   const char *reason = NULL;
   /* A forced method retains its existing size guard. Only auto compares
    * arithmetic estimates with the configured CG iteration budget. */
   if (!requested) reason = "default";
-  else if (!automatic && !sample && strcmp(mode, "direct")) reason = "unknown-mode";
-  else if (!SRGramSupported(size))
+  else if (choice < 0) reason = "unknown-mode";
+  else if (!SRGramSupported() || (size > 1 && !sample))
     reason = "unsupported";
   else if (order < 1 || order > inner) reason = "dimensions";
+  else if (size > 1 && ((long long)m * (m + 1LL) > INT_MAX ||
+           (long long)(n / size + (n % size != 0)) * NVMCSample > INT_MAX))
+    reason = "dimensions";
+  else if (size > 1 && automatic && (long long)m * m > (long long)n * NVMCSample)
+    reason = "cost";
   else if (automatic && !SRAutoGramFits(order, inner, sample, limit))
     reason = "cost";
   else if (!SRPositiveShift())
@@ -307,10 +369,10 @@ static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *wor
     reason = SRAttemptGram(set, work, comm, sample);
     if (!reason) return 1;
   } else {
-    SRPackColumns(set, work, NULL);
+    SRPackColumns(set, work, NULL, work->real, set->count);
   }
   if (requested && rank == 0)
-    fprintf(stderr, "SR solver: cg active=%d samples=%d reason=%s\n", n, m, reason);
+    fprintf(stderr, "SR solver: cg active=%d samples=%d reason=%s\n", n, NVMCSample, reason);
   return 0;
 }
 

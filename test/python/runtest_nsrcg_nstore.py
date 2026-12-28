@@ -178,10 +178,7 @@ def stored_solvers(rootdir, refdir, workroot):
     one_iteration = dict(base, DSROptCGTol=1e-30, NSROptCGMaxIter=1,
                          NSRCGFallback=0, NSRCGAbortOnFail=0)
     stored = dict(base, NStore=1, reweight=0)
-    if int(os.environ.get("MVMC_MPI_PROCS", 1)) > 1:
-        fallback("unsupported", one_iteration)
-        fallback("unsupported", stored, "auto-direct")
-        return
+    ranks = int(os.environ.get("MVMC_MPI_PROCS", 1))
 
     # A streaming reference forms the full covariance independently of
     # the packed matrix. Compare the energy moments and every parameter.
@@ -189,15 +186,24 @@ def stored_solvers(rootdir, refdir, workroot):
         name = expected + "_" + mode
         actual, after, report = step(name, settings, cg, mode)
         active = int(before[1])
-        samples = settings["NVMCSample"]
+        samples = ranks * settings["NVMCSample"]
         if (not report or report["method"] != expected or report["active"] != active or
-                report.get("order") != min(active, samples) or
+                report.get("ranks", 1) != ranks or report.get("order") != min(active, samples) or
                 report["residual"] >= active * settings["DSROptCGTol"]):
             raise AssertionError("{}: unexpected solver or residual: {}".format(name, report))
         if compare(name, reference, actual, 1e-9):
             raise AssertionError("{} differs from direct SR".format(name))
         if not cg and compare(name + " SRinfo", before, after, 1e-9):
             raise AssertionError("{} changed direct SR diagnostics".format(name))
+
+    if ranks > 1:
+        fallback("unsupported", stored, "auto-direct")
+        parallel = dict(base, NVMCSample=3)
+        reference, before, _ = step("sample_reference", parallel, 0)
+        for cg, mode in ((1, "sample"), (2, "auto")):
+            solved("sample", parallel, cg, mode, reference, before)
+        fallback("residual", dict(one_iteration, NVMCSample=3))
+        return
 
     for expected, settings in (("sample", dict(base, reweight=1)),
                                ("direct", dict(base, NVMCSample=96))):

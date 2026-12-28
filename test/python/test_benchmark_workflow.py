@@ -97,7 +97,11 @@ class Workflow(BenchmarkCase):
         log.write_text(first + second)
         self.assertEqual(sr_solvers(work), dict(mode="reported", steps=2, max_residual=1e-12,
                                                counts={"sample": 1, "direct/dimensions": 1}))
-        for invalid in ("", second, first.replace("order=8", "order=9"),
+        distributed = first.replace("order=8", "order=16").rstrip() + " ranks=2\n"
+        log.write_text(distributed + second)
+        self.assertEqual(sr_solvers(work)["counts"]["sample"], 1)
+        for invalid in ("", second, distributed.replace("ranks=2", "ranks=3"),
+                        first.replace("order=8", "order=9"),
                         first.replace("1e-12", "nan"), first.replace("samples=8", "samples=4")):
             log.write_text(invalid + second)
             with self.assertRaises(ValueError):
