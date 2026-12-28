@@ -3,7 +3,8 @@ from datetime import date, datetime, timezone
 from statistics import mean
 
 from metadata_schema import ENVIRONMENT, load_unique, record_schema, validate
-from provenance import ROOT, VERSIONS, commit_id, digest, protocol, read, reference_id, require, save
+from provenance import (ROOT, VERSIONS, candidate_settings, commit_id, digest, protocol,
+                        read, reference_id, require, save)
 from results import ARMS, report
 from workloads import generator_id, recipe, standard_input
 
@@ -98,7 +99,11 @@ def public_row(row, block, standard):
 
 def check_record(data, revisions, dependencies):
     plan, names, standard, _ = catalog(data["suite"], data["version"])
-    validate(data, record_schema(names, revisions, dependencies))
+    validate(data, record_schema(names, revisions, dependencies, data["schema"]))
+    if data["schema"] == 2:
+        options = data["candidate_options"]
+        require(options and options == sorted(options), "Missing or unordered candidate options")
+        candidate_settings(options)
     end = datetime.strptime(data["finished_utc"], "%Y-%m-%dT%H:%M:%SZ")
     require(date.fromisoformat(data["date"]) <= end.date(), "Inconsistent measurement dates")
     require(digest(plan) == data["recipe"], "Unrecognized workload definition")
@@ -130,8 +135,6 @@ def check_record(data, revisions, dependencies):
 
 def archive(directory, approved_base, approved_candidate, history=HISTORY):
     result = report(directory, approved_candidate)
-    require(not result.get("candidate_options"),
-            "Experimental solver options cannot represent default performance")
     require("reused" not in result, "Public results require contemporaneous measurements")
     plan = load_unique(directory / "plan.json")
     revisions = [commit_id(approved_base), commit_id(approved_candidate)]
@@ -159,6 +162,8 @@ def archive(directory, approved_base, approved_candidate, history=HISTORY):
                   memory_budget=policy["relative_memory_budget"], atol=policy["absolute_tolerance"],
                   rtol=policy["relative_tolerance"],
                   rows=[public_row(row, cases.get(row["name"], {}), standard) for row in result["cases"]])
+    if result.get("candidate_options"):
+        record.update(schema=2, candidate_options=result["candidate_options"])
     check_record(record, revisions, dependencies)
     records = list(archived(history))
     for block in cases.values():

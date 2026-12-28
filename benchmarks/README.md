@@ -134,9 +134,9 @@ python3 benchmarks/bench.py run standard --reuse-upstream paired-standard \
 
 The harness rejects ambient settings for these four switches. It records
 the requests in the plan, candidate trials and report. Input generation
-and the control run use the defaults. These experiments are diagnostic.
-Keep them separate from published default performance. Inspect solver
-diagnostics for actual use and fallbacks before attributing a speedup.
+and the control run use the defaults. Fresh paired records with options have a separate schema and table.
+They never count toward default coverage. Inspect solver diagnostics for
+actual use and fallbacks before attributing a speedup.
 
 | Option | Standalone setting | Applicability |
 |---|---|---|

@@ -191,6 +191,11 @@ class Protocol(unittest.TestCase):
         self.assertEqual(primary, [current])
         self.assertFalse(history)
         self.assertEqual(state["standard"], "measured")
+        variant = record(3)
+        variant[1]["candidate_options"] = ["reuse", "spin"]
+        active, _, coverage, _ = select_results([variant], target, policy)
+        self.assertEqual((active, coverage["standard"]), ([variant], "not measured"))
+        self.assertEqual(select_results([variant, current], target, policy)[0], [current, variant])
         failed = record(2, status="invalid")
         primary, _, state, history = select_results([failed, current, *other], target, policy)
         self.assertEqual(primary, [failed])

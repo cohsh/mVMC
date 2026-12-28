@@ -121,7 +121,8 @@ def select_results(records, target, policy):
         elif not measured:
             continue
         bucket = current if measured else history
-        key = (data["suite"], data["environment"], data["reference"], data["base"]["revision"])
+        key = (data["suite"], data["environment"], data["reference"], data["base"]["revision"],
+               tuple(data.get("candidate_options", [])))
         if key in bucket:
             previous = bucket[key][1]["finished_utc"]
             require(previous != data["finished_utc"], "Ambiguous measurement order")
@@ -136,14 +137,20 @@ def select_results(records, target, policy):
             supplementary.append((file, data))
     coverage = {}
     for suite in ("standard", "smoke", "large", "scaling"):
-        runs = [d for _, d in primary if d["suite"] == suite]
+        runs = [d for _, d in primary if d["suite"] == suite and not d.get("candidate_options")]
         complete = all(d["rows"] and all(r["status"] != "invalid" for r in d["rows"]) for d in runs)
         coverage[suite] = "not measured" if not runs else "measured" if complete else "incomplete"
-    primary.sort(key=lambda item: item[1]["suite"] != "standard")
+    primary.sort(key=lambda item: (item[1]["suite"] != "standard",
+                                   bool(item[1].get("candidate_options"))))
     # Older direct trials stay visible for other machines. They supply no coverage.
     previous = [entry for key, entry in history.items() if key not in current]
     previous.sort(key=lambda x: x[1]["finished_utc"], reverse=True)
     return primary, supplementary, coverage, previous
+
+
+def option_label(record):
+    options = record.get("candidate_options")
+    return " · Requested on fork **" + ", ".join(options) + "**" if options else ""
 
 
 def caption(record, env, filename, archived):
@@ -151,7 +158,7 @@ def caption(record, env, filename, archived):
     role = "Historical · " if archived else ""
     control = "Upstream 1.5.0" if record["reference"] == "upstream" else record["reference"].title()
     return (f"{environment_text(record, env)}\n\n"
-            f"{role}**{record['suite'].title()} {record['version']}** · {record['date']} UTC · "
+            f"{role}**{record['suite'].title()} {record['version']}**{option_label(record)} · {record['date']} UTC · "
             f"{control} [{a[:10]}]({REPO}/commit/{a}) → "
             f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "
             f"[Data](docs/data/{filename})")
@@ -247,7 +254,7 @@ def detailed(records, active, environments):
         env_id = d["environment"]
         machine = device_title(d, environments[env_id])
         decision = STATUS[combine([r["status"] for r in d["rows"]])]
-        history.append(f"- [{d['finished_utc']} · {d['suite']} {d['version']} · {d['reference']} · "
+        history.append(f"- [{d['finished_utc']} · {d['suite']} {d['version']} · {d['reference']}{option_label(d)} · "
                        f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file}) "
                        f"· [{machine}](docs/data/environments/{env_id}.json) — {decision}")
     lines = ["## Timing variability and memory", "",
@@ -326,6 +333,10 @@ def render(candidate_id, repo, extra_revisions=()):
     direct = list(describe(primary + previous))
     controls = list(describe(supplementary))
     tables = [tables_for(direct)] if direct else []
+    if any(record.get("candidate_options") for _, _, record in direct + controls):
+        tables.append("[Experimental options](benchmarks/README.md#isolate-an-experimental-algorithm) "
+                      "apply only to eligible cases. Unmarked tables use defaults. "
+                      "Coverage counts default runs only.")
     missing = [f"{s} ({state})" for s, state in coverage.items() if state != "measured"]
     if missing:
         tables.append(f"Upstream coverage for [{target[:10]}]({REPO}/commit/{target}) — " +
