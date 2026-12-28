@@ -66,8 +66,11 @@ share a node, inspect CPU binding if unrelated tests time out together.
   a disconnected environment. Record the effective options.
 - If `MVMC_GC_REFINEMENT=ON` fails, check both development headers and both
   libraries for GMP and MPFR on the build node. Login and compute nodes may
-  differ. With AUTO, record the detected backend. Use `--refinement` when
-  verifying a build that should include the refinement tests.
+  differ. With AUTO, record the detected backend. For a build expected to
+  include refinement, add `--refinement on` for MPI or `--refinement off`
+  for serial. Both use the [CI inventory check](../../test/python/check_gc_refinement_inventory.py).
+  The argument selects the expected MPI configuration. It does not toggle
+  refinement or select additional tests to execute.
 - If single-process MPI initialization fails but launched ranks work, compare
   MPI runtime versions, the launcher's allocation integration, singleton
   support and the accessibility and length of the temporary directory.

@@ -5,22 +5,18 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "test/python"))
+from check_gc_refinement_inventory import (
+    check_refinement, enabled_properties, parse_inventory, properties,
+)
 
 
 def inventory(directory):
     if not (directory / "CTestTestfile.cmake").is_file():
         raise ValueError(f"Expected a configured top-level testing build in {directory}")
     raw = subprocess.check_output(["ctest", "--show-only=json-v1"], cwd=str(directory))
-    records = json.loads(raw)["tests"]
-    tests = {test["name"]: test for test in records}
-    if len(tests) != len(records):
-        raise ValueError(f"Ambiguous CTest names in {directory}")
-    return tests, raw
-
-
-def properties(test):
-    return {p["name"]: p["value"] for p in test.get("properties", [])}
+    return parse_inventory(raw)
 
 
 def mpi_selection(tests, serial):
@@ -61,31 +57,23 @@ def main():
         parser.error("Specify test names or --mpi-against")
     directory = args.build.resolve()
     names = list(dict.fromkeys(args.tests))
-    try:
-        tests, raw = inventory(directory)
-        if args.mpi_against:
-            serial, _ = inventory(args.mpi_against.resolve())
-            names = sorted(set(names).union(mpi_selection(tests, serial)))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        parser.error(str(error))
     stream = sys.stderr if args.json else sys.stdout
-    if args.refinement:
-        checker = Path(__file__).resolve().parents[3] / "test/python/check_gc_refinement_inventory.py"
-        with tempfile.TemporaryDirectory(dir=str(directory)) as tmp:
-            manifest = Path(tmp) / "inventory.json"
-            manifest.write_bytes(raw)
-            subprocess.check_call([sys.executable, str(checker), str(manifest),
-                                   "--mpi", args.refinement], stdout=stream)
     selected = []
-    for name in names:
-        test = tests.get(name)
-        if test is None:
-            parser.error("Test is absent: " + name)
-        props = properties(test)
-        if props.get("DISABLED") or not test.get("command"):
-            parser.error("Disabled or missing executable: " + name)
-        selected.append(dict(name=name, labels=props.get("LABELS", []),
-                             processors=props.get("PROCESSORS", 1)))
+    try:
+        tests = inventory(directory)
+        if args.mpi_against:
+            serial = inventory(args.mpi_against.resolve())
+            names = sorted(set(names).union(mpi_selection(tests, serial)))
+        if args.refinement:
+            print(check_refinement(tests, args.refinement), file=stream)
+        for name in names:
+            if name not in tests:
+                raise ValueError("Test is absent: " + name)
+            props = enabled_properties(tests[name])
+            selected.append(dict(name=name, labels=props.get("LABELS", []),
+                                 processors=props.get("PROCESSORS", 1)))
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
     if args.json:
         print(json.dumps(dict(count=len(selected), tests=selected)))
     else:
