@@ -579,6 +579,28 @@ between-chain scatter. A single budget cannot identify the earliest
 stopping time. The diagnostic cannot enter a fixed-work study or archive.
 The regular timing suites continue to require matched numerical outputs.
 
+For the [8×8 solver sources](https://github.com/cohsh/mVMC/tree/7e9f3dbdc3de9e036ebb0b64df7c9c97c3ddab02)
+and the [v2 CPU setup](../docs/data/2026-12-28-large-3da7ba6b5b86ffca.json),
+the diagnostic gave the following standard errors across 12 replica means.
+The density column refers to $n_{0\uparrow}n_{1\uparrow}$.
+
+| Sampler | Samples per seed | Energy SE | Green function SE | Density SE | Mean density correlation |
+|---|---:|---:|---:|---:|---:|
+| Upstream 1.5.0 | 1,024 | 0.2954 | 0.00571 | 0.11853 | 0.50122 |
+| Fork with charge inversion | 1,024 | 0.2829 | 0.00211 | 0.00742 | 0.76774 |
+| Independent check with inversion and streaming | 4,096 | 0.1390 | 0.00112 | 0.00466 | 0.75513 |
+
+The fork accepted 598 of 7,342 nonidentity proposals in the first scored
+round. The upstream density estimate missed the target and showed excess
+between-chain scatter. Its apparent mean is unreliable. No speedup at
+matched density precision can be inferred.
+
+For the independent check, add 95,028 to each replica seed, keep 128 bins,
+set `NVMCSample=32` and enable both switches on the same initial state.
+The two inversion estimates of the density correlation differ by 1.44
+combined standard errors. This check concerns sampling of one trial state.
+It does not bound the variational bias or prove equilibration.
+
 ## Maintain the public record
 
 Keep raw outputs, deployment settings and local paths out of the public
