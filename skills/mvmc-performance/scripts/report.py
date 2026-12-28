@@ -18,6 +18,25 @@ def positive(value, field, integer=False):
     return value
 
 
+def precision_cost(seconds, se, target):
+    """Estimate the serial cost of independent repetitions at a target SE."""
+    positive(seconds, "elapsed time")
+    positive(target, "target standard error")
+    if se is None:
+        return dict(seconds_times_se_squared=None, projected_seconds=None)
+    positive(se, "standard error")
+    return dict(seconds_times_se_squared=seconds * se**2,
+                projected_seconds=seconds * (se / target)**2)
+
+
+def elapsed_ratio(first, current, same_binary_fixed_work=False):
+    """Only attribute speedup to workers for a single, fixed-work binary."""
+    speedup = first["wall_seconds"] / current["wall_seconds"]
+    efficiency = (speedup * first["workers"] / current["workers"]
+                  if same_binary_fixed_work else None)
+    return dict(speedup=speedup, parallel_efficiency=efficiency)
+
+
 def summarize(base, case, target, paths):
     ranks = positive(case["ranks"], "MPI ranks", True)
     threads = positive(case["threads"], "threads per rank", True)
@@ -40,11 +59,8 @@ def summarize(base, case, target, paths):
     result = dict(name=case["name"], ranks=ranks, threads=threads,
                   workers=ranks * threads, replicas=stats, seeds=seeds,
                   wall_seconds=seconds, median_seconds=statistics.median(times),
-                  max_local_rss_bytes=max(memory), seconds_times_se_squared=None,
-                  projected_seconds=None, speedup=None, parallel_efficiency=None)
-    if se is not None:
-        result.update(seconds_times_se_squared=seconds*se**2,
-                      projected_seconds=seconds*(se/target)**2)
+                  max_local_rss_bytes=max(memory), speedup=None, parallel_efficiency=None,
+                  **precision_cost(seconds, se, target))
     return result
 
 
@@ -74,11 +90,10 @@ def compare(manifest, target):
                 run["replicas"].update(status="inconclusive", se=None)
     else:
         for run, case in zip(runs, spec["cases"]):
-            run["speedup"] = first["wall_seconds"] / run["wall_seconds"]
-            # Strong scaling only applies to the same executable and work.
-            if (case.get("binary_id") and case["binary_id"] == spec["cases"][0].get("binary_id")
-                    and spec.get("fixed_work") is True):
-                run["parallel_efficiency"] = run["speedup"] * first["workers"] / run["workers"]
+            matched = (case.get("binary_id") and
+                       case["binary_id"] == spec["cases"][0].get("binary_id") and
+                       spec.get("fixed_work") is True)
+            run.update(elapsed_ratio(first, run, matched))
     return dict(status="inconclusive" if reasons else "estimated",
                 reasons=sorted(set(reasons)), workload=spec["workload"],
                 samples_per_replica=spec["samples_per_replica"],
