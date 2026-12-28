@@ -27,8 +27,9 @@ ordinary optimization use `NVMCCalMode=0`. Set the averaging window
 From the repository root, point `BUILD_DIR` at a completed test build.
 
 ```sh
-ctest --test-dir "${BUILD_DIR:-build}" --output-on-failure --no-tests=error \
-  -R '^(HubbardChain_DiagCG|NSRCG_NStore_Compare|SRCG_NoActiveParameter_DiagCut|SR_DirectSolver_ExitStatus)$'
+python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
+  HubbardChain_DiagCG NSRCG_NStore_Compare \
+  SRCG_NoActiveParameter_DiagCut SR_DirectSolver_ExitStatus --run
 ```
 
 The [six-site pair of inputs](../../test/python/data/HubbardChain_DiagCG)

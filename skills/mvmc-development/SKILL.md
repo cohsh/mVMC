@@ -28,10 +28,11 @@ the test depends on its independence.
 ## Work a discrepancy backwards
 
 For a Pfaffian discrepancy, start with the existing partial-singularity
-fixture and the full-skew recovery test. From a configured test build run
+fixture and the full-skew recovery test. From the source root, select both tests in a configured build.
 
 ```sh
-ctest -V --no-tests=error -R '^(ClassicPfaffianLegacyExecutionAB_Unit|FullSkewRecovery_Unit)$'
+python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
+  ClassicPfaffianLegacyExecutionAB_Unit FullSkewRecovery_Unit --run
 ```
 
 Compare the strict inverse status with `RebuildCanonicalRange` in

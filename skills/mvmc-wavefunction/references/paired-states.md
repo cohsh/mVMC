@@ -66,9 +66,6 @@ examples and the exact cancellation at the vacuum boundary. Run from the
 repository root with `MVMC_BUILD` set to the test-enabled build directory.
 
 ```sh
-(
-  cd "${MVMC_BUILD:?}" || exit 1
-  ctest --output-on-failure --no-tests=error \
-    -R '^(GC_AntiPair_Sample|GC_MP_Sample|GC_MP_Vacuum_K)$'
-)
+python3 skills/mvmc-build/scripts/check_build.py "${MVMC_BUILD:?}" \
+  GC_AntiPair_Sample GC_MP_Sample GC_MP_Vacuum_K --run
 ```

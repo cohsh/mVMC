@@ -40,11 +40,8 @@ definition counts, projection parser and restart handling. Inspect the CTest
 inventory for missing or disabled cases before interpreting the result.
 
 ```sh
-(
-  cd "${MVMC_BUILD:?}" || exit 1
-  ctest --output-on-failure --no-tests=error \
-    -R '^(GC_AP_StdFaceExample|Expert_Definition_Counts|ProjectionParserContract|TextRestart_Records)$'
-)
+python3 skills/mvmc-build/scripts/check_build.py "${MVMC_BUILD:?}" \
+  GC_AP_StdFaceExample Expert_Definition_Counts ProjectionParserContract TextRestart_Records --run
 ```
 
 These fixtures test the reader and generator. A new research input still

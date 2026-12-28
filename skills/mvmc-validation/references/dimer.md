@@ -49,12 +49,14 @@ existing destination returns 2. Retain such runs in the record of attempts.
 ## Distinguish a singular projection term from a node
 
 Run the [projected dimer regression](../../../test/python/runtest_projected_dimer.py)
-with a testing build. Inspect the test inventory for active MPI cases.
+from the repository root. Run the first command with a test build.
+Use the second only with MPI enabled.
 
 ```sh
-ctest --test-dir build -N -R 'ProjectedDimer|Canonical_SP_SlaterDiff|ClassicPfaffianLegacyExecutionAB'
-ctest --test-dir build --output-on-failure --no-tests=error \
-    -R 'ProjectedDimer|Canonical_SP_SlaterDiff|ClassicPfaffianLegacyExecutionAB'
+check=skills/mvmc-build/scripts/check_build.py
+python3 "$check" build ProjectedDimer_np1 ClassicPfaffianLegacyExecutionAB_Unit \
+  Canonical_SP_SlaterDiff_PFONLY_omp1 Canonical_SP_SlaterDiff_PFONLY_omp4 --run
+python3 "$check" build-mpi ProjectedDimer_np2_mpi ProjectedDimer_np4_mpi --run
 ```
 
 For one up and one down electron, each component Pfaffian equals one entry

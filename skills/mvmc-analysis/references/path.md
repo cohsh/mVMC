@@ -13,7 +13,8 @@ generates a small measurement and runs the transform. Its random initial
 parameters and short sampling schedule serve only to check the workflow.
 
 ```sh
-ctest --test-dir build --output-on-failure --no-tests=error -R '^Greenr2k_(Tool|TwistedBoundary)$'
+python3 skills/mvmc-build/scripts/check_build.py build \
+  Greenr2k_Tool Greenr2k_TwistedBoundary --run
 run=build/test/python/work/Greenr2k_Tool/normal
 python3 skills/mvmc-analysis/scripts/check_example.py "$run/output"
 python3 skills/mvmc-analysis/scripts/extract.py corr "$run/output/zvo_corr.dat" \
