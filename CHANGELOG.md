@@ -1,5 +1,43 @@
 # Changelog
 
+## Second stable update to the C solver (2026-12-28)
+
+The fork retains the upstream mVMC 1.5.0 version number. The
+[previous stable revision](https://github.com/cohsh/mVMC/commit/17be5b8b3abca1af9c85403f6a386725fd7bfe71)
+remains available for comparisons.
+
+### Solver changes
+
+- Real stochastic reconfiguration (SR) packs derivative columns on demand
+  and forms only the triangle used by the Cholesky solver. The default
+  choice between direct SR and SR-CG still follows the input.
+- Real fixed-spin transfer energies can accumulate only the changed
+  correlation factors, in parameter order. This optimization applies to
+  large parameter tables without doublon–holon factors.
+- The [experimental options](benchmarks/README.md#isolate-an-experimental-algorithm)
+  include spin quadrature compression, determinant reduction, repeated
+  state reuse and streaming measurement. Each has separate eligibility
+  checks. Repeated visits retain their full statistical weight.
+
+### Trying sample-space SR
+
+Set `MVMC_SR_SOLVER=auto-direct` to try the
+[sample-space solver](benchmarks/README.md#stored-sr-columns) with
+`NSRCG=0` and `NStore=1`. Eligible real, single-rank calculations require
+a positive shift and at least twice as many active parameters as samples.
+The solver checks the residual in the original equation. A rejected
+step falls back to dense SR, so allow enough memory for that solve.
+
+### Verification
+
+The [analytic dimer and trajectory checks](benchmarks/SAMPLE_SR.md)
+separate numerical agreement from optimization convergence. The
+[fixed benchmarks](benchmarks/README.md) now support paired measurements,
+restarts and reuse of matching upstream controls. The
+[results](BENCHMARKS.md) show the latest direct comparisons, including
+slowdowns. Fixed-step timings alone cannot establish time to a target
+statistical precision.
+
 ## First stable update to the C solver
 
 This fork retains the upstream mVMC 1.5.0 version number. Record the Git
