@@ -187,6 +187,12 @@ def stored_solvers(rootdir, refdir, workroot):
     # Six samples pass the original dimension and iteration guards. The
     # two Woodbury products and residual check exceed this short CG budget.
     fallback("cost", dict(one_iteration, NSROptCGMaxIter=4), mode="auto")
+    # The alternate solver reuses the column matrix, but its first update
+    # must still start from zero after a failed unpreconditioned solve.
+    scaled, _, _ = step("scaled", one_iteration, 2)
+    retry, _, _ = step("retry", dict(one_iteration, NSRCGFallback=1), 1)
+    if compare("CG retry", scaled, retry, 1e-12):
+        raise AssertionError("Diagonal CG retry differs from a fresh attempt")
 
 
 def main():

@@ -24,7 +24,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
   #define fn_Rescale4SRCG Rescale4SRCG_real
   
   #define fn_StochasticOptCG StochasticOptCG_real
-  #define fn_StochasticOptCG_Init StochasticOptCG_Init_real
   #define fn_StochasticOptCG_Main StochasticOptCG_Main_real
   #define fn_operate_by_S operate_by_S_real
   #define fn_print_Smat_stderr print_Smat_stderr_real
@@ -35,7 +34,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
   #define fn_Rescale4SRCG Rescale4SRCG_fcmp
   
   #define fn_StochasticOptCG StochasticOptCG_fcmp
-  #define fn_StochasticOptCG_Init StochasticOptCG_Init_fcmp
   #define fn_StochasticOptCG_Main StochasticOptCG_Main_fcmp
   #define fn_operate_by_S operate_by_S_fcmp
   #define fn_print_Smat_stderr print_Smat_stderr_fcmp
@@ -45,7 +43,6 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #endif
 
 int fn_StochasticOptCG(MPI_Comm comm);
-void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SRCGWorkspace *work);
 int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm, int scaled);
 int fn_operate_by_S(const int nSmat, double *x, double *z, const SRCGWorkspace *work, MPI_Comm comm);
 void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm);
@@ -91,7 +88,6 @@ int fn_StochasticOptCG(MPI_Comm comm) {
 
   const SRActiveSet set = SRSelectParameters(sDiagElm, 2 / OFFSET);
   const int nSmat = set.count;
-  int *const smatToParaIdx = set.slots;
   free(sDiagElm);
   StopTimer(50);
   if (SRSkipEmpty(&set, rank))
@@ -99,17 +95,18 @@ int fn_StochasticOptCG(MPI_Comm comm) {
   StartTimer(51);
 
   const SRCGWorkspace work = SRCGAllocate(nSmat, USE_IMAG);
-  fn_StochasticOptCG_Init(nSmat, smatToParaIdx, &work);
+  SRInitMoments(&set, &work);
   max_iter = (NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat);
   solver_name = useDiagScale ? "CG-diag" : "CG";
   alt_solver_name = useDiagScale ? "CG" : "CG-diag";
 
+  const int solved = SRPrepareStoredSolve(&set, &work, comm, rank, size, max_iter);
 #ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
   fn_print_Smat_stderr(nSmat, &work, comm);
   abort();
 #endif
 
-  if (!SRTryStoredSolve(&set, &work, comm, rank, size, max_iter))
+  if (!solved)
     info = fn_StochasticOptCG_Main(nSmat, &work, comm, useDiagScale);
   if (info < 0) {
     fallback_iter = -info - 1;
@@ -133,7 +130,6 @@ int fn_StochasticOptCG(MPI_Comm comm) {
                 "warning: fallback from SR-%s to SR-%s.\n",
                 solver_name, alt_solver_name);
       }
-      fn_StochasticOptCG_Init(nSmat, smatToParaIdx, &work);
       alt_info = fn_StochasticOptCG_Main(nSmat, &work, comm, !useDiagScale);
       if (rank == 0 && alt_info >= 0) {
         fprintf(stderr,
@@ -194,6 +190,9 @@ int fn_StochasticOptCG_Main(int nSmat, const SRCGWorkspace *work, MPI_Comm comm,
   double *x = work->x, *g = work->g, *q = work->q, *d = work->d, *r = work->r;
   const int limit = NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat;
   const double threshold = SRCGThreshold(nSmat);
+  /* CG writes every other scratch vector before reading it. Neither
+   * attempt changes the packed columns, the moments or the RHS. */
+  memset(x, 0, (size_t)nSmat * sizeof(*x));
   if (scaled) fn_operate_by_S(nSmat, x, r, work, comm);
 #pragma omp parallel for
   for (int i = 0; i < nSmat; ++i) {
@@ -297,43 +296,6 @@ int fn_operate_by_S(int nSmat, double *x, double *z, const SRCGWorkspace *work, 
   StopTimer(53);
 
   return info;
-}
-
-void fn_StochasticOptCG_Init(const int nSmat, int *const smatToParaIdx, const SRCGWorkspace *work) {
-  int si,pi;
-
-  double *g = work->g, *sdiag = work->diagonal, *stcO = work->mean;
-
-#ifdef _DEBUG_STCOPT_CG
-  fprintf(stderr, "DEBUG in %s (%d): Start stcOptCG_Init\n", __FILE__, __LINE__);
-#endif
-  
-  /* Clear the complete workspace when retrying with the alternate solver. */
-#pragma omp parallel for
-  for (size_t k = 0; k < work->count; ++k) work->x[k] = 0.0;
-  SRPackColumns(nSmat, smatToParaIdx, work);
-
-  /* calculate the energy gradient * (-dt) */
-  /* energy gradient = 2.0*( HO[i+1] - H * O[i+1]) */
-  #pragma omp parallel for default(shared) private(si,pi)
-  #pragma loop noalias
-  for(si=0;si<nSmat;++si) {
-    pi = smatToParaIdx[si];
-    
-    stcO[si] = SRDirectMoment(pi + OFFSET);
-    g[si] = SRDirectRHS(pi * (2 / OFFSET), -DSROptStepDt);
-    sdiag[si] = SRStoredVariance(pi + OFFSET);
-  }
-
-#ifdef _DEBUG_STCOPT_CG
-  for(int i=0; i<nSmat; ++i){
-    fprintf(stderr, "%lg\n", g[i]);
-  }
-
-  fprintf(stderr, "DEBUG in %s (%d): End stcOptCG_Init\n", __FILE__, __LINE__);
-#endif
-
-  return;
 }
 
 void fn_print_Smat_stderr(const int nSmat, const SRCGWorkspace *work, MPI_Comm comm){
@@ -470,7 +432,6 @@ void fn_Rescale4SRCG(MPI_Comm comm) {
 #undef fn_Rescale4SRCG
 
 #undef fn_StochasticOptCG
-#undef fn_StochasticOptCG_Init
 #undef fn_StochasticOptCG_Main
 #undef fn_operate_by_S
 #undef fn_print_Smat_stderr

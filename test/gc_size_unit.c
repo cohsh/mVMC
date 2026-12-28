@@ -54,6 +54,13 @@ static int check_boundaries(void) {
       cmp.yReal - cmp.imag != 1073741824ULL ||
       cmp.partialSum - cmp.yImag != 65536) return 1;
 
+  /* Real Gram storage ends immediately before the row scales. In
+   * sample space the projected RHS must stay outside that interval. */
+  const SRCGLayout sample = SRCGWorkspaceLayout(12, 6, 0);
+  const SRCGLayout direct = SRCGWorkspaceLayout(6, 18, 0);
+  if (sample.partialSum != sample.yReal + 6 || sample.partialSum + 36 != sample.r ||
+      direct.yReal + 36 != direct.r) return 1;
+
   /* A 6 by 48 matrix fits either orientation. Four CG iterations pay
    * for a parameter solve but not the two additional Woodbury products. */
   if (!SRAutoGramFits(6, 48, 0, 4) || SRAutoGramFits(6, 48, 1, 4) ||

@@ -72,28 +72,49 @@ static void SRCGSubtractProduct(int n, const SRCGWorkspace *work) {
   for (int i = 0; i < n; ++i) work->r[i] = work->g[i] - work->r[i];
 }
 
-/* Keep the measured columns intact so any solver can reconstruct the
- * original operator for residual checks and retries. */
-static void SRPackColumns(int n, const int *slots, const SRCGWorkspace *work) {
+/* These vectors and the measured columns are immutable across attempts. */
+static void SRInitMoments(const SRActiveSet *set, const SRCGWorkspace *work) {
+#pragma omp parallel for
+  for (int i = 0; i < set->count; ++i) {
+    const int slot = set->slots[i] * set->stride;
+    const int row = SRDirectRow(slot);
+    work->mean[i] = SRDirectMoment(row);
+    work->g[i] = SRDirectRHS(slot, -DSROptStepDt);
+    work->diagonal[i] = SRStoredVariance(row);
+  }
+#ifdef _DEBUG_STCOPT_CG
+  for (int i = 0; i < set->count; ++i) fprintf(stderr, "%lg\n", work->g[i]);
+#endif
+}
+
+/* Gather either the original columns or the centered, scaled real matrix
+ * directly from the stored derivatives. Keep the sample order unchanged. */
+static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
+                          const double *scale) {
+  const int n = set->count;
   const int rows = SRRows(), offset = work->imag ? 2 : 1;
+  const double invNorm = scale ? 1.0 / sqrt(creal(Wc)) : 0.0;
 #pragma omp parallel for
   for (int j = 0; j < NVMCSample; ++j) {
     const size_t dest = (size_t)j * n;
     const size_t source = (size_t)j * rows + offset;
+    const double sqrtw = scale ? SROptO_Store_real[(size_t)j * rows] : 0.0;
     for (int i = 0; i < n; ++i) {
-      const size_t index = source + slots[i];
+      const size_t index = source + set->slots[i];
       if (work->imag) {
         work->real[dest + i] = creal(SROptO_Store[index]);
         work->imag[dest + i] = cimag(SROptO_Store[index]);
       } else {
-        work->real[dest + i] = SROptO_Store_real[index];
+        const double value = SROptO_Store_real[index];
+        work->real[dest + i] = scale ? (value - sqrtw * work->mean[i]) * invNorm * scale[i]
+                                     : value;
       }
     }
   }
 }
 
-static int SRTryStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
-                            MPI_Comm comm, int rank, int size, int limit);
+static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
+                                MPI_Comm comm, int rank, int size, int limit);
 
 static double SRCGQuotient(double numerator, double denominator) {
   if (!isfinite(numerator) || !isfinite(denominator) || fabs(denominator) < 1.0e-20)
@@ -152,12 +173,12 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
  * Then (D + A A^T) x = g gives x = D^(-1/2) (I + B B^T)^(-1) h.
  * In sample space use h - B (I + B^T B)^(-1) B^T h for the inner
  * solution. Both forms require a strictly positive shift on every row.
- * Reuse CG's packed matrix for B and its search direction for D^(-1/2). */
-static const char *SRSolveGram(int n, int m, int sample, const SRCGWorkspace *work) {
+ * Reuse CG's packed matrix for B and its residual vector for D^(-1/2). */
+static const char *SRSolveGram(const SRActiveSet *set, int sample, const SRCGWorkspace *work) {
+  const int n = set->count, m = NVMCSample;
   const int order = sample ? m : n, inner = sample ? n : m, inc = 1;
   const double one = 1.0, zero = 0.0, minus = -1.0;
-  const double invNorm = 1.0 / sqrt(creal(Wc));
-  double *b = work->real, *x = work->x, *scale = work->d;
+  double *b = work->real, *x = work->x, *scale = work->r;
   for (int i = 0; i < n; ++i) {
     const double shift = SRDiagonalShift(work->diagonal[i]);
     if (!isfinite(shift) || shift <= 0.0) return "diagonal";
@@ -165,18 +186,17 @@ static const char *SRSolveGram(int n, int m, int sample, const SRCGWorkspace *wo
     x[i] = work->g[i] * scale[i];
     if (!isfinite(x[i])) return "rhs";
   }
-  const int rows = SRRows();
-#pragma omp parallel for
-  for (int j = 0; j < m; ++j) {
-    const double sqrtw = SROptO_Store_real[(size_t)j * rows];
-    double *column = b + (size_t)j * n;
-    for (int i = 0; i < n; ++i)
-      column[i] = (column[i] - sqrtw * work->mean[i]) * invNorm * scale[i];
-  }
-
   const size_t count = GCCheckedMulSize(order, order);
-  double *gram = malloc(GCCheckedMulSize(count, sizeof(*gram)));
-  if (!gram) return "allocation";
+  /* partialSum, q and d are dead until the true residual check. The
+   * parameter solve also leaves yReal unused. Both spans end at scale. */
+  double *gram = sample ? work->partialSum : work->yReal;
+  double *allocation = NULL;
+  if (count > (size_t)(scale - gram)) {
+    allocation = malloc(GCCheckedMulSize(count, sizeof(*allocation)));
+    if (!allocation) return "allocation";
+    gram = allocation;
+  }
+  SRPackColumns(set, work, scale);
   /* SRSolvePositive reads only the upper triangle. */
   M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &n, &zero, gram, &order);
   double *rhs = sample ? work->yReal : x;
@@ -186,12 +206,12 @@ static const char *SRSolveGram(int n, int m, int sample, const SRCGWorkspace *wo
     double *diagonal = gram + (size_t)j * order + j;
     *diagonal += 1.0;
     if (!isfinite(*diagonal) || !isfinite(rhs[j])) {
-      free(gram);
+      free(allocation);
       return "gram";
     }
   }
   const int info = SRSolvePositive(order, gram, rhs);
-  free(gram);
+  free(allocation);
   if (info) return "factorization";
   if (sample)
     M_DGEMV("N", &n, &m, &minus, b, &n, rhs, &inc, &one, x, &inc);
@@ -219,18 +239,21 @@ static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
   return isfinite(delta) && fabs(delta) < threshold;
 }
 
-static int SRTryStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
-                            MPI_Comm comm, int rank, int size, int limit) {
+/* Prepare the original operator once, whether used by the residual check,
+ * by CG, or by both. Return one only for an accepted dense update. */
+static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
+                                MPI_Comm comm, int rank, int size, int limit) {
   const char *mode = getenv("MVMC_SR_SOLVER");
-  if (!mode || !*mode || !strcmp(mode, "cg")) return 0;
+  const int requested = mode && *mode && strcmp(mode, "cg");
   const int n = set->count, m = NVMCSample;
-  const int automatic = !strcmp(mode, "auto");
-  const int sample = automatic ? m < n : !strcmp(mode, "sample");
+  const int automatic = requested && !strcmp(mode, "auto");
+  const int sample = automatic ? m < n : requested && !strcmp(mode, "sample");
   const int order = sample ? m : n, inner = sample ? n : m;
   const char *reason = NULL;
   /* A forced method retains its existing size guard. Only auto compares
    * arithmetic estimates with the configured CG iteration budget. */
-  if (!automatic && !sample && strcmp(mode, "direct")) reason = "unknown-mode";
+  if (!requested) reason = "default";
+  else if (!automatic && !sample && strcmp(mode, "direct")) reason = "unknown-mode";
   else if (work->imag || FlagGrandCanonical || size != 1 || NSplitSize != 1)
     reason = "unsupported";
   else if (order < 1 || order > inner) reason = "dimensions";
@@ -240,10 +263,13 @@ static int SRTryStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
     reason = "shift";
   else if (!isfinite(creal(Wc)) || creal(Wc) <= 0.0 || cimag(Wc) != 0.0)
     reason = "weight";
-  else {
+  const int attempt = !reason;
+  if (attempt) {
     StartTimer(53);
-    reason = SRSolveGram(n, m, sample, work);
-    SRPackColumns(n, set->slots, work);
+    reason = SRSolveGram(set, sample, work);
+  }
+  SRPackColumns(set, work, NULL);
+  if (attempt) {
     StopTimer(53);
     double residual;
     if (!reason && !SRCheckStoredSolve(n, work, comm, &residual)) reason = "residual";
@@ -252,10 +278,8 @@ static int SRTryStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
               sample ? "sample" : "direct", n, m, order, residual);
       return 1;
     }
-    /* Restore the zero starting point. CG overwrites all other scratch. */
-    for (int i = 0; i < n; ++i) work->x[i] = 0.0;
   }
-  if (rank == 0)
+  if (requested && rank == 0)
     fprintf(stderr, "SR solver: cg active=%d samples=%d reason=%s\n", n, m, reason);
   return 0;
 }
