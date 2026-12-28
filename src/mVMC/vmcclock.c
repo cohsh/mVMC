@@ -96,10 +96,14 @@ void OutputTime(int step) {
   }
 }
 
-double BFFSZC2DetailMonotonicSeconds(void) {
+static inline double monotonicSeconds(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC,&ts);
   return ts.tv_sec + ts.tv_nsec*1.0e-9;
+}
+
+double BFFSZC2DetailMonotonicSeconds(void) {
+  return monotonicSeconds();
 }
 
 static unsigned long long BFFSZC2ReuseCensusHash(
@@ -522,26 +526,29 @@ void InitTimer() {
   return;
 }
 
-void StartTimer(int n) {
+static inline double timerSeconds(void) {
 #ifdef _mpi_use
-  TimerStart[n]=MPI_Wtime();
+  return MPI_Wtime();
 #else
-  struct timespec ts;
-  clock_gettime(CLOCK_REALTIME,&ts);
-  TimerStart[n]=ts.tv_sec + ts.tv_nsec*1.0e-9;
+  return monotonicSeconds();
 #endif
-  return;
+}
+
+void StartTimer(int n) {
+  TimerStart[n] = timerSeconds();
 }
 
 void StopTimer(int n) {
-#ifdef _mpi_use
-  Timer[n] += MPI_Wtime() - TimerStart[n];
-#else
-  struct timespec ts;
-  clock_gettime(CLOCK_REALTIME,&ts);
-  Timer[n] += ts.tv_sec + ts.tv_nsec*1.0e-9 - TimerStart[n];
-#endif
-  return;
+  Timer[n] += timerSeconds() - TimerStart[n];
+}
+
+/* Adjacent phases share one clock reading, including nested timers
+ * starting at the same boundary. */
+static inline double advanceTimer(int previous, int next) {
+  const double now = timerSeconds();
+  Timer[previous] += now - TimerStart[previous];
+  TimerStart[next] = now;
+  return now;
 }
 
 static void OutputBFProfileCounters(FILE *fp) {

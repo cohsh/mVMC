@@ -229,12 +229,13 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
   CanonicalMove move;
   StartTimer(31);
   const int valid = DrawCanonicalMove(&move, type);
-  StopTimer(31);
-  if (!valid) return;
+  if (!valid) {
+    StopTimer(31);
+    return;
+  }
   const int rows = move.count;
   const int timer = rows == 1 ? 60 : 65;
-  StartTimer(31 + rows);
-  StartTimer(timer);
+  TimerStart[timer] = advanceTimer(31, 31 + rows);
   for (int i = 0; i < rows; ++i) {
     const int from = move.from[i], to = move.to[i], spin = move.spin[i];
     updateEleConfig(move.particle[i], from, to, spin, TmpEleIdx, TmpEleCfg, TmpEleNum);
@@ -242,13 +243,11 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
     if (FlagRBM)
       UpdateRBMCnt(from, to, spin, p->rbm, i ? p->rbm : TmpRBMCnt, TmpEleNum);
   }
-  StopTimer(timer);
-  StartTimer(timer + 1);
+  advanceTimer(timer, timer + 1);
   ProposeCanonicalMove(p, &move);
   const int refresh = CheckClassicTransition(TmpEleIdx, p->start, p->end,
       p->real_mode ? p->pf_real : NULL, p->real_mode ? NULL : p->pf_complex);
-  StopTimer(timer + 1);
-  StartTimer(timer + 2);
+  advanceTimer(timer + 1, timer + 2);
   double complex next = CanonicalLog(p, 1);
   StopTimer(timer + 2);
   if (RequireCompleteMeasurement() &&
