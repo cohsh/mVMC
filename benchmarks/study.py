@@ -7,6 +7,7 @@ from history import catalog, public_row
 from metadata_schema import ID, record_schema, validate
 from observables import agree
 from pages import OBS, fmt, statistics_rows, stats
+from report import elapsed_ratio
 from provenance import digest, require, save
 from results import ARMS, budget, combine, recorded_pairs, recorded_plan, replay
 
@@ -136,8 +137,6 @@ def comparison(run, name, previous=None):
             checks[key + "_check"] = budget(row["base"][metric], row["candidate"][metric],
                                             limit, paired=False)["status"]
         holds = (set(old["holds"]) | set(row["holds"])) - {"noise"}
-        if "unknown" in (data["ranks_observed"], data["threads_observed"]):
-            holds.add("unconfirmed worker count")
         if "inconclusive" in checks.values():
             holds.add("noise")
         data.update(reasons=sorted(holds),
@@ -147,17 +146,30 @@ def comparison(run, name, previous=None):
         return data
     if row["base"]["rss_scope"] != row["candidate"]["rss_scope"]:
         return dict(data, status="invalid", reasons=["different memory scopes"])
+    if not run["cpu_known"]:
+        data["reasons"].append("unidentified CPU")
+    if row["input"] and "unknown" in (data["ranks_observed"], data["threads_observed"]):
+        data["reasons"].append("unconfirmed worker count")
+    provisional = any(note in data["reasons"] for note in ("unidentified CPU", "unconfirmed worker count"))
+    if provisional:
+        data["status"] = "inconclusive"
     before, after, ratio, saved = stats(row)
     data.update(wall_ratio=ratio, memory_reduction=saved, rss_scope=row["candidate"]["rss_scope"],
                 time_check=row["time_check"], memory_check=row["memory_check"],
-                bottleneck=phases(row), precision=[])
-    for side, values in (("before", before), ("after", after)):
+                bottleneck=phases(row), precision=[], provisional=provisional)
+    for side, arm, values in (("before", "base", before), ("after", "candidate", after)):
         data[side] = dict(seconds=values["wall_seconds"], mad=values["wall"]["mad"],
-                          rss_bytes=values["peak_rss"]["median"])
+                          rss_bytes=values["peak_rss"]["median"],
+                          speedup=row[arm]["speedup"], efficiency=row[arm]["efficiency"])
     if not previous:
         data.update(differences=row["differences"], reference_energy=row["reference_energy"])
     for observable, a, b in statistics_rows(row):
-        data["precision"].append(dict(observable=observable, before=a, after=b))
+        ratios = {}
+        for metric in ("measured_seconds", "projected_seconds"):
+            if a[metric] and b[metric]:
+                ratios[metric] = elapsed_ratio(dict(wall_seconds=a[metric]),
+                                               dict(wall_seconds=b[metric]))["speedup"]
+        data["precision"].append(dict(observable=observable, before=a, after=b, ratios=ratios))
     return data
 
 
@@ -191,7 +203,7 @@ def markdown(summary):
               "", "| Runs | Case | Sites | Parameters | Samples | MPI × OMP | Before | After | "
               "Speedup | RSS before | RSS after | Saved | Max abs. Δ | Status |",
               "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
-    precision, timers = [], []
+    precision, timers, scaling = [], [], []
     for row in summary["comparisons"]:
         prefix = f"| {label(row)} | {row['name']} |"
         size = " — | — | — | — |"
@@ -201,6 +213,10 @@ def markdown(summary):
         costs = " — |" * 7
         if "before" in row:
             a, b = row["before"], row["after"]
+            if a["speedup"] is not None and b["speedup"] is not None:
+                scaling.append(prefix + f" {row['ranks']} × {row['threads']} | "
+                               + " | ".join(f"{fmt(x[k])}" for x in (a, b)
+                                            for k in ("speedup", "efficiency")) + " |")
             maximum = max((d["maximum"] for d in row.get("differences", [])), default=None)
             costs = (f" {fmt(a['seconds'])} ± {fmt(a['mad'])} | {fmt(b['seconds'])} ± {fmt(b['mad'])} | "
                      f"{row['wall_ratio']:.3f} | {a['rss_bytes']/2**20:.2f} | "
@@ -217,9 +233,15 @@ def markdown(summary):
                                              "measured_seconds", "projected_seconds")) + " |")
         note = ", ".join([row["status"], *row["reasons"]])
         lines.append(prefix + size + costs + f" {note} |")
+    if scaling:
+        lines += ["", "## Strong scaling", "",
+                  "Each speedup uses that executable's one-worker control. Efficiency is a fraction.",
+                  "", "| Runs | Case | MPI × OMP | Before speedup | Efficiency | After speedup | Efficiency |",
+                  "|---|---|---:|---:|---:|---:|---:|", *scaling]
     lines += ["", "## Regressions", ""]
-    lines += [f"- {label(r)}, {r['name']} — {', '.join(r['metrics'])}." for r in
-              summary["regressions"]] or ["No repeatable budget overrun was recorded."]
+    lines += [f"- {label(r)}, {r['name']} — {', '.join(r['metrics'])}"
+              + (" (provisional, verify placement)." if r["provisional"] else ".")
+              for r in summary["regressions"]] or ["No repeatable budget overrun was recorded."]
     lines += ["", "## Largest recorded phases", "",
               "Rank-zero timers overlap. Main and detail rows are ranked separately by after time.",
               "", "| Runs | Case | Level | Timer | Before (s) | After (s) |", "|---|---|---|---|---:|---:|",
@@ -227,7 +249,7 @@ def markdown(summary):
               "Measured time covers the full set of seeds reaching the target standard error. "
               "Projections assume independent replication and inverse-variance scaling. "
               "A dash indicates insufficient evidence. Only cases with registered targets appear.",
-              "", "| Runs | Case | Observable | Target SE | SE | τ (bins) | Effective bins | "
+              "", "| Runs | Case | Observable | Target SE | SE | Median τ (bins) | Sum of chain ESS (bins) | "
               "Measured (s) | Projected (s) |",
               "|---|---|---|---:|---:|---:|---:|---:|---:|", *precision]
     return "\n".join(lines) + "\n"
@@ -273,8 +295,16 @@ def summarize(directories, out):
         metrics = [k for k in ("time", "memory") if row.get(k + "_check") == "regression"]
         if metrics:
             regressions.append(dict(name=row["name"], run=row["run"], from_run=row["from_run"],
-                                    metrics=metrics))
-    result = dict(schema=1, status=combine([r["status"] for r in info + rows]),
+                                    metrics=metrics, provisional=row["provisional"]))
+    # Index the original rows. Pooling workloads would mix models and controls.
+    profiles = {}
+    for index, row in enumerate(rows):
+        if row["from_run"] is not None or "sites" not in row:
+            continue
+        for key in ("sites", "parameters", "samples", "ranks", "threads"):
+            profiles.setdefault(key, {}).setdefault(str(row[key]), []).append(index)
+    statuses = [r["status"] for r in rows] + ["invalid" for r in info if r["status"] == "invalid"]
+    result = dict(schema=1, status=combine(statuses), profiles=profiles,
                   runs=info, comparisons=rows, regressions=regressions)
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)

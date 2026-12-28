@@ -106,6 +106,11 @@ class Study(BenchmarkCase):
         self.assertEqual(load_unique(self.out / "study.json"), result)
         rows = {(r["from_run"], r["run"]): r for r in result["comparisons"] if r["name"] == self.fixed}
         self.assertEqual(rows[1, 2]["wall_ratio"], 2)
+        self.assertEqual(rows[1, 2]["precision"][0]["ratios"]["measured_seconds"], 2)
+        for key, groups in result["profiles"].items():
+            for value, indices in groups.items():
+                for i in indices:
+                    self.assertEqual(str(result["comparisons"][i][key]), value)
         self.assertEqual(rows[1, 2]["memory_reduction"], .5)
         self.assertAlmostEqual(rows[1, 3]["wall_ratio"], 4 / 3)
         self.assertEqual(rows[2, 3]["status"], "regression")
