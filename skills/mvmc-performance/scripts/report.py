@@ -37,7 +37,7 @@ def elapsed_ratio(first, current, same_binary_fixed_work=False):
     return dict(speedup=speedup, parallel_efficiency=efficiency)
 
 
-def summarize(base, case, target, paths):
+def summarize(base, case, paths):
     ranks = positive(case["ranks"], "MPI ranks", True)
     threads = positive(case["threads"], "threads per rank", True)
     times, memory, means, seeds = [], [], [], []
@@ -55,13 +55,10 @@ def summarize(base, case, target, paths):
         seeds.append(positive(item["seed"], "seed", True))
     stats = replica_statistics(means, seeds)
     seconds = sum(times)
-    se = stats["se"]
-    result = dict(name=case["name"], ranks=ranks, threads=threads,
-                  workers=ranks * threads, replicas=stats, seeds=seeds,
-                  wall_seconds=seconds, median_seconds=statistics.median(times),
-                  max_local_rss_bytes=max(memory), speedup=None, parallel_efficiency=None,
-                  **precision_cost(seconds, se, target))
-    return result
+    return dict(name=case["name"], ranks=ranks, threads=threads,
+                workers=ranks * threads, replicas=stats, seeds=seeds,
+                wall_seconds=seconds, median_seconds=statistics.median(times),
+                max_local_rss_bytes=max(memory), speedup=None, parallel_efficiency=None)
 
 
 def compare(manifest, target):
@@ -70,29 +67,31 @@ def compare(manifest, target):
         raise ValueError("Supply a shared workload identifier")
     positive(spec["samples_per_replica"], "samples per replica", True)
     paths = set()
-    runs = [summarize(manifest.parent, c, target, paths) for c in spec["cases"]]
+    runs = [summarize(manifest.parent, c, paths) for c in spec["cases"]]
     if not runs or len({c["name"] for c in runs}) != len(runs):
         raise ValueError("Supply uniquely named cases")
     first = runs[0]
     reasons = []
-    if spec.get("independent_fixed_state") is not True:
+    independent = spec.get("independent_fixed_state") is True
+    if not independent:
         reasons.append("Independence and a common frozen state were not confirmed")
+    if spec.get("fixed_work") is not True:
+        reasons.append("Equal work across cases was not confirmed")
     if len(runs) < 2:
         reasons.append("A comparison needs at least two cases")
     for run in runs:
         if set(run["seeds"]) != set(first["seeds"]):
             reasons.append("The case seed sets differ")
         reasons.extend(run["replicas"]["reasons"])
-    if reasons:
-        for run in runs:
-            run["projected_seconds"] = run["seconds_times_se_squared"] = None
-            if spec.get("independent_fixed_state") is not True:
-                run["replicas"].update(status="inconclusive", se=None)
-    else:
-        for run, case in zip(runs, spec["cases"]):
-            matched = (case.get("binary_id") and
-                       case["binary_id"] == spec["cases"][0].get("binary_id") and
-                       spec.get("fixed_work") is True)
+    for run, case in zip(runs, spec["cases"]):
+        if not independent:
+            run["replicas"].update(status="inconclusive", se=None)
+        se = None if reasons else run["replicas"]["se"]
+        run.update(precision_cost(run["wall_seconds"], se, target))
+        if not reasons:
+            binary = case.get("binary_id")
+            matched = (isinstance(binary, str) and binary.strip()
+                       and binary == spec["cases"][0].get("binary_id"))
             run.update(elapsed_ratio(first, run, matched))
     return dict(status="inconclusive" if reasons else "estimated",
                 reasons=sorted(set(reasons)), workload=spec["workload"],

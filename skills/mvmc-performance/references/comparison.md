@@ -32,7 +32,10 @@ python3 skills/mvmc-performance/scripts/report.py cases.json --target-se 0.001
 ```
 
 Two seeds illustrate the schema. Use enough replicas to assess between-run
-variability. The first case is the speed reference. Parallel efficiency divides
+variability. Set `fixed_work` to true only after checking the total proposal
+and sample counts, including the number of independent MPI groups. Without
+that confirmation the report retains the raw costs and withholds speed ratios
+and precision projections. The first case is the speed reference. Parallel efficiency divides
 the speedup by the worker-count ratio for one binary with fixed work.
 Projected seconds scale total replica time by the squared ratio of observed
 to requested SE. This assumes repetition of equally costly independent jobs,

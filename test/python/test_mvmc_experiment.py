@@ -41,6 +41,8 @@ def exercise(build, directory):
     if failed["exit_code"] != 7:
         raise AssertionError(failed)
 
+
+def check_report(directory):
     # Synthetic costs and means give an exact scaling and SE control.
     cases = []
     for label, threads, wall in (("a", 1, 4), ("b", 4, 2)):
@@ -66,6 +68,21 @@ def exercise(build, directory):
     if (candidate["speedup"] != 2 or candidate["parallel_efficiency"] != 0.5
             or not math.isclose(candidate["projected_seconds"], 16)):
         raise AssertionError(report)
+    cases[1]["binary_id"] = "B"
+    different = compare()["cases"][1]
+    assert different["speedup"] == 2 and different["parallel_efficiency"] is None
+    for confirmed in (False, None):
+        if confirmed is None:
+            del spec["fixed_work"]
+        else:
+            spec["fixed_work"] = confirmed
+        held = compare()
+        assert held["status"] == "inconclusive"
+        for case in held["cases"]:
+            assert case["wall_seconds"] > 0 and case["replicas"]["se"] == 1
+            assert case["speedup"] is None and case["parallel_efficiency"] is None
+            assert case["projected_seconds"] is None and case["seconds_times_se_squared"] is None
+    spec["fixed_work"] = True
     spec["independent_fixed_state"] = False
     if compare()["status"] != "inconclusive":
         raise AssertionError("Unconfirmed independence was accepted")
@@ -76,3 +93,4 @@ def exercise(build, directory):
 if __name__ == "__main__":
     with TemporaryDirectory(dir=".") as tmp:
         exercise(Path(sys.argv[1]).resolve(), Path(tmp).resolve())
+        check_report(Path(tmp).resolve())
