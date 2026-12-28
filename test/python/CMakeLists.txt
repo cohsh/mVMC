@@ -1,4 +1,5 @@
 configure_file(regression.py regression.py COPYONLY)
+configure_file(${CMAKE_SOURCE_DIR}/skills/mvmc-analysis/scripts/mvmc_data.py mvmc_data.py COPYONLY)
 foreach(seam_script bf_seam_phase_tool.py bf_seam_oracle.py test_bf_seam_oracle.py runtest_bf_seam_kernel.py)
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/${seam_script} DESTINATION ${CMAKE_BINARY_DIR}/test/python)
 endforeach()
@@ -2766,6 +2767,12 @@ endfunction(add_input_acceptance_invalid)
 
 add_test(NAME Input_Reader_Check COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/runtest_check_input.py $<TARGET_FILE:vmc.out>)
+
+add_test(NAME Build_Inventory COMMAND ${PYTHON_EXECUTABLE}
+         ${CMAKE_CURRENT_SOURCE_DIR}/test_ctest_inventory.py)
+
+add_test(NAME Benchmark_Paired_Protocol COMMAND ${PYTHON_EXECUTABLE}
+         ${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_protocol.py)
 
 if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
     add_test(NAME FixedState_Experiment COMMAND ${PYTHON_EXECUTABLE}

@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "upstream": "fbe4d1daeb152874e498d52a53259f3c6c0b290c",
+  "stable": "17be5b8b3abca1af9c85403f6a386725fd7bfe71",
+  "warmups": 1,
+  "repeats": 6,
+  "relative_time_budget": 1.10,
+  "relative_memory_budget": 1.10,
+  "absolute_tolerance": 1e-10,
+  "relative_tolerance": 5e-10,
+  "minimum_replicas": 12,
+  "seeds": [3217, 11136, 19055, 26974, 34893, 42812, 50731, 58650, 66569, 74488, 82407, 90326],
+  "single_seed": 123456789,
+  "blas_threads": 1,
+  "expert": {
+    "NDataIdxStart": 1,
+    "NVMCInterval": 1,
+    "NSRCG": 0,
+    "NStore": 1,
+    "NLanczosMode": 0
+  }
+}

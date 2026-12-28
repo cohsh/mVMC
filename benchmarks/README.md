@@ -1,0 +1,255 @@
+# Reproducible mVMC performance comparisons
+
+Measure cumulative performance against **unmodified upstream mVMC 1.5.0**
+and the current `develop` revision. Use the [fixed release ID](v1/protocol.json)
+for every suite. Repeat the direct comparison after each significant optimization,
+when the environment changes and before publishing performance results.
+Stable and pre-change controls help explain regressions. Never multiply their ratios
+to infer cumulative speedup.
+
+Use the same harness checkout for both builds. Start with **standard** on
+an otherwise idle compute node. Keep private run directories outside the
+source tree. A comparison needs Python 3.9 or later, NumPy, Git, CMake,
+the [solver dependencies](../skills/mvmc-build/SKILL.md) and a system
+supporting process resource accounting with `wait4`.
+
+## Prepare the pair
+
+Use separate, clean CMake Release builds with the same toolchain, math
+libraries and settings. Check out the submodule revisions recorded by
+each source tree. Enable testing and build the tools in the candidate
+tree. The candidate provides the common input checker, `greenr2k` and
+`mvmc_series` for both sides. A historical control can omit these tools.
+
+For example, in a Linux CPU allocation with OpenBLAS available, let
+`REFERENCE` and `CANDIDATE` point to the two source checkouts.
+Use an empty build directory for each revision.
+
+~~~sh
+build_pair_member() {
+  cmake -S "$1" -B "$2" -DCMAKE_BUILD_TYPE=Release -DCONFIG=gcc \
+    -DGIT_SUBMODULE_UPDATE=OFF -DTesting=ON -DCMAKE_DISABLE_FIND_PACKAGE_MPI=ON \
+    -DBLA_VENDOR=OpenBLAS -DUSE_GEMMT=OFF -DPFAFFIAN_BLOCKED=OFF
+  cmake --build "$2" --parallel
+}
+CANDIDATE_ID=$(git -C "$CANDIDATE" rev-parse refs/heads/develop)
+REFERENCE_ID=$(git -C "$REFERENCE" rev-parse HEAD)
+build_pair_member "$REFERENCE" control
+build_pair_member "$CANDIDATE" candidate
+python3 benchmarks/bench.py run standard --reference upstream \
+  --base control --candidate candidate --candidate-id "$CANDIDATE_ID" --out paired-standard
+~~~
+
+The last command runs the suite and writes its comparison. Substitute
+`smoke`, `large` or `scaling` for other suites. Use a new output
+directory for each run. The [protocol](v1/protocol.json) pins the original
+upstream and initial stable revisions. All revision arguments are full
+40-character commit IDs.
+
+| Reference | Select with | Interpretation |
+|---|---|---|
+| Released upstream mVMC 1.5.0 | `--reference upstream` | Cumulative change since the pinned release |
+| Previous stable release | `--reference stable` | Use the stable pin or specify a later stable commit with `--base-id` |
+| Before an implementation change | `--reference before --base-id SHA` | Isolate a change using its tested predecessor |
+
+The default control is upstream. Always pass the full `--candidate-id SHA`
+resolved independently of the result files. Verify the local development
+branch against the public fork before choosing the candidate.
+The harness checks Git objects for tracked build inputs, captures linked
+libraries and hashes both binaries before and after the run. These checks
+supplement clean builds. They cannot certify an arbitrary prebuilt executable.
+To reproduce an old experiment, check out the harness version containing
+its recipe and public record, and use the exact source and dependency pins.
+
+For archive builds, run the following once in each corresponding clean
+source checkout with its submodules present, using the same harness.
+Transfer only the exported pin and the required source files. Supply
+`--base-pin` and `--candidate-pin` when running the comparison.
+
+~~~sh
+python3 benchmarks/bench.py pin "$REVISION" --repo "$CHECKOUT" > source-pin.json
+~~~
+
+## Reuse a stored upstream measurement
+
+A complete direct upstream run retains the verified source inputs, source pin
+and both executables in `upstream/` alongside the original trial outputs,
+timings and `retained.json`. Keep that entire run directory on private storage.
+The condition identifier binds the build and environment, workload, inputs
+and observed placement. Keep one directory per measured configuration.
+For an older complete direct run, attach the original build once with
+`python3 benchmarks/bench.py retain paired-standard --base control`.
+Add `--base-pin` for an archive build.
+
+For routine work on the same machine, rebuild only the candidate. Refresh
+`CANDIDATE_ID` from the development branch. Use a new output directory.
+
+~~~sh
+python3 benchmarks/bench.py run standard --reuse-upstream paired-standard \
+  --candidate candidate --candidate-id "$CANDIDATE_ID" --out daily-standard
+~~~
+
+The daily run invokes only the candidate. It checks the stored artifacts,
+reuses the original costs and compares the new numerical outputs with the
+saved upstream outputs for the same round and seed. The report identifies
+`stored-upstream-wait4`, the upstream measurement date and condition ID.
+Different hardware, build settings, library fingerprints, timing tool,
+input files or placement invalidate reuse. Unknown hardware details warrant
+a fresh control if equivalence cannot be established independently.
+
+Use daily ratios to identify changes worth investigating. System load can
+drift between dates. For publication use `--base` to time both builds again
+in alternating order (`paired-alternating-wait4`). Reuse an intact, verified
+build under unchanged conditions. Rebuild after toolchain or library changes.
+Keep earlier records when refreshing the control.
+
+## Versioned initial states
+
+The default [v2 protocol](v2/protocol.json) inherits the [v1 settings](v1/protocol.json)
+and suite definitions. For full site-by-site Hubbard pairing matrices it
+uses a separate Python random generator with a fixed seed. It maps each
+draw to the interval `[-1, 1)` in orbital index order. Direct SR, SR-CG
+and scaling layouts start from the same amplitudes at a given size.
+The smaller standard case, projector values and Monte Carlo seeds are
+unchanged.
+
+Use `--version v1` to reproduce the original measurements. In that version,
+a sine and a cosine of the flattened orbital index produce a matrix of
+rank at most four in exact arithmetic. Each harmonic separates into two
+outer products by the angle addition formulas. A 36-site half-filled
+antiparallel state needs nonzero minors of order 18. Roundoff in the
+legacy initialization can therefore dominate the initial amplitude.
+Keep those failed comparisons in the history. Never combine the two
+versions in a performance trend.
+
+## What each suite measures
+
+| Suite | Cases and scientific purpose |
+|---|---|
+| [standard](v1/standard.json) | Half-filled 4 × 2 Hubbard optimization for 500 steps, a 6 × 6 real direct SR and SR-CG pair, and independent measurements of a fixed 4 × 2 state |
+| [smoke](v1/smoke.json) | Regular and partially singular projected Hubbard dimers with real and complex amplitudes, a Heisenberg square, a Kondo chain, nonidentity BackFlow and first-step Lanczos |
+| [large](v1/large.json) | An 8 × 8 Hubbard system with a full pairing matrix, direct and iterative SR, and a separate fixed-state measurement with selected Green functions |
+| [scaling](v1/scaling.json) | A fixed 6 × 6 state and one global chain across MPI ranks, OpenMP threads and hybrid layouts |
+
+The [shared generator](../test/python/regression.py) writes deterministic
+pairing and correlation parameters for Standard inputs. Expert fixtures use
+the same writers or saved restart as the regression tests. The fixed state
+never depends on the output of a timed optimization. The input identities
+include all generated definition files and the restart. Changes in the
+quadrature, initial wave function, output list, seed sequence, equilibration
+or sample count define a different experiment.
+
+For blocked updates build both sides with `PFAFFIAN_BLOCKED=ON` and a
+suitable GEMMT provider. Run a second matched pair for immediate updates.
+The build option describes availability. Selective Lanczos repair and
+singular components can require the immediate path even in a blocked build.
+
+For scaling, use MPI-enabled builds with rank reporting and a launcher that
+provides numeric rank and group sizes. `NSplitSize` follows the number of
+ranks so that ranks share one chain. Bind disjoint physical cores to each
+rank. For example, on a compatible Open MPI installation use
+
+~~~sh
+export MVMC_MPIEXEC='mpiexec --map-by slot:PE={threads} --bind-to core'
+python3 benchmarks/bench.py run scaling --reference upstream \
+  --base upstream-mpi --candidate candidate-mpi --candidate-id "$CANDIDATE_ID" --out paired-scaling
+~~~
+
+The harness checks the MPI communicator and reads the OpenMP team's
+[affinity format](https://www.openmp.org/spec-html/5.1/openmpse71.html)
+where available. Unobserved quantities remain unknown. A rank wrapper
+records the peak resident size of each process. Launcher and wrapper startup
+are included in end-to-end MPI time. Never sum independent rank peaks to
+estimate a simultaneous node peak. Scaling uses the one-worker timing of
+the same executable and workload. CPU measurements imply no GPU speedup.
+
+## Interpret the report
+
+- Each distinct Standard input is generated and timed separately. Each
+  solver round starts from the frozen Expert files. One excluded warmup
+  precedes six scored rounds. Direct runs alternate execution order. Every scored round
+  uses the complete seed set. The report gives median elapsed time,
+  median absolute deviation, paired costs and the largest process RSS
+  per round. Nested [rank-zero timers](../src/mVMC/vmcclock.c) overlap.
+- The repeatability rule checks each paired candidate/reference cost
+  against the predeclared budget. All pairs over budget flag a regression.
+  All at or below the budget are within it. Mixed results remain
+  inconclusive. This rule describes repeatability on one machine and
+  makes no claim about a population significance level. A repeatable
+  cost regression remains visible even if the scientific interpretation
+  is inconclusive. Each record lists the independent reasons for a hold.
+- Complete the numerical check before interpreting performance. For each
+  recorded element, require an absolute difference no larger than the
+  absolute tolerance plus the relative tolerance times the reference
+  magnitude. Diverging stochastic trajectories need a separate statistical
+  study. An unmatched trajectory cannot establish an implementation error.
+- A fixed number of SR iterations measures work. The solver status and
+  [SR diagnostics](../skills/mvmc-optimization/SKILL.md) cannot by themselves
+  establish convergence. Keep the convergence decision open, even when
+  both runs have identical parameters.
+- Only the first scored round contributes independent replica estimates.
+  The same seed appearing in six timed rounds still counts once. The
+  [sampling diagnostics](../skills/mvmc-sampling/SKILL.md) operate on
+  ordered bins within a chain. The reported autocorrelation time and
+  effective sample count use bins as their unit. A single structure factor
+  per chain supports between-chain uncertainty only.
+- **Measured time to precision** is the observed cost of a complete seed
+  set meeting a specified standard error, including startup and warmup.
+  The earliest stopping time remains unknown. **Projected time**
+  scales serial cost by the squared ratio of observed to target standard
+  error under independent replication. It does not certify mixing,
+  convergence or variational accuracy.
+- The [dimer reference](../skills/mvmc-validation/references/dimer.md)
+  separates the ground-state energy, exact expectation of the trial state
+  and sampled estimate. Same-sample identities check implementation error.
+  A deviation above four estimated standard errors prompts investigation.
+
+Replay a completed run without launching either executable.
+
+~~~sh
+python3 benchmarks/bench.py report paired-standard --candidate-id "$CANDIDATE_ID"
+~~~
+
+`compare` is an alias for `report`. The command checks the stored plan
+and trial digests and rebuilds `report.json` and `report.md`. A missing
+or failed trial, changed input, incompatible environment or numerical
+mismatch prevents a comparable result. Exit statuses are 0 for within
+budget, 1 for regression, 2 for invalid evidence and 3 for inconclusive
+evidence. Inspect individual rows even when another case failed.
+
+## Maintain the public record
+
+Keep raw outputs, deployment settings and local paths out of the public
+record. Check the source IDs and redistribution rights independently. Use
+only already public revisions and a verified, reproducible experiment.
+The following commands write files locally. They perform no upload.
+
+~~~sh
+python3 benchmarks/bench.py archive paired-standard \
+  --public-base "$REFERENCE_ID" --public-candidate "$CANDIDATE_ID"
+python3 benchmarks/bench.py pages --repo "$CANDIDATE" --candidate-id "$CANDIDATE_ID"
+~~~
+
+The archive accepts contemporaneous measurements only. The renderer checks
+the candidate against the local `develop` tip. Check the public tip again
+before uploading. The first tables compare that exact revision with upstream.
+Keep the measured ID when committing the generated results. A later code
+revision needs its own measurement. For each environment, the latest attempt
+takes precedence, including failures and slowdowns. A missing or incomplete
+direct standard measurement sets exit code 2 and blocks publication.
+Assess convergence and statistical precision separately from measurement coverage.
+
+Supply `--public-revision SHA` for
+each additional verified public revision outside the original release pins.
+The renderer uses one Markdown comparison table for the repository and
+GitHub Pages. The site includes only that summary and the bullets from
+[the highlights](../HIGHLIGHTS.md). Matching environments share one record
+in the [immutable history](../docs/data/). The latest comparison for a
+suite, version, environment and reference follows completion time in UTC.
+The engine fingerprint covers the Python benchmark, regression and skill
+scripts. Reuse the original harness checkout for historical measurements.
+Inspect the generated [tables](../BENCHMARKS.md), [site](../docs/index.md)
+and data before publication. Retain regressions, unchanged measurements
+and cases where comparison failed. Introduce a new suite version for a
+change to the experiment, preserve the old definitions, and keep results
+from incompatible protocols out of the same trend.

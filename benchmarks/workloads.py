@@ -1,0 +1,136 @@
+"""Expand a versioned suite and prepare one immutable Expert input per stream."""
+import re
+import shutil
+
+from provenance import ROOT, digest, protocol, read, require
+from check_input import check
+from regression import (copy_defs, modpara_values, sha256_file, sha256_text, update_modpara,
+                        write_initial_parameter)
+
+
+def recipe(version, suite):
+    directory = ROOT / "benchmarks/v1"
+    policy = protocol(version)
+    description = read(directory / (suite + ".json"))
+    require(len(set(policy["seeds"])) == len(policy["seeds"]) >= policy["minimum_replicas"],
+            "Replica seeds must be distinct and sufficient")
+    require(policy["warmups"] > 0 and policy["repeats"] >= 4 and not policy["repeats"] % 2,
+            "Need a warmup and balanced pairs of measured rounds")
+    patterns, cases = {}, []
+    for entry in description["cases"]:
+        parent = patterns[entry["inherit"]] if "inherit" in entry else {}
+        case = dict(parent, **entry)
+        for key in ("fields", "expect"):
+            case[key] = dict(parent.get(key, {}), **entry.get(key, {}))
+        name = case["name"]
+        require(name not in patterns and re.fullmatch("[a-z0-9-]+", name), "Invalid case name")
+        # Full site-by-site pair matrices use the same seed across solvers,
+        # measured streams and scaling layouts.
+        if "orbital_seed" in policy and "standard" in case:
+            case["orbital_seed"] = policy["orbital_seed"]
+        patterns[name] = case
+        for ranks, threads in description.get("layouts", [[1, 1]]):
+            require(ranks > 0 and threads > 0, "Invalid rank or thread count")
+            label = f"{name}-r{ranks}-t{threads}" if "layouts" in description else name
+            fields = dict(policy["expert"], **case["fields"])
+            fields.update(NSplitSize=ranks, NVMCCalMode=int(case["stage"] == "measurement"))
+            require(not fields["NSRCG"] or ranks == 1, "SR-CG requires NSplitSize=1")
+            seeds = policy["seeds"] if case.get("replicas") else [policy["single_seed"]]
+            cases.append(dict(case, name=label, workload=name, ranks=ranks,
+                              threads=threads, fields=fields, seeds=seeds))
+    require(cases and len({c["name"] for c in cases}) == len(cases), "Ambiguous suite")
+    return dict(suite=suite, policy=policy, cases=cases)
+
+
+def standard_input(case):
+    """Apply only named replacements to an existing, versioned sample."""
+    lines = (ROOT / case["input"]).read_text().splitlines(keepends=True)
+    edits = dict(case.get("standard", {}))
+    for i, line in enumerate(lines):
+        name, separator, _ = line.partition("=")
+        name = name.strip()
+        if separator and name in edits:
+            lines[i] = f"{name} = {edits.pop(name)}\n"
+    require(not edits, f"Unmatched Standard settings {sorted(edits)}")
+    return "".join(lines)
+
+
+def generator_id(text):
+    identity = sha256_text(text)
+    return "generate-" + identity[:12], identity
+
+
+def input_files(directory):
+    paths = list(directory.glob("*.def"))
+    geometry = directory / "geometry.dat"
+    if geometry.is_file():
+        paths.append(geometry)
+    require((directory / "namelist.def").is_file(), "Missing Expert namelist")
+    return {path.name: sha256_file(path) for path in paths}
+
+
+def copy_input(template, work):
+    work.mkdir()
+    copy_defs(template, work)
+    if (template / "geometry.dat").is_file():
+        shutil.copyfile(template / "geometry.dat", work / "geometry.dat")
+
+
+def prepare(case, seed, directory, template, checker):
+    initial = directory / "initial.def"
+    fields = dict(case["fields"], RndSeed=seed)
+    fixtures = ROOT / "test/python"
+    if "dimer" in case:
+        from runtest_projected_dimer import dimer, projected_pairs
+        phase = 1j if case["expect"]["complex_arithmetic"] else 1
+        pair = projected_pairs()[case["dimer"]] * phase
+        dimer.prepare(directory, fields["NVMCSample"], seed, pair_matrix=pair,
+                      n_mp_trans=2, optimize=[0, 0, 0, 1])
+    elif "backflow" in case:
+        from runtest_bf_drift_log import prepare as backflow
+        require(not directory.exists(), "BackFlow work directory exists")
+        path = backflow(fixtures, case["backflow"], directory, {}, nonidentity=True)
+        (directory / path).rename(initial)
+    elif "expert" in case:
+        fixture = fixtures / "data" / case["expert"]
+        copy_input(fixture, directory)
+        shutil.copyfile(fixture / "zqp_opt.dat", initial)
+    else:
+        copy_input(template, directory)
+        write_initial_parameter(initial, directory, orbital_seed=case.get("orbital_seed"))
+    if case.get("selected_green"):
+        from runtest_greenr2k import read_index_file, write_index_file
+        for field, name in (("green", "greenone.def"), ("density", "greentwo.def")):
+            path = directory / name
+            header, rows = read_index_file(path)
+            require(case[field] in rows, f"Missing {field} operator")
+            write_index_file(path, header, [case[field]], header[1].split()[0])
+    params = directory / "modpara.def"
+    update_modpara(params, fields)
+    values = modpara_values(params)
+    require(all(float(values[k]) == v for k, v in fields.items()), "Expert override mismatch")
+    if case.get("kpath"):
+        with (directory / "geometry.dat").open("a") as f:
+            f.write(case["kpath"])
+    # Both sides use the same reader, including comparisons to older solvers.
+    report = check(checker, directory, expert=directory / "namelist.def", initial=initial)
+    require(report["status"] == "passed", "Input rejected: " + " ".join(report["diagnostics"]))
+    settings = report["settings"]
+    if "backflow" in case:
+        require(settings["NProjBF"] > 0, "Expected active BackFlow parameters")
+    for key, value in dict(case["expect"], **fields).items():
+        if key in case["expect"] or key in settings:
+            require(settings.get(key) == value,
+                    f"Unexpected {key}: {settings.get(key)}, expected {value}")
+    require(settings["NSplitSize"] == case["ranks"], "Expected one Markov chain")
+    files = input_files(directory)
+    return dict(seed=seed, settings=settings, files=files, input_id=digest(files),
+                initial=files["initial.def"], parameters=values)
+
+
+def opportunities(plan):
+    """List planned work once for execution and replay, including warmups."""
+    policy = plan["policy"]
+    for round_id in range(-policy["warmups"], policy["repeats"]):
+        arms = ("base", "candidate") if round_id % 2 == 0 else ("candidate", "base")
+        yield round_id, ("candidate",) if "reused" in plan else arms

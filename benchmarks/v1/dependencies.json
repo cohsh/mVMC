@@ -1,0 +1,11 @@
+{
+  "src/StdFace": [
+    "b6ce424a2eea7eac14bd1707e0cdb7a86acf879c"
+  ],
+  "src/blis": [
+    "a32257eeab2e9946e71546a05a1847a39341ec6b"
+  ],
+  "src/pfapack": [
+    "ebaa11b722dbb5f1ddc62da607592d2e301c0c4a"
+  ]
+}

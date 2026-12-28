@@ -1,0 +1,16 @@
+{
+  "layouts": [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [4, 1]],
+  "cases": [
+    {
+      "name": "hubbard-6x6-fixed",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "standard": {"W": 6, "L": 6, "Wsub": 6, "Lsub": 6, "nelec": 36},
+      "stage": "measurement",
+      "fields": {"NSPGaussLeg": 8, "NVMCWarmUp": 64, "NVMCSample": 512, "NDataQtySmp": 2},
+      "expect": {"Nsite": 36, "electrons": 36, "NQPFull": 8, "NPara": 1962, "complex_arithmetic": 0},
+      "selected_green": true,
+      "green": [0, 0, 1, 0],
+      "density": [0, 0, 0, 0, 1, 0, 1, 0]
+    }
+  ]
+}

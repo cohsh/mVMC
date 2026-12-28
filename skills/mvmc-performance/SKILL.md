@@ -1,6 +1,6 @@
 ---
 name: mvmc-performance
-description: Measure CPU mVMC costs, memory and parallel efficiency, and compare time to a target energy standard error for independently sampled fixed states.
+description: Run and replay paired mVMC benchmark suites, diagnose performance regressions, and distinguish fixed-work speed from time to a target statistical uncertainty.
 ---
 
 # Profile mVMC with matched controls
@@ -11,6 +11,34 @@ trial parameters, output list and projection grid. Keep input generation, SR
 optimization and frozen-state measurements in separate directories.
 
 ## Measure a run
+
+For a solver change start with the [versioned suites](../../benchmarks/README.md).
+Use unmodified upstream mVMC 1.5.0 as the cumulative control. Resolve the
+public `develop` tip independently and pin it before timing both builds.
+Run a fresh direct pair for significant improvements, changed environments
+and published results. Reuse a verified build when possible.
+
+```sh
+CANDIDATE_ID=$(git rev-parse refs/heads/develop)
+python3 benchmarks/bench.py run standard --base control --candidate candidate \
+  --candidate-id "$CANDIDATE_ID" --out paired-standard
+python3 benchmarks/bench.py report paired-standard --candidate-id "$CANDIDATE_ID"
+```
+
+For daily checks [reuse a stored upstream measurement](../../benchmarks/README.md#reuse-a-stored-upstream-measurement)
+and time only the candidate under matching conditions. Label these results
+with the original date. Reserve stable and pre-change controls for diagnosing
+individual changes. Never fill a missing upstream comparison with an older
+candidate or a chain of speed ratios.
+
+Inspect every decision and both sets of costs. An inconclusive SR result
+still provides fixed-step timings. A slowdown across paired rounds requires
+investigation even if another case improved. Follow up with the large and
+scaling suites for memory or parallel changes. For release evidence, review
+the [recording procedure](../../benchmarks/README.md#maintain-the-public-record)
+and update the [highlights](../../HIGHLIGHTS.md) when warranted.
+
+## Isolate a single command
 
 From the repository root, with an existing Expert calculation directory and
 new output and log names, run
@@ -24,6 +52,8 @@ Record the exit status and retain the log. On Linux and macOS the helper uses
 the local child's resource record. With an MPI launcher this can describe the
 launcher alone. Use the scheduler or node instrumentation for aggregate job
 memory. Summing individual peaks can overestimate a simultaneous peak.
+Use the paired runner for comparisons. A standalone command lacks the
+shared environment, workload and numerical checks.
 
 ## Decide what to change
 

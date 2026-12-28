@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {
+      "name": "hubbard-8x8-direct",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "standard": {"W": 8, "L": 8, "Wsub": 8, "Lsub": 8, "nelec": 64},
+      "stage": "optimization",
+      "fields": {"NSPGaussLeg": 1, "NVMCWarmUp": 32, "NVMCSample": 128, "NSROptItrStep": 3, "NSROptItrSmp": 1},
+      "expect": {"Nsite": 64, "electrons": 64, "NQPFull": 1, "NPara": 6176, "complex_arithmetic": 0}
+    },
+    {
+      "name": "hubbard-8x8-cg",
+      "inherit": "hubbard-8x8-direct",
+      "fields": {"NSRCG": 1, "NSROptCGMaxIter": 4096}
+    },
+    {
+      "name": "hubbard-8x8-fixed",
+      "inherit": "hubbard-8x8-direct",
+      "stage": "measurement",
+      "fields": {"NSPGaussLeg": 4, "NVMCSample": 512, "NVMCWarmUp": 64, "NDataQtySmp": 2},
+      "expect": {"NQPFull": 4},
+      "selected_green": true,
+      "green": [0, 0, 1, 0],
+      "density": [0, 0, 0, 0, 1, 0, 1, 0]
+    }
+  ]
+}

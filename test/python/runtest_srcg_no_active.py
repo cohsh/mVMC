@@ -5,6 +5,7 @@ from __future__ import print_function
 Use a fully fixed fixture or a diagonal cut that excludes even the largest
 diagonal. Direct SR writes eight fields, CG also records the solver status.
 """
+from mvmc_data import read_srinfo
 from regression import check_mpi_size, prepare_expert
 from runtest import read_vector
 import os
@@ -32,28 +33,11 @@ CRASH = re.compile(
 
 
 def check_srinfo(path, cg):
-    rows = 0
-    with open(path) as f:
-        for line in f:
-            if line.startswith("#"):
-                continue
-            cols = line.split()
-            if not cols:
-                continue
-            rows += 1
-            if len(cols) != 8 + int(cg):
-                raise AssertionError("unexpected SRinfo width: " + line.rstrip())
-            msize = int(cols[1])
-            rmax = float(cols[6])
-            imax = int(cols[7])
-            info = int(cols[8]) if cg else 0
-            if msize != 0 or rmax != 0.0 or imax != -1 or info != 0:
-                raise AssertionError(
-                    "unexpected SRinfo row (Msize={}, absRmax={}, imax={}, "
-                    "info={}): {}".format(msize, rmax, imax, info, line.rstrip()))
-    if rows == 0:
-        raise AssertionError("zvo_SRinfo.dat has no data rows")
-    return rows
+    table, _ = read_srinfo(path, cg=cg)
+    for step, row in enumerate(table, start=1):
+        if row[1] != 0 or row[6] != 0 or row[7] != -1 or (cg and row[8] != 0):
+            raise AssertionError("Unexpected empty SR step {}: {}".format(step, row))
+    return len(table)
 
 
 def main():

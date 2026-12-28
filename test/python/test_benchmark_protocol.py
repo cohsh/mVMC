@@ -1,0 +1,276 @@
+"""Check paired performance arithmetic without timing the machine in CI."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+from provenance import digest, encoded, output, reference_id, save, verify_source
+from baseline import Stored, conditions, inventory
+from regression import sha256_file, write_initial_parameter
+from history import stream_ids, verify_streams
+from observables import agree
+from pages import select_results, statistics_rows
+from results import evaluate, scaling
+from workloads import opportunities, recipe
+
+
+class Protocol(unittest.TestCase):
+    def setUp(self):
+        self.plan = recipe("v1", "standard")
+        self.block = next(case for case in self.plan["cases"] if case.get("replicas"))
+        self.block["targets"] = {"energy": 0.1}
+        self.block["placement"] = dict(
+            ranks=1, threads=1, ranks_observed=1, threads_observed=1, cores_used=1,
+            blas_threads=1, blas_threads_observed="unknown", nodes=1, ranks_per_node=1,
+            transport="single-node", binding="close", places="cores", thread_masks=[[0]],
+            gpu_count=0, gpu_assignment=[], precision="binary64")
+        self.block["inputs"] = [dict(seed=s, input_id=digest(s), parameters={"NSplitSize": "1"},
+                                     files={"modpara.def": digest(s)}) for s in self.block["seeds"]]
+        self.pairs = []
+        for step, order in opportunities(self.plan):
+            for index, seed in enumerate(self.block["seeds"]):
+                data = dict(cost=dict(exit_code=0, status="completed", wall_seconds=2,
+                                      max_rss_bytes=4096, rss_scope="local process"),
+                            acceptance=dict(steps=32, moves={"hop": {"trials": 25}}),
+                            timers={"0": 0.75}, means={"energy": 1 + index / 100})
+                pair = dict(name=self.block["name"], seed=seed, order=list(order), round=step,
+                            input_id=digest(seed), base=data, candidate=deepcopy(data),
+                            errors={"moments": {"tolerance_fraction": 0, "max_abs": 0}})
+                pair["candidate"]["cost"]["wall_seconds"] = 100 if step < 0 else 1
+                self.pairs.append(pair)
+
+    def evaluate(self):
+        return evaluate(self.plan, self.block, self.pairs)
+
+    def test_time_and_precision(self):
+        result = self.evaluate()
+        self.assertEqual(result["status"], "within_budget")
+        self.assertEqual(result["wall_ratio"], 2)
+        observed = result["precision"]["candidate"]["energy"]
+        self.assertEqual(observed["n"], 12)
+        self.assertEqual(observed["measured_seconds"], 12)
+        self.assertAlmostEqual(observed["projected_seconds"], 12 * (observed["se"] / 0.1)**2)
+        self.block["targets"]["energy"] = 1e-8
+        held = self.evaluate()
+        self.assertEqual(held["status"], "inconclusive")
+        self.assertIsNone(held["precision"]["base"]["energy"]["measured_seconds"])
+
+    def test_constant_and_drifting_runs(self):
+        for pair in self.pairs:
+            pair["candidate"]["means"]["energy"] = 2
+        self.assertEqual(self.evaluate()["status"], "inconclusive")
+        for pair in self.pairs:
+            pair["base"]["ordered"] = dict(energy=dict(n=32, status="inconclusive",
+                reasons=["Unresolved drift"], effective_samples=None))
+        held = self.evaluate()["precision"]["base"]["energy"]
+        self.assertIsNone(held["measured_seconds"])
+        self.assertIsNone(held["projected_seconds"])
+
+    def test_replica_scatter(self):
+        for pair in self.pairs:
+            pair["candidate"]["ordered"] = dict(energy=dict(
+                n=32, status="estimated", reasons=[], se=0.0001, effective_samples=16, tau_int=1))
+        result = self.evaluate()
+        energy = result["precision"]["candidate"]["energy"]
+        self.assertEqual(energy["status"], "inconclusive")
+        self.assertGreater(energy["se"], 3 * energy["within_chain_se"])
+        self.assertIsNone(energy["measured_seconds"])
+        self.assertIsNone(energy["projected_seconds"])
+
+    def test_regression_with_unresolved_precision(self):
+        self.block["targets"]["energy"] = 1e-8
+        for pair in self.pairs:
+            pair["candidate"]["cost"]["wall_seconds"] = 4
+        result = self.evaluate()
+        self.assertEqual(result["status"], "regression")
+        self.assertEqual(result["holds"], ["precision"])
+        self.assertIsNone(result["precision"]["candidate"]["energy"]["measured_seconds"])
+
+    def test_slowdown_and_noise(self):
+        for pair in self.pairs:
+            pair["candidate"]["cost"]["wall_seconds"] = 3
+        self.assertEqual(self.evaluate()["status"], "regression")
+        self.pairs[-1]["candidate"]["cost"]["wall_seconds"] = 1
+        # One fast seed does not change the sign of the round's total cost.
+        self.assertEqual(self.evaluate()["status"], "regression")
+        for pair in self.pairs[-len(self.block["seeds"]):]:
+            pair["candidate"]["cost"]["wall_seconds"] = 1
+        self.assertEqual(self.evaluate()["status"], "inconclusive")
+        for pair in self.pairs:
+            pair["candidate"]["cost"]["max_rss_bytes"] *= 2
+        self.assertEqual(self.evaluate()["memory_check"]["status"], "regression")
+
+    def test_incomplete_and_changed_work(self):
+        for field, value in (("order", []), ("seed", 0), ("input_id", "changed")):
+            old = self.pairs[0][field]
+            self.pairs[0][field] = value
+            with self.assertRaises(ValueError):
+                self.evaluate()
+            self.pairs[0][field] = old
+        self.pairs[-1]["base"]["cost"]["exit_code"] = 1
+        with self.assertRaises(ValueError):
+            self.evaluate()
+        self.pairs.pop()
+        with self.assertRaises(ValueError):
+            self.evaluate()
+
+    def test_archive_revision_marker(self):
+        with TemporaryDirectory(dir=".") as directory:
+            root = Path(directory).resolve()
+            revision = "a" * 40
+            files = {}
+            for name in ("CMakeLists.txt", "src/mVMC/vmcmain.c", "src/StdFace/CMakeLists.txt",
+                         "cmake/git_archive.txt"):
+                path = root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(b"$Format:%H$\n")
+                files[name] = output("git", "hash-object", "--no-filters", path)
+            pin = dict(revision=revision, files=files)
+            verify_source(root, pin)
+            path.write_text(revision + "\n")
+            verify_source(root, pin)
+            for wrong in ("b" * 40 + "\n", revision + " extra\n", revision):
+                path.write_text(wrong)
+                with self.assertRaisesRegex(ValueError, "Build input differs"):
+                    verify_source(root, pin)
+
+    def test_archived_streams(self):
+        self.plan["recipe_id"] = digest("fixed")
+        previous = dict(seeds=self.block["seeds"], input_ids=stream_ids(self.block))
+        row = dict(name=self.block["name"], status="inconclusive", input=previous)
+        entry = dict(suite=self.plan["suite"], version=self.plan["policy"]["version"],
+                     recipe=self.plan["recipe_id"], rows=[row])
+        records = [("previous", entry)]
+        verify_streams(records, self.plan, self.block)
+        previous["input_ids"].reverse()
+        with self.assertRaisesRegex(ValueError, "Expert inputs"):
+            verify_streams(records, self.plan, self.block)
+        entry["version"] = "older"
+        verify_streams(records, self.plan, self.block)
+
+    def test_current_upstream_coverage(self):
+        policy = self.plan["policy"]
+        target, old = "a" * 40, "b" * 40
+        with self.assertRaises(ValueError):
+            reference_id(policy, "upstream", old)
+
+        def record(day, revision=target, control="upstream", status="within_budget"):
+            data = dict(suite="standard", version=policy["version"], environment="one",
+                        reference=control, base=dict(revision=policy[control]),
+                        candidate=dict(revision=revision), rows=[dict(status=status)],
+                        finished_utc=f"2026-01-{day:02d}T12:00:00Z")
+            return str(day), data
+
+        other = [record(5, old), record(4, control="stable")]
+        primary, secondary, state = select_results(other, target, policy)
+        self.assertEqual((primary, len(secondary), state["standard"]), ([], 1, "not measured"))
+        current = record(1, status="regression")
+        primary, _, state = select_results([current, *other], target, policy)
+        self.assertEqual(primary, [current])
+        self.assertEqual(state["standard"], "measured")
+        failed = record(2, status="invalid")
+        primary, _, state = select_results([failed, current, *other], target, policy)
+        self.assertEqual(primary, [failed])
+        self.assertEqual(state["standard"], "incomplete")
+        current[1]["environment"] = "two"
+        self.assertEqual(select_results([failed, current], target, policy)[2]["standard"], "incomplete")
+
+    def test_full_pair_matrix(self):
+        with TemporaryDirectory(dir=".") as tmp:
+            root = Path(tmp)
+            (root / "gutzwilleridx.def").write_text("NGutzwillerIdx 0\n")
+            (root / "jastrowidx.def").write_text("NJastrowIdx 0\n")
+            out = root / "initial.def"
+            starts = {}
+            for suite in ("standard", "large", "scaling"):
+                for case in recipe("v2", suite)["cases"]:
+                    if "orbital_seed" not in case:
+                        continue
+                    n = case["expect"]["Nsite"]
+                    (root / "orbitalidx.def").write_text(f"NOrbitalIdx {n*n}\n")
+                    write_initial_parameter(out, root, orbital_seed=case["orbital_seed"])
+                    if n not in starts:
+                        starts[n] = out.read_bytes()
+                        matrix = np.loadtxt(out)[6::3].reshape(n, n)
+                        self.assertEqual(np.linalg.matrix_rank(matrix), n)
+                    self.assertEqual(starts[n], out.read_bytes())
+            self.assertEqual(set(starts), {36, 64})
+
+    def test_stored_upstream(self):
+        upstream = self.plan["policy"]["upstream"]
+        recipe_id = digest(self.plan)
+        self.plan.update(reference="upstream", recipe_id=recipe_id, cases=[self.block],
+                         builds=dict(base=dict(revision=upstream)), environments={},
+                         finished="2026-01-01T12:00:00Z",
+                         engine={"skills/mvmc-performance/scripts/measure.py": digest("timer")})
+        with TemporaryDirectory(dir=".") as tmp:
+            root = Path(tmp)
+            (root / "upstream").mkdir()
+            files = root / "case/0-1-base/output"
+            files.mkdir(parents=True)
+            energy = files / "energy.dat"
+            energy.write_text("1\n")
+            trials = root / "trials.jsonl"
+            trials.write_text("".join(encoded(p) + "\n" for p in self.pairs))
+            self.plan["trials_digest"] = sha256_file(trials)
+            save(root / "plan.json", self.plan)
+            save(root / "completed.json", dict(plan_digest=sha256_file(root / "plan.json")))
+            save(root / "retained.json", dict(conditions=conditions(self.plan),
+                 plan=digest(self.plan), artifacts=inventory(root)))
+            stored = Stored(root, recipe_id, upstream)
+            stored.check_case(self.block)
+            self.plan["reused"] = stored.identity
+            for p in self.pairs:
+                p["order"] = ["candidate"]
+                self.assertEqual(stored.trial(p), p["base"])
+            self.assertTrue(all(arms == ("candidate",) for _, arms in opportunities(self.plan)))
+            self.assertEqual(self.evaluate()["wall_ratio"], 2)
+            with self.assertRaisesRegex(ValueError, "Different upstream"):
+                Stored(root, digest("another workload"), upstream)
+            with self.assertRaisesRegex(ValueError, "stored input"):
+                stored.trial(dict(self.pairs[0], input_id=digest("another input")))
+            self.block["inputs"][0]["seed"] += 1
+            with self.assertRaisesRegex(ValueError, "Expert inputs"):
+                stored.check_case(self.block)
+            energy.write_text("2\n")
+            with self.assertRaisesRegex(ValueError, "artifacts changed"):
+                Stored(root, recipe_id, upstream)
+
+    def test_precision_inventory(self):
+        obs = dict(observable="energy", target=0.01)
+        for other in ([], [dict(obs, target=0.02)], [dict(obs, observable="spin")]):
+            row = dict(status="inconclusive", base=dict(statistics=[obs]),
+                       candidate=dict(statistics=other))
+            with self.assertRaises(ValueError):
+                list(statistics_rows(row))
+
+    def test_numerical_discrepancy(self):
+        def sample(x):
+            return {"energy": np.asarray([x])}
+        self.pairs[-1]["errors"] = agree(sample(1), sample(1.05), self.plan["policy"])
+        with self.assertRaises(ValueError):
+            self.evaluate()
+        with self.assertRaises(ValueError):
+            agree(sample(1), sample(float("nan")), self.plan["policy"])
+
+    def test_strong_scaling(self):
+        a, b = self.evaluate(), self.evaluate()
+        b["name"] = "parallel"
+        for arm in b["arms"].values():
+            arm.update(workers=4, wall_seconds=arm["wall_seconds"]/2)
+        other = deepcopy(self.block)
+        other.update(ranks=2, threads=2)
+        blocks = {a["name"]: self.block, b["name"]: other}
+        scaling(blocks, [a, b])
+        self.assertEqual(b["arms"]["base"]["scaling"]["parallel_efficiency"], 0.5)
+        other["inputs"][0]["parameters"]["NVMCSample"] = "5"
+        scaling(blocks, [a, b])
+        self.assertEqual(b["status"], "invalid")
+
+
+if __name__ == "__main__":
+    unittest.main()

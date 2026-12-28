@@ -35,8 +35,8 @@ same target distribution and estimator.
 From the repository root with a test build and `PFAFFIAN_BLOCKED=OFF`, run
 
 ```sh
-ctest --test-dir "${BUILD_DIR:-build}" -V --no-tests=error \
-  -R '^(KrylovStreamingStatistics_Unit|GCLanczos_Sample)$'
+python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
+  KrylovStreamingStatistics_Unit GCLanczos_Sample --run
 ```
 
 Check that both tests ran. The [two-site sample](../../samples/GrandCanonical/FirstLanczos)
@@ -47,6 +47,21 @@ histogram alongside the energy uncertainty. A histogram loses time ordering,
 so it cannot reveal how often the chain switched sectors.
 
 ## Diagnose saved data
+
+In the [standard benchmark](../../benchmarks/v1/standard.json) the
+measurement stage freezes one trial state across replica seeds. Check
+ordered energy, hopping and density bins within each replica, then use
+the between-replica spread. A structure factor averaged over a whole run
+only provides one independent estimate per seed. Repeated timing rounds
+reuse seeds and cannot increase the effective sample count. Reusing a
+saved upstream run adds no independent observations either. Compare time
+to precision separately from fixed-work time for each observable and
+identify which measurements were collected together.
+
+In the [paired report](../../benchmarks/README.md#interpret-the-report),
+quote measured seconds only for an achieved target. Check the correlation
+observable as well as the energy. Preserve unresolved equilibration and
+short chains in the result.
 
 Use the [diagnostic CLI](scripts/diagnose.py) from the repository root with
 Python and NumPy. Start with `python3 skills/mvmc-sampling/scripts/diagnose.py acceptance output/zvo_time_001.dat --json`.

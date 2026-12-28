@@ -1,6 +1,6 @@
 ---
 name: mvmc-validation
-description: Trace and validate changes to the mVMC C solver, its MPI regression tests, and the statistical accuracy of fixed-state Monte Carlo measurements.
+description: Validate mVMC results against exact trial states, diagnose numerical discrepancies and separate variational bias from sampling error. Use for regression evidence and MPI parity checks.
 ---
 
 # Validate an mVMC calculation
@@ -17,11 +17,12 @@ included by [vmcmain.h](../../src/mVMC/include/vmcmain.h).
 Record the source revision, dependency pins, build options, BLAS provider and
 thread counts. Use the configured CTest inventory to confirm which tests exist,
 which are disabled and how many processes they start. For a build with testing
-and MPI, a small selection from the build directory is
+and MPI, select all three checks from the repository root. The
+[build helper](../mvmc-build/SKILL.md) rejects missing or disabled tests.
 
 ```sh
-ctest -N -V -R '^(HubbardChain(_mpi)?|Regression_Nonfinite_Comparison)$'
-ctest --output-on-failure --no-tests=error -R '^(HubbardChain(_mpi)?|Regression_Nonfinite_Comparison)$'
+python3 skills/mvmc-build/scripts/check_build.py "${BUILD_DIR:-build}" \
+  HubbardChain HubbardChain_mpi Regression_Nonfinite_Comparison --run
 ```
 
 Verify the actual process count from the solver or per-rank diagnostics.
@@ -50,6 +51,17 @@ measurement. Keep the chain identity and time index when combining estimates.
   A successful solver status cannot establish that the samples were complete.
 
 ## Compare accuracy and cost
+
+Use the [fixed benchmark protocol](../../benchmarks/README.md) when
+accepting a performance change. Require a fresh standard comparison of
+the exact development revision with the pinned upstream release before
+publication. Check the latest attempt in each environment, including
+failed trials. Report missing coverage explicitly. A stored control is
+useful for daily checks but cannot establish a current direct result. Replay
+the same inputs in smoke for regular and singular dimer representations.
+Check the signed, same-sample residuals, then compare replica means to
+the exact trial energy. An incomplete control or a different projection
+grid makes a speed comparison invalid. Preserve the failed case.
 
 Start with the [two-site Hubbard comparison](references/dimer.md) when
 validating fixed-state energies, hopping signs or double occupancy.

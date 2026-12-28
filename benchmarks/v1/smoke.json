@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {
+      "name": "hubbard-dimer-regular",
+      "stage": "measurement",
+      "dimer": "regular",
+      "replicas": true,
+      "fields": {"NVMCWarmUp": 200, "NVMCSample": 2048, "NDataQtySmp": 1},
+      "expect": {"Nsite": 2, "electrons": 2, "NQPFull": 2, "complex_arithmetic": 0},
+      "targets": {"energy": 0.01, "double_occupancy": 0.01}
+    },
+    {
+      "name": "hubbard-dimer-singular",
+      "inherit": "hubbard-dimer-regular",
+      "dimer": "singular"
+    },
+    {
+      "name": "hubbard-dimer-complex",
+      "inherit": "hubbard-dimer-regular",
+      "expect": {"complex_arithmetic": 1}
+    },
+    {
+      "name": "hubbard-dimer-complex-singular",
+      "inherit": "hubbard-dimer-complex",
+      "dimer": "singular"
+    },
+    {
+      "name": "heisenberg-4x4",
+      "stage": "measurement",
+      "input": "samples/Standard/Spin/HeisenbergSquare/StdFace.def",
+      "fields": {"NSPGaussLeg": 4, "NVMCWarmUp": 64, "NVMCSample": 256, "NDataQtySmp": 1},
+      "expect": {"Nsite": 16, "NLocalSpin": 16, "complex_arithmetic": 0}
+    },
+    {
+      "name": "kondo-chain-4",
+      "stage": "measurement",
+      "input": "samples/Standard/Kondo/Chain/StdFace.def",
+      "fields": {"NSPGaussLeg": 4, "NVMCWarmUp": 64, "NVMCSample": 256, "NDataQtySmp": 1},
+      "expect": {"NLocalSpin": 4}
+    },
+    {
+      "name": "hubbard-backflow-complex",
+      "stage": "measurement",
+      "backflow": "BackFlow_Identity_Complex",
+      "fields": {"NVMCWarmUp": 32, "NVMCSample": 256, "NDataQtySmp": 1},
+      "expect": {"Nsite": 4, "NQPFull": 1, "complex_arithmetic": 1}
+    },
+    {
+      "name": "hubbard-lanczos",
+      "stage": "measurement",
+      "expert": "HubbardChainLanczos_Guide",
+      "fields": {"NLanczosMode": 1, "NLanczosStep": 1, "NVMCWarmUp": 100, "NVMCSample": 512, "NDataQtySmp": 1},
+      "expect": {"Nsite": 10, "NQPFull": 4}
+    }
+  ]
+}

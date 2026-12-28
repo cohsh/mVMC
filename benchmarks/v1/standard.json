@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "name": "hubbard-4x2-opt",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "stage": "optimization",
+      "fields": {"NSPGaussLeg": 8, "NVMCWarmUp": 10, "NVMCSample": 1000, "NSROptItrStep": 500, "NSROptItrSmp": 100},
+      "expect": {"Nsite": 8, "electrons": 8, "NQPFull": 8, "NPara": 52, "complex_arithmetic": 0}
+    },
+    {
+      "name": "hubbard-6x6-direct",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "standard": {"W": 6, "L": 6, "Wsub": 6, "Lsub": 6, "nelec": 36},
+      "stage": "optimization",
+      "fields": {"NSPGaussLeg": 1, "NVMCWarmUp": 10, "NVMCSample": 32, "NSROptItrStep": 3, "NSROptItrSmp": 1},
+      "expect": {"Nsite": 36, "electrons": 36, "NQPFull": 1, "NPara": 1962, "complex_arithmetic": 0}
+    },
+    {
+      "name": "hubbard-6x6-cg",
+      "inherit": "hubbard-6x6-direct",
+      "fields": {"NSRCG": 1, "NSROptCGMaxIter": 2048}
+    },
+    {
+      "name": "hubbard-4x2-fixed",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "stage": "measurement",
+      "replicas": true,
+      "fields": {"NSPGaussLeg": 8, "NVMCWarmUp": 64, "NVMCSample": 32, "NDataQtySmp": 32},
+      "expect": {"Nsite": 8, "electrons": 8, "NQPFull": 8, "NPara": 52, "complex_arithmetic": 0},
+      "green": [0, 0, 1, 0],
+      "density": [0, 0, 0, 0, 1, 0, 1, 0],
+      "kpath": "2 2\nG 0 0 0\nM 0.5 0.5 0\n4 2 1\n",
+      "targets": {"energy": 0.1, "green": 0.015, "density": 0.015, "spin": 0.05}
+    }
+  ]
+}
