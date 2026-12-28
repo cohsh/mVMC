@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-build/scripts"))
-from check_build import AREAS, COMMIT_CHECKS, compare, mpi_selection, results, select
+from check_build import AREAS, COMMIT_CHECKS, check_log, compare, mpi_selection, results, select
 from check_gc_refinement_inventory import (
     check_refinement, enabled_properties, parse_inventory, refinement_names,
 )
@@ -66,6 +66,14 @@ class Inventory(unittest.TestCase):
         report = results(plan, [line, line, line.replace("new", "other")], io.StringIO())
         self.assertEqual(report["unexpected"], ["other"])
         self.assertEqual(report["repeated"], ["new"])
+
+    def test_hidden_launcher_errors(self):
+        expected = {"first", "second"}
+        lines = ["2/8 Testing: second\n", "1/8 Testing: first\n"]
+        self.assertEqual(check_log(lines, expected), dict(log_complete=True, pmix_errors=[]))
+        self.assertFalse(check_log(lines[:1], expected)["log_complete"])
+        lines.extend(["PMIX ERROR: UNREACHABLE\n"] * 2)
+        self.assertEqual(check_log(lines, expected)["pmix_errors"], ["first"])
 
     def test_selection(self):
         serial = {"shared": registration("shared"), "inactive": registration("inactive", DISABLED=True)}

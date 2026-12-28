@@ -37,8 +37,10 @@ Keep performance claims on the [fixed protocol](../../mvmc-performance/SKILL.md)
 
 ## Measure the cost of the suite
 
-Use the same configuration and dependencies across revisions. Compare the
-plans first. Keep both reports and the raw CTest output in private storage.
+Use the same configuration and dependencies across revisions. Preserve
+the reports, raw CTest output and `Testing/Temporary/LastTest.log` privately
+before the next invocation. Even listing tests can replace this log.
+Compare the plans first.
 For example, with `WORK` set to a fresh private directory and `JOBS` to a
 positive number of allocated CTest slots, run
 
@@ -71,9 +73,14 @@ python3 "$check" build --tier routine --compare-build build-previous \
 
 Require a zero exit and `status=passed` for the **selected** tests.
 `planned` means no execution. A nonzero CTest exit gives `failed`.
-A zero exit with missing, unexpected or repeated success records gives
-`incomplete`. Check `unconfirmed` for skipped tests or unfamiliar CTest
-output. Inspect stderr for selection errors, which can stop before JSON is
+Missing, unexpected or repeated success records, incomplete log coverage
+and PMIx errors give `incomplete` on a zero exit. Check `unconfirmed` for
+skipped tests or unfamiliar CTest output. Inspect `log_complete` and
+`pmix_errors` even if CTest reports all tests passed. A launcher error
+can be hidden in a passing test, especially one expecting failure. Verify
+the expected solver diagnostic and actual communicator size. Check the MPI
+runtime and private temporary storage, then rerun the affected selection.
+Inspect stderr for selection errors, which can stop before JSON is
 written. Preserve the failing case and rerun by name after diagnosis.
 
 ## Complete release coverage

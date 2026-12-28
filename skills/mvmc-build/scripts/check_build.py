@@ -139,6 +139,21 @@ def results(plan, lines, stream):
     return report
 
 
+def check_log(lines, expected):
+    """Inspect output hidden by CTest without copying solver logs into the report."""
+    seen = set()
+    errors = set()
+    current = None
+    for line in lines:
+        header = re.match(r"^\s*\d+/\d+ Testing: (.+)$", line)
+        if header:
+            current = header.group(1).strip()
+            seen.add(current)
+        if "PMIX ERROR:" in line:
+            errors.add(current if current in expected else "unassigned")
+    return dict(log_complete=seen == expected, pmix_errors=sorted(errors))
+
+
 def run(directory, plan, jobs, stream):
     if "MVMC_MPI_PROCS" in os.environ or "MVMC_CUDA_BATCH" in os.environ:
         raise ValueError("Unset MVMC_MPI_PROCS and MVMC_CUDA_BATCH before running CTest")
@@ -149,13 +164,27 @@ def run(directory, plan, jobs, stream):
                "-I", ",".join([first, first, "1"] + rest)]
     if jobs is not None:
         command += ["--parallel", str(jobs)]
+    log = directory / "Testing/Temporary/LastTest.log"
+
+    def log_version():
+        if log.is_file():
+            st = log.stat()
+            return st.st_ino, st.st_size, st.st_mtime_ns
+
+    previous = log_version()
     start = time.monotonic()
     with subprocess.Popen(command, cwd=str(directory), stdout=subprocess.PIPE,
                           universal_newlines=True, errors="replace") as child:
         evidence = results(plan, child.stdout, stream)
     evidence.update(elapsed_seconds=time.monotonic() - start, exit_code=child.returncode,
                     requested_jobs=jobs)
-    incomplete = any(evidence[key] for key in ("unconfirmed", "unexpected", "repeated"))
+    if log.is_file() and log_version() != previous:
+        with log.open(errors="replace") as lines:
+            evidence.update(check_log(lines, {item["name"] for item in plan["tests"]}))
+    else:
+        evidence.update(log_complete=False, pmix_errors=[])
+    incomplete = not evidence["log_complete"] or any(
+        evidence[key] for key in ("unconfirmed", "unexpected", "repeated", "pmix_errors"))
     plan.update(result=evidence, status="failed" if child.returncode else
                 "incomplete" if incomplete else "passed")
 
