@@ -50,8 +50,11 @@ class Protocol(BenchmarkCase):
         options = ["spin", "sr-auto"]
         self.assertEqual(candidate_settings(options),
                          {"MVMC_COMPRESS_SPIN": "1", "MVMC_SR_SOLVER": "auto"})
-        with self.assertRaises(ValueError):
-            candidate_settings(["sr-sample", "sr-direct"])
+        self.assertEqual(candidate_settings(["sr-auto-direct"]),
+                         {"MVMC_SR_SOLVER": "auto-direct"})
+        for methods in (["sr-sample", "sr-direct"], ["sr-auto", "sr-auto-direct"]):
+            with self.assertRaises(ValueError):
+                candidate_settings(methods)
         self.plan["candidate_options"] = options
         for trial in self.pairs:
             trial["candidate"]["options"] = options

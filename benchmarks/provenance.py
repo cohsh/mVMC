@@ -26,7 +26,7 @@ SOLVER_OPTIONS = {
     "stream": ("MVMC_STREAM_SR", "1"),
     "pair": ("MVMC_PAIR_DETERMINANT", "1"),
     **{"sr-" + method: ("MVMC_SR_SOLVER", method)
-       for method in ("cg", "direct", "sample", "auto")},
+       for method in ("cg", "direct", "sample", "auto", "auto-direct")},
 }
 
 
