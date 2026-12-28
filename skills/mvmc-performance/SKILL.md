@@ -62,6 +62,10 @@ measured revision. Keep prior results in the archive. Check the option label
 and default coverage separately. Use `pages --refresh` only for layout
 changes. Exclude hardware or compiler changes from solver speedups.
 
+For [fixed-work totals](../../benchmarks/README.md#interpret-the-report),
+sum solver times by round before taking medians. Report the dominant case
+and keep input generation separate.
+
 Inspect every decision and both sets of costs. An inconclusive SR result
 still provides fixed-step timings. A slowdown across paired rounds requires
 investigation even if another case improved. Follow up with the large and

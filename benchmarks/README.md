@@ -426,6 +426,14 @@ the same executable and workload. CPU measurements imply no GPU speedup.
   uses the complete seed set. The report gives median elapsed time,
   median absolute deviation, paired costs and the largest process RSS
   per round. Nested [rank-zero timers](../src/mVMC/vmcclock.c) overlap.
+- For a fixed-work total on Standard or Large, use one complete paired
+  record. Exclude rows with `stage = generation`. For each arm, sum
+  `wall_seconds` across all remaining rows at each round index, then take
+  the median of those sums. Divide the control median by the candidate
+  median. Never drop an invalid case to obtain a total. Report the dominant
+  workload, options and individual ratios alongside it. This statistic
+  describes that mix of solver calls only. It cannot establish convergence
+  or a cost at matched statistical precision.
 - The repeatability rule checks each paired candidate/reference cost
   against the predeclared budget. All pairs over budget flag a regression.
   All at or below the budget are within it. For a stored control or
