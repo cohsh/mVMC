@@ -29,426 +29,134 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "math.h"
 #include "projection.h"
 
-inline double LogProjVal(const int *projCnt) {
-  int idx;
-  double z=0;
-  for(idx=0;idx<NProj;idx++) {
-    z += creal(Proj[idx]) * (double)(projCnt[idx]);
+/* Projection coefficients enter the amplitude through their real parts. */
+static inline double projectionExponent(const int *counts, const int *previous) {
+  double value = 0.0;
+  for (int p = 0; p < NProj; ++p) {
+    const int delta = counts[p] - (previous ? previous[p] : 0);
+    value += creal(Proj[p]) * (double)delta;
   }
-  return z;
+  return value;
 }
 
-inline double LogProjRatio(const int *projCntNew, const int *projCntOld) {
-  int idx;
-  double z=0;
-  for(idx=0;idx<NProj;idx++) {
-    z += creal(Proj[idx]) * (double)(projCntNew[idx]-projCntOld[idx]); //TBC we assume gutzwiller and jastrow is real
-  }
-  return z;
+inline double LogProjVal(const int *counts) {
+  return projectionExponent(counts, NULL);
 }
 
-inline double ProjRatio(const int *projCntNew, const int *projCntOld) {
-  int idx;
-  double z=0;
-  for(idx=0;idx<NProj;idx++) {
-    z += creal(Proj[idx]) * (double)(projCntNew[idx]-projCntOld[idx]); // TVC
-  }
-  return exp(z);
-}
-void MakeProjCnt(int *projCnt, const int *eleNum) {
-  const int *n0=eleNum; //up-spin
-  const int *n1=eleNum+Nsite; //down-spin
-  int idx,offset;
-  int ri,rj;
-  int xi,xj,xn,xm;
-  int r0,r1,r2,r3;
-  const int *dh;
-  /* optimization for Kei */
-  const int nProj=NProj;
-  const int nSite=Nsite;
-
-  /* initialization */
-  for(idx=0;idx<nProj;idx++) projCnt[idx] = 0;
-
-  /* Gutzwiller factor */
-  if(NGutzwillerIdx>0) {
-    for(ri=0;ri<nSite;ri++) {
-      projCnt[ GutzwillerIdx[ri] ] += n0[ri]*n1[ri];
-    }
-  }
-
-  /* Jastrow factor exp(sum {v_ij * (ni-1) * (nj-1)}) */
-  if(NJastrowIdx>0) {
-    offset = NGutzwillerIdx;
-    for(ri=0;ri<nSite;ri++) {
-      xi = n0[ri]+n1[ri]-1;
-      if(xi==0) continue;
-      for(rj=ri+1;rj<nSite;rj++) {
-        xj = n0[rj]+n1[rj]-1;
-        idx = offset + JastrowIdx[ri][rj];
-        projCnt[idx] += xi*xj;
-      }
-    }
-  }
-
-  /* Spin Jastrow factor exp(sum {v^s_ij * mi * mj}) */
-  if(NSpinJastrowIdx>0) {
-    offset = NGutzwillerIdx + NJastrowIdx;
-    for(ri=0;ri<nSite;ri++) {
-      xi = n0[ri]-n1[ri];
-      if(xi==0) continue;
-      for(rj=ri+1;rj<nSite;rj++) {
-        xj = n0[rj]-n1[rj];
-        idx = offset + SpinJastrowIdx[ri][rj];
-        projCnt[idx] += xi*xj;
-      }
-    }
-  }
-
-  /* 2-site doublon-holon correlation factor */
-  if(NDoublonHolon2siteIdx>0) {
-    offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
-    #pragma omp parallel for default(shared) private(xn,dh,ri,xi,r0,r1,xm,idx)
-    for(xn=0;xn<NDoublonHolon2siteIdx;xn++) {
-      dh=DoublonHolon2siteIdx[xn];
-      for(ri=0;ri<nSite;ri++) {
-        xi = n0[ri]+n1[ri];
-        if(xi==1) continue;
-        xi = xi/2; /* xi=0: holon, xi=1: doublon */
-
-        r0 = dh[2*ri];
-        r1 = dh[2*ri+1];
-        if(xi==0) {
-          xm = n0[r0]*n1[r0] + n0[r1]*n1[r1]; /* count doublons on r0 and r1 */
-        } else { /* doublon */
-          xm = (1-n0[r0])*(1-n1[r0]) 
-            + (1-n0[r1])*(1-n1[r1]); /* count holons on r0 and r1 */
-        }
-
-        idx = offset + xn + (xi+2*xm)*NDoublonHolon2siteIdx;
-        projCnt[idx] += 1;
-      }
-    }
-  }
-
-  /* 4-site doublon-holon correlation factor */
-  if(NDoublonHolon4siteIdx>0) {
-    offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx + 6*NDoublonHolon2siteIdx;
-    #pragma omp parallel for default(shared) private(xn,dh,ri,xi,r0,r1,r2,r3,xm,idx)
-    for(xn=0;xn<NDoublonHolon4siteIdx;xn++) {
-      dh=DoublonHolon4siteIdx[xn];
-      for(ri=0;ri<nSite;ri++) {
-        xi = n0[ri]+n1[ri];
-        if(xi==1) continue;
-        xi = xi/2; /* xi=0: holon, xi=1: doublon */
-
-        r0 = dh[4*ri];
-        r1 = dh[4*ri+1];
-        r2 = dh[4*ri+2];
-        r3 = dh[4*ri+3];
-        if(xi==0) {
-          /* count doublons on r0, r1, r2, r3 */
-          xm= n0[r0]*n1[r0] + n0[r1]*n1[r1]
-            + n0[r2]*n1[r2] + n0[r3]*n1[r3];
-        } else { /* doublon */
-          /* count holons on r0, r1, r2, r3 */
-          xm= (1-n0[r0])*(1-n1[r0]) + (1-n0[r1])*(1-n1[r1])
-            + (1-n0[r2])*(1-n1[r2]) + (1-n0[r3])*(1-n1[r3]);
-        }
-        
-        idx = offset + xn + (xi+2*xm)*NDoublonHolon4siteIdx;
-        projCnt[idx] += 1;
-      }
-    }
-  }
-
-  return;
+inline double LogProjRatio(const int *counts, const int *previous) {
+  return projectionExponent(counts, previous);
 }
 
-/* An electron with spin s hops from ri to rj. */
-void UpdateProjCnt(const int ri, const int rj, const int s,
-                   int *projCntNew, const int *projCntOld,
+inline double ProjRatio(const int *counts, const int *previous) {
+  return exp(LogProjRatio(counts, previous));
+}
+
+/* Each shell has two central occupations (holon, doublon) and z+1
+ * possible counts of neighbours with the opposite occupation. */
+static void countShell(int *counts, int groups, int **shell, int z,
+                       const int *up, const int *down) {
+  if (!groups) return;
+  #pragma omp parallel for if(groups > 1) default(shared)
+  for (int p = 0; p < groups; ++p) {
+    for (int b = 0; b < 2 * (z + 1); ++b) counts[p + b * groups] = 0;
+    for (int i = 0; i < Nsite; ++i) {
+      const int occupation = up[i] + down[i];
+      if (occupation == 1) continue;
+      int opposite = 0;
+      for (int k = 0; k < z; ++k) {
+        const int j = shell[p][z*i + k];
+        opposite += (up[j] + down[j] == 2 - occupation);
+      }
+      const int bin = occupation / 2 + 2 * opposite;
+      ++counts[p + bin * groups];
+    }
+  }
+}
+
+static void countDoublonHolon(int *counts, const int *up, const int *down) {
+  const int start = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
+  countShell(counts + start, NDoublonHolon2siteIdx, DoublonHolon2siteIdx, 2, up, down);
+  countShell(counts + start + 6 * NDoublonHolon2siteIdx,
+             NDoublonHolon4siteIdx, DoublonHolon4siteIdx, 4, up, down);
+}
+
+static inline int jastrowValue(const int *up, const int *down, int i, int spin) {
+  return spin ? up[i] - down[i] : up[i] + down[i] - 1;
+}
+
+static inline void countJastrow(int *counts, int **index, const int *up,
+                                const int *down, int spin) {
+  for (int i = 0; i < Nsite; ++i) {
+    const int xi = jastrowValue(up, down, i, spin);
+    if (!xi) continue;
+    for (int j = i + 1; j < Nsite; ++j)
+      counts[index[i][j]] += xi * jastrowValue(up, down, j, spin);
+  }
+}
+
+void MakeProjCnt(int *counts, const int *eleNum) {
+  if (!NProj) return;
+  const int *up = eleNum, *down = eleNum + Nsite;
+  const int spinStart = NGutzwillerIdx + NJastrowIdx;
+  for (int p = 0; p < spinStart + NSpinJastrowIdx; ++p) counts[p] = 0;
+  if (NGutzwillerIdx)
+    for (int i = 0; i < Nsite; ++i)
+      counts[GutzwillerIdx[i]] += up[i] * down[i];
+  if (NJastrowIdx)
+    countJastrow(counts + NGutzwillerIdx, JastrowIdx, up, down, 0);
+  if (NSpinJastrowIdx)
+    countJastrow(counts + spinStart, SpinJastrowIdx, up, down, 1);
+  if (NDoublonHolon2siteIdx || NDoublonHolon4siteIdx)
+    countDoublonHolon(counts, up, down);
+}
+
+static inline int pairIndex(int **index, int i, int k) {
+  return i < k ? index[i][k] : index[k][i];
+}
+
+/* x denotes the charge or magnetization AFTER the hop, d its change.
+ * The endpoint pair changes by x_i*d_j + d_i*x_j - d_i*d_j. For an
+ * on-site flip there is only one endpoint and no diagonal pair. */
+static inline void updateJastrow(int *counts, int **index, const int *up,
+                                 const int *down, int spin, int i, int j,
+                                 int di, int dj) {
+  if (i != j) {
+    counts[pairIndex(index, i, j)] += dj * jastrowValue(up, down, i, spin)
+                                    + di * jastrowValue(up, down, j, spin) - di * dj;
+  }
+  for (int k = 0; k < Nsite; ++k) {
+    const int x = jastrowValue(up, down, k, spin);
+    if (!x || k == i || k == j) continue;
+    counts[pairIndex(index, i, k)] += di * x;
+    counts[pairIndex(index, j, k)] += dj * x;
+  }
+}
+
+/* One hop (i,s) -> (j,t). Successive hops may update counts in place. */
+void UpdateProjCnt_fsz(int i, int j, int s, int t, int *counts,
+                       const int *previous, const int *eleNum) {
+  if (!NProj) return;
+  const int *up = eleNum, *down = eleNum + Nsite;
+  const int spinStart = NGutzwillerIdx + NJastrowIdx;
+  const int copy = i == j ? NProj : spinStart + NSpinJastrowIdx;
+  if (counts != previous)
+    for (int p = 0; p < copy; ++p) counts[p] = previous[p];
+  if (i == j && s == t) return;
+  if (NSpinJastrowIdx)
+    updateJastrow(counts + spinStart, SpinJastrowIdx, up, down, 1,
+                  i, j, 2*s - 1, 1 - 2*t);
+  if (i == j) return;
+  if (NGutzwillerIdx) {
+    counts[GutzwillerIdx[i]] -= up[i] + down[i];
+    counts[GutzwillerIdx[j]] += up[j] * down[j];
+  }
+  if (NJastrowIdx)
+    updateJastrow(counts + NGutzwillerIdx, JastrowIdx, up, down, 0, i, j, -1, 1);
+  if (NDoublonHolon2siteIdx || NDoublonHolon4siteIdx)
+    countDoublonHolon(counts, up, down);
+}
+
+void UpdateProjCnt(int i, int j, int s, int *counts, const int *previous,
                    const int *eleNum) {
-  const int *n0=eleNum;
-  const int *n1=eleNum+Nsite;
-  int idx,offset;
-  int rk;
-  int xi,xn,xm;
-  int r0,r1,r2,r3;
-  const int *dh;
-  /* optimization for Kei */
-  const int nProj=NProj;
-  const int nSite=Nsite;
-
-  if(projCntNew!=projCntOld) {
-    for(idx=0;idx<nProj;idx++) projCntNew[idx] = projCntOld[idx];
-  }
-  if(ri==rj) return;
-
-  if(NGutzwillerIdx>0){
-    idx = GutzwillerIdx[ri];
-    projCntNew[idx] -= n0[ri]+n1[ri];
-    idx = GutzwillerIdx[rj];
-    projCntNew[idx] += n0[rj]*n1[rj];
-  }
-
-  if(NJastrowIdx>0){
-    offset = NGutzwillerIdx; 
-    /* update [ri][rj] */
-    if(ri<rj) idx = offset + JastrowIdx[ri][rj];
-    else  idx = offset + JastrowIdx[rj][ri];
-    projCntNew[idx] += n0[ri]+n1[ri]-n0[rj]-n1[rj]+1;
-    /* update [ri][rk] (rk != ri, rj) */
-    for(rk=0;rk<nSite;rk++) {
-      if(rk==rj) continue;
-      if(rk==ri) continue;
-      if(rk>ri) idx = offset + JastrowIdx[ri][rk];
-      else idx = offset + JastrowIdx[rk][ri]; 
-      projCntNew[idx] -= n0[rk]+n1[rk]-1;
-    }
-    /* update [rj][rk] (rk != ri, rj) */
-    for(rk=0;rk<nSite;rk++) {
-      if(rk==ri) continue;
-      if(rk==rj) continue;
-      if(rk>rj) idx = offset + JastrowIdx[rj][rk];
-      else idx = offset + JastrowIdx[rk][rj]; 
-      projCntNew[idx] += n0[rk]+n1[rk]-1;
-    }
-  }
-
-  /* Spin Jastrow: eleNum is already updated (ri emptied, rj filled) */
-  if(NSpinJastrowIdx>0){
-    offset = NGutzwillerIdx + NJastrowIdx;
-    int ds = 2*s - 1; /* magnetization change at departure: s=0->-1, s=1->+1 */
-    /* update [ri][rj] */
-    if(ri<rj) idx = offset + SpinJastrowIdx[ri][rj];
-    else  idx = offset + SpinJastrowIdx[rj][ri];
-    projCntNew[idx] += ds*((n0[rj]-n1[rj])-(n0[ri]-n1[ri])) + 1;
-    /* update [ri][rk] (rk != ri, rj) */
-    for(rk=0;rk<nSite;rk++) {
-      if(rk==rj || rk==ri) continue;
-      if(rk>ri) idx = offset + SpinJastrowIdx[ri][rk];
-      else idx = offset + SpinJastrowIdx[rk][ri];
-      projCntNew[idx] += ds*(n0[rk]-n1[rk]);
-    }
-    /* update [rj][rk] (rk != ri, rj) */
-    for(rk=0;rk<nSite;rk++) {
-      if(rk==ri || rk==rj) continue;
-      if(rk>rj) idx = offset + SpinJastrowIdx[rj][rk];
-      else idx = offset + SpinJastrowIdx[rk][rj];
-      projCntNew[idx] -= ds*(n0[rk]-n1[rk]);
-    }
-  }
-
-  if(NDoublonHolon2siteIdx==0 && NDoublonHolon4siteIdx==0) return;
-
-  offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
-  for(idx=offset;idx<nProj;idx++) projCntNew[idx] = 0;
-
-  /* 2-site doublon-holon correlation factor */
-  offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
-  #pragma omp parallel for default(shared) private(xn,dh,rk,xi,r0,r1,xm,idx)
-  for(xn=0;xn<NDoublonHolon2siteIdx;xn++) {
-    dh=DoublonHolon2siteIdx[xn];
-    for(rk=0;rk<Nsite;rk++) {
-      xi = n0[rk]+n1[rk];
-      if(xi==1) continue;
-      xi = xi/2; /* xi=0: holon, xi=1: doublon */
-      
-      r0 = dh[2*rk];
-      r1 = dh[2*rk+1];
-      if(xi==0) {
-        xm = n0[r0]*n1[r0] + n0[r1]*n1[r1]; /* count doublons on r0 and r1 */
-      } else { /* doublon */
-        xm = (1-n0[r0])*(1-n1[r0]) 
-          + (1-n0[r1])*(1-n1[r1]); /* count holons on r0 and r1 */
-      }
-      
-      idx = offset + xn + (xi+2*xm)*NDoublonHolon2siteIdx;
-      projCntNew[idx] += 1;
-      
-    }
-  }
-
-  /* 4-site doublon-holon correlation factor */
-  offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx + 6*NDoublonHolon2siteIdx;
-  #pragma omp parallel for default(shared) private(xn,dh,rk,xi,r0,r1,r2,r3,xm,idx)
-  for(xn=0;xn<NDoublonHolon4siteIdx;xn++) {
-    dh=DoublonHolon4siteIdx[xn];
-    for(rk=0;rk<Nsite;rk++) {
-      xi = n0[rk]+n1[rk];
-      if(xi==1) continue;
-      xi = xi/2; /* xi=0: holon, xi=1: doublon */
-      
-      r0 = dh[4*rk];
-      r1 = dh[4*rk+1];
-      r2 = dh[4*rk+2];
-      r3 = dh[4*rk+3];
-      if(xi==0) {
-        /* count doublons on r0, r1, r2, r3 */
-        xm= n0[r0]*n1[r0] + n0[r1]*n1[r1]
-          + n0[r2]*n1[r2] + n0[r3]*n1[r3];
-      } else { /* doublon */
-        /* count holons on r0, r1, r2, r3 */
-        xm= (1-n0[r0])*(1-n1[r0]) + (1-n0[r1])*(1-n1[r1])
-          + (1-n0[r2])*(1-n1[r2]) + (1-n0[r3])*(1-n1[r3]);
-      }
-      
-      idx = offset + xn + (xi+2*xm)*NDoublonHolon4siteIdx;
-      projCntNew[idx] += 1;
-    }
-  }
-  
-  return;
-
-}
-//[s] MERGE BY TM
-/* An electron hops from (ri,s) to (rj,t).  This is valid for both
- * s==t and s!=t; for s==t the count update agrees with UpdateProjCnt(). */
-void UpdateProjCnt_fsz(const int ri, const int rj, const int s,const int t,
-                   int *projCntNew, const int *projCntOld,
-                   const int *eleNum) {
-  const int *n0=eleNum;
-  const int *n1=eleNum+Nsite;
-  int idx,offset;
-  int rk;
-  int xi,xn,xm;
-  int r0,r1,r2,r3;
-  const int *dh;
-  /* optimization for Kei */
-  const int nProj=NProj;
-  const int nSite=Nsite;
-
-  if(projCntNew!=projCntOld) {
-    for(idx=0;idx<nProj;idx++) projCntNew[idx] = projCntOld[idx];
-  }
-
-  /* Spin Jastrow for fsz: handle ri==rj case (on-site spin flip changes magnetization) */
-  if(NSpinJastrowIdx>0){
-    offset = NGutzwillerIdx + NJastrowIdx;
-    int dm_i = 2*s - 1;  /* magnetization change at ri */
-    int dm_j = 1 - 2*t;  /* magnetization change at rj */
-    if(ri==rj) {
-      int dm = dm_i + dm_j; /* total magnetization change at this site */
-      for(rk=0;rk<nSite;rk++) {
-        if(rk==ri) continue;
-        if(rk>ri) idx = offset + SpinJastrowIdx[ri][rk];
-        else idx = offset + SpinJastrowIdx[rk][ri];
-        projCntNew[idx] += dm*(n0[rk]-n1[rk]);
-      }
-    } else {
-      /* pair (ri,rj): delta(m_ri*m_rj) = dm_i*m_rj_new + dm_j*m_ri_new - dm_i*dm_j */
-      if(ri<rj) idx = offset + SpinJastrowIdx[ri][rj];
-      else idx = offset + SpinJastrowIdx[rj][ri];
-      projCntNew[idx] += dm_i*(n0[rj]-n1[rj]) + dm_j*(n0[ri]-n1[ri]) - dm_i*dm_j;
-      /* pair (ri,rk) */
-      for(rk=0;rk<nSite;rk++) {
-        if(rk==rj || rk==ri) continue;
-        if(rk>ri) idx = offset + SpinJastrowIdx[ri][rk];
-        else idx = offset + SpinJastrowIdx[rk][ri];
-        projCntNew[idx] += dm_i*(n0[rk]-n1[rk]);
-      }
-      /* pair (rj,rk) */
-      for(rk=0;rk<nSite;rk++) {
-        if(rk==ri || rk==rj) continue;
-        if(rk>rj) idx = offset + SpinJastrowIdx[rj][rk];
-        else idx = offset + SpinJastrowIdx[rk][rj];
-        projCntNew[idx] += dm_j*(n0[rk]-n1[rk]);
-      }
-    }
-  }
-
-  if(ri==rj) return; /* Gutzwiller, charge Jastrow, DH unchanged for on-site spin flip */
-
-  if(NGutzwillerIdx>0){
-    idx = GutzwillerIdx[ri];
-    projCntNew[idx] -= n0[ri]+n1[ri]; // fsz tricky !
-    idx = GutzwillerIdx[rj];
-    projCntNew[idx] += n0[rj]*n1[rj];
-  }
-
-  if(NJastrowIdx>0){
-    offset = NGutzwillerIdx; 
-    /* update [ri][rj] */
-    if(ri<rj) idx = offset + JastrowIdx[ri][rj];
-    else  idx = offset + JastrowIdx[rj][ri];
-    projCntNew[idx] += n0[ri]+n1[ri]-n0[rj]-n1[rj]+1;
-    /* update [ri][rk] (rk != ri, rj) */
-    for(rk=0;rk<nSite;rk++) {
-      if(rk==rj) continue;
-      if(rk==ri) continue;
-      if(rk>ri) idx = offset + JastrowIdx[ri][rk];
-      else idx = offset + JastrowIdx[rk][ri]; 
-      projCntNew[idx] -= n0[rk]+n1[rk]-1;
-    }
-    /* update [rj][rk] (rk != ri, rj) */
-    for(rk=0;rk<nSite;rk++) {
-      if(rk==ri) continue;
-      if(rk==rj) continue;
-      if(rk>rj) idx = offset + JastrowIdx[rj][rk];
-      else idx = offset + JastrowIdx[rk][rj]; 
-      projCntNew[idx] += n0[rk]+n1[rk]-1;
-    }
-  }
-
-  if(NDoublonHolon2siteIdx==0 && NDoublonHolon4siteIdx==0) return;
-
-  offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
-  for(idx=offset;idx<nProj;idx++) projCntNew[idx] = 0;
-
-  /* 2-site doublon-holon correlation factor */
-  offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
-  #pragma omp parallel for default(shared) private(xn,dh,rk,xi,r0,r1,xm,idx)
-  for(xn=0;xn<NDoublonHolon2siteIdx;xn++) {
-    dh=DoublonHolon2siteIdx[xn];
-    for(rk=0;rk<Nsite;rk++) {
-      xi = n0[rk]+n1[rk];
-      if(xi==1) continue;
-      xi = xi/2; /* xi=0: holon, xi=1: doublon */
-      
-      r0 = dh[2*rk];
-      r1 = dh[2*rk+1];
-      if(xi==0) {
-        xm = n0[r0]*n1[r0] + n0[r1]*n1[r1]; /* count doublons on r0 and r1 */
-      } else { /* doublon */
-        xm = (1-n0[r0])*(1-n1[r0]) 
-          + (1-n0[r1])*(1-n1[r1]); /* count holons on r0 and r1 */
-      }
-      
-      idx = offset + xn + (xi+2*xm)*NDoublonHolon2siteIdx;
-      projCntNew[idx] += 1;
-      
-    }
-  }
-
-  /* 4-site doublon-holon correlation factor */
-  offset = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx + 6*NDoublonHolon2siteIdx;
-  #pragma omp parallel for default(shared) private(xn,dh,rk,xi,r0,r1,r2,r3,xm,idx)
-  for(xn=0;xn<NDoublonHolon4siteIdx;xn++) {
-    dh=DoublonHolon4siteIdx[xn];
-    for(rk=0;rk<Nsite;rk++) {
-      xi = n0[rk]+n1[rk];
-      if(xi==1) continue;
-      xi = xi/2; /* xi=0: holon, xi=1: doublon */
-      
-      r0 = dh[4*rk];
-      r1 = dh[4*rk+1];
-      r2 = dh[4*rk+2];
-      r3 = dh[4*rk+3];
-      if(xi==0) {
-        /* count doublons on r0, r1, r2, r3 */
-        xm= n0[r0]*n1[r0] + n0[r1]*n1[r1]
-          + n0[r2]*n1[r2] + n0[r3]*n1[r3];
-      } else { /* doublon */
-        /* count holons on r0, r1, r2, r3 */
-        xm= (1-n0[r0])*(1-n1[r0]) + (1-n0[r1])*(1-n1[r1])
-          + (1-n0[r2])*(1-n1[r2]) + (1-n0[r3])*(1-n1[r3]);
-      }
-      
-      idx = offset + xn + (xi+2*xm)*NDoublonHolon4siteIdx;
-      projCntNew[idx] += 1;
-    }
-  }
-  
-  return;
+  UpdateProjCnt_fsz(i, j, s, s, counts, previous, eleNum);
 }
