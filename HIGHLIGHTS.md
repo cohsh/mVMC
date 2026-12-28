@@ -4,8 +4,10 @@ This unofficial fork builds on the C solver in [mVMC 1.5.0](https://github.com/i
 The original methods and software are the work of the upstream mVMC developers.
 
 - Real stochastic reconfiguration (SR) uses real moments throughout matrix assembly, reducing [workspace memory](src/mVMC/setmemory.c). See the [fixed-work comparison](BENCHMARKS.md).
-- For balanced antiparallel pairs, [optional spin compression](benchmarks/README.md#discrete-spin-projection) preserves the input quadrature moments. Serial real SR can also reuse the energy and derivatives of an identical consecutive state while counting every visit.
-- [Stored-column SR](benchmarks/README.md#stored-sr-columns) can factor a sample-sized system for many active parameters. Single-rank real runs check the original equation before accepting the update. CG remains available when the check fails.
+- For balanced antiparallel pairs, [optional spin compression](benchmarks/README.md#discrete-spin-projection) preserves the input quadrature moments.
+- [Streaming real SR](benchmarks/README.md#streaming-diagnostics) retains at most two configurations and shares fully rebuilt sampler matrices. Serial runs can also reuse consecutive identical states. Every visit still contributes to SR.
+- [Stored-column SR](benchmarks/README.md#stored-sr-columns) can factor the smaller of the sample and parameter systems. Single-rank real runs reuse idle CG workspace when the factor fits and check the original equation before accepting the update.
+- Real fixed-spin transfer energies [sum changed correlation factors](src/mVMC/projection.c) in index order for large parameter tables without doublon–holon factors. A [five-site regression](test/projection_update_unit.c) checks each legal hop against a full recount.
 - [Real canonical rebuilds](benchmarks/README.md#isolate-an-experimental-algorithm) can use a half-size determinant when both occupied same-spin blocks vanish exactly. Singular and ill-conditioned blocks retain the full skew treatment.
 - MPI ranks retain only their assigned samples in canonical runs without BackFlow or Lanczos corrections.
 - Ordinary fixed-spin sampling and SR with antiparallel pairs retain configurations with [singular projection components](skills/mvmc-validation/references/dimer.md) when the total amplitude is nonzero. This path excludes BackFlow and Lanczos.
