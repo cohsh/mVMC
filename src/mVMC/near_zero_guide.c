@@ -1,3 +1,4 @@
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 
@@ -46,6 +47,22 @@ int NearZeroGuideEvaluate(const double complex *qpFullWeight,
   out->floored = (out->abs_ip < sqrtEps * out->abs_sum);
   out->log_guide = log(fmax(out->abs_ip, sqrtEps * out->abs_sum));
   return 0;
+}
+
+int PairProjectionResolved(const double complex *weight, const double *pf,
+                            int count, double worst) {
+  /* The conditioning of each solve and cancellation in the sum can
+   * amplify each other. This conservative screen only requests a full
+   * rebuild. It never substitutes a floor for the projected amplitude. */
+  NearZeroGuide guide;
+#ifdef _mpi_use
+  const NearZeroGuideComm self = MPI_COMM_SELF;
+#else
+  const NearZeroGuideComm self = 0;
+#endif
+  return worst >= 1 && NearZeroGuideEvaluate(weight, pf, 0, count,
+          sqrt(DBL_EPSILON) * worst, self, &guide) == 0 &&
+         isnormal(guide.abs_ip) && isfinite(guide.abs_sum) && !guide.floored;
 }
 
 double NearZeroGuideWeight(double logAbsIp,

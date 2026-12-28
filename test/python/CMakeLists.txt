@@ -2784,6 +2784,8 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
     set_tests_properties(FixedState_Experiment PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 endif()
 
+set(dimer_check ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runtest_projected_dimer.py
+    ${CMAKE_BINARY_DIR})
 # The two-point projection has an empty slice with four ranks.
 foreach(ranks 1 2 4)
     set(name ProjectedDimer_np${ranks})
@@ -2794,11 +2796,18 @@ foreach(ranks 1 2 4)
              "MVMC_MPIEXEC=${MPIEXEC_EXECUTABLE}"
              "MVMC_MPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}")
     endif()
-    add_test(NAME ${name} COMMAND ${PYTHON_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/runtest_projected_dimer.py ${CMAKE_BINARY_DIR})
+    add_test(NAME ${name} COMMAND ${dimer_check})
     math(EXPR cores "2 * ${ranks}")
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" PROCESSORS ${cores})
 endforeach()
+
+if(MVMC_CUDA)
+    add_test(NAME ProjectedDimer_CUDA COMMAND ${dimer_check} --cuda)
+    add_test(NAME ProjectedDimer_NoDevice COMMAND ${dimer_check} --no-device)
+    set_tests_properties(ProjectedDimer_CUDA PROPERTIES LABELS "cuda" RESOURCE_LOCK cuda_device)
+    set_tests_properties(ProjectedDimer_CUDA ProjectedDimer_NoDevice PROPERTIES
+        ENVIRONMENT "OMP_NUM_THREADS=1;MVMC_PAIR_DETERMINANT=0;MVMC_STREAM_FIXED=0")
+endif()
 
 add_test(NAME SR_ReuseMeasurement COMMAND ${PYTHON_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/runtest_reuse_measurement.py ${CMAKE_BINARY_DIR} $<BOOL:${PFAFFIAN_BLOCKED}>)

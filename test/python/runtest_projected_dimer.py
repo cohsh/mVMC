@@ -1,4 +1,5 @@
 """Test equivalent regular and partially singular canonical pair states."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -12,10 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-valida
 import hubbard_dimer as dimer
 from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
-from regression import charge_inversions, check_mpi_size, sr_solvers
+from regression import charge_inversions, check_mpi_size, cuda_batches, read_time, sr_solvers
 
 
 SEED = 11
+SAMPLES = 512
 DT, SHIFT = 0.01, 0.01
 ONE_ENTRY = (0, 0, 0, 1)
 ALL_ENTRIES = (1, 1, 1, 1)
@@ -75,10 +77,10 @@ def check_observables(work, local, ratio=dimer.PAIR):
 
 
 def run_case(solver, work, pair, procs, cg=None, path=0, *,
-             samples=512, seed=SEED, optimize=ONE_ENTRY, store=None):
+             samples=SAMPLES, seed=SEED, optimize=ONE_ENTRY, store=None, bins=1):
     # SR-CG supports independent chains only. Split a single
     # chain over all ranks for fixed-state and direct SR runs.
-    settings = dict(NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
+    settings = dict(NDataQtySmp=bins, NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
     if cg is not None:
         settings.update(NVMCCalMode=0, NSROptItrStep=1, NSROptItrSmp=1,
                         NSRCG=cg, DSROptStepDt=DT, DSROptStaDel=SHIFT)
@@ -125,13 +127,64 @@ def charge_inversion(solver, directory):
     np.testing.assert_allclose(occupations, np.array([1., 4.])/7, atol=0.03, rtol=0)
 
 
-def exercise(build, directory):
+def check_records(outputs, filenames):
+    for filename in filenames:
+        records = [(output / filename).read_bytes() for output in outputs]
+        if not records[0] or len(set(records)) != 1:
+            raise AssertionError(f"Empty or different {filename}")
+    counts = [read_time(output / "zvo_time_001.dat") for output in outputs]
+    if not counts[0] or any(row != counts[0] for row in counts[1:]):
+        raise AssertionError(f"Sampling counters changed in {outputs}")
+
+
+def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
+    cpu, gpu = (directory / f"{label}-{backend}" for backend in ("cpu", "cuda"))
+    bins = 2 if label == "regular" else 1  # Refill the workspace across bins.
+    for enabled, work in enumerate((cpu, gpu)):
+        with patch.dict(os.environ, MVMC_CUDA_BATCH=str(enabled)):
+            run_case(solver, work, pair, procs, bins=bins)
+    if "MVMC_CUDA_BATCH samples=" in (cpu / "run.log").read_text():
+        raise AssertionError(f"{label}: CUDA ran in the CPU control")
+    summary, _ = verified_measurement(cpu, local, SEED)
+    # Nonzero amplitudes and the bin normalization are powers of two. Check
+    # every printed field, including operator indices and energy moments.
+    check_records([cpu / "output", gpu / "output"],
+                  [f"zvo_{field}_{index:03d}.dat" for index in range(1, bins + 1)
+                   for field in ("out", "var", "cisajs", "NBodyG")])
+
+    # With unit weights the measured double occupancy counts precisely
+    # the mixed-state visits for which one translated component vanishes.
+    visits = SAMPLES * summary["double_occupancy"]
+    doublons = round(visits)
+    if not 0 < doublons < SAMPLES or abs(visits - doublons) > dimer.IDENTITY_TOLERANCE:
+        raise AssertionError(f"{label}: invalid doublon count {visits}")
+    expected = {"regular": 0, "singular": SAMPLES, "mixed": doublons}[label]
+    samples = bins * SAMPLES
+    if no_device:
+        expected = samples
+    counts = cuda_batches(gpu)
+    total, fallback = counts["samples"], counts["fallback"]
+    if total != samples or fallback != expected:
+        raise AssertionError(
+            f"{label}: expected {expected}/{samples} CPU fallbacks, got {fallback}/{total}")
+    print(f"{label}: {total - fallback} CUDA measurements, {fallback} CPU fallbacks")
+
+
+def exercise(build, directory, *, cuda=False, no_device=False):
     solver = build / "src/mVMC/vmc.out"
     procs = os.environ.get("MVMC_MPI_PROCS")
     if procs:
         os.environ["MVMC_TEST_REPORT_SIZE"] = "1"
     local, _, _ = dimer.reference()
     cases = projected_pairs()
+    if cuda or no_device:
+        if procs and int(procs) != 1:
+            raise ValueError("The CUDA dimer check requires a single rank")
+        if no_device:
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        for label, pair in cases.items():
+            check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
+        return
     if not procs:
         with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHARGE_INVERSION="1"):
             charge_inversion(solver, directory)
@@ -186,5 +239,13 @@ def exercise(build, directory):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-device", action="store_true",
+                      help="Hide devices and verify all measurements fall back to the CPU")
+    mode.add_argument("--cuda", action="store_true",
+                      help="Check fixed-state GPU measurements and singular CPU fallbacks")
+    args = parser.parse_args()
     with TemporaryDirectory(dir=".") as tmp:
-        exercise(Path(sys.argv[1]).resolve(), Path(tmp).resolve())
+        exercise(args.build.resolve(), Path(tmp).resolve(), cuda=args.cuda, no_device=args.no_device)

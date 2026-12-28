@@ -34,6 +34,10 @@ int NearZeroGuideEvaluate(const double complex *qpFullWeight,
                           NearZeroGuideComm comm,
                           NearZeroGuide *out);
 
+/* A complete real projection on this rank and max kappa_1 of its pair blocks. */
+int PairProjectionResolved(const double complex *weight, const double *pf,
+                            int count, double worst);
+
 /* |psi|^2 / q_eps from log|P|, log|J|, and stored log q_eps. */
 double NearZeroGuideWeight(double logAbsIp,
                            double logProj,

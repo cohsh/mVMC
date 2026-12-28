@@ -1,6 +1,6 @@
 ---
 name: mvmc-build
-description: Configure and diagnose an mVMC CPU build, identify dependency, ABI, MPI and OpenMP problems, and verify which tests can actually run.
+description: Configure and diagnose CPU and optional CUDA builds of mVMC, identify dependency, ABI, MPI and OpenMP problems, and verify which tests can actually run.
 ---
 
 # Build and check mVMC
@@ -32,6 +32,35 @@ and an authorized allocation for builds and runs.
 4. For a no-MPI control add `-DCMAKE_DISABLE_FIND_PACKAGE_MPI=ON` and
    `-DUSE_SCALAPACK=OFF` in a fresh build directory. Compare output for the
    same logical chains and seeds. See [validation](../mvmc-validation/SKILL.md).
+
+## Check optional CUDA measurements
+
+The default build needs no CUDA toolkit. For a separate build of the same
+source, add `-DMVMC_CUDA=ON` to step 2 with CMake 3.17 or newer, the CUDA
+runtime and cuBLAS. Use `-DCUDAToolkit_ROOT` if discovery is ambiguous.
+With testing enabled, check the CPU fallback first. Run the final two tests
+only on an allocated GPU.
+
+```sh
+python3 skills/mvmc-build/scripts/check_build.py build-cuda ProjectedDimer_NoDevice --run
+python3 skills/mvmc-build/scripts/check_build.py build-cuda FullSkewRecovery_CUDA ProjectedDimer_CUDA --run
+```
+
+Set `MVMC_CUDA_BATCH=1` for the solver process only. Start with a single
+rank, one visible GPU and real, fixed-particle, fixed-spin measurements at
+fixed parameters. The experimental path batches double precision LU and
+inversion for occupied matrices whose same-spin blocks vanish. Sampling,
+projection, observables and accumulation stay on the CPU. Leave
+`MVMC_PAIR_DETERMINANT` and `MVMC_STREAM_FIXED` unset since both CPU
+options take precedence.
+
+Check `accelerated` and `fallback` counts on standard error. A successful
+exit alone gives no evidence of GPU execution. Unsupported modes, oversized
+projection groups, numerical rejection or a device failure use the CPU.
+The dimer check verifies the counts and all reported observables with the
+same chain. The matrix check exercises pivot exchanges and both inverse
+residuals. These are correctness checks. Include transfers and setup in
+any timing, and keep GPU trials separate from the fixed CPU suites.
 
 ## Compare release inventories
 

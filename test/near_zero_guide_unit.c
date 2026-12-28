@@ -48,6 +48,15 @@ int main(int argc, char **argv) {
 #endif
 
   {
+    const double partial[2] = {1.0, -1.0 + 0x1p-18};
+    const double aligned[2] = {1.0, 1.0};
+    const double zero[2] = {0.0, 0.0};
+    CHECK(PairProjectionResolved(one, partial, 2, 1.0), "mild cancellation alone");
+    CHECK(PairProjectionResolved(one, aligned, 2, 1024.0), "conditioning alone");
+    CHECK(!PairProjectionResolved(one, partial, 2, 1024.0), "combined loss of precision");
+    CHECK(!PairProjectionResolved(one, zero, 2, 1.0), "zero projected amplitude");
+  }
+  {
     const double pf[4] = {0.3, -0.1, 0.25, 0.05};
     NearZeroGuide guide;
     evaluate_all(one, pf, 4, 0.0, comm, &guide);

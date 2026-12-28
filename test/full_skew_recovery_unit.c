@@ -160,6 +160,23 @@ static int rebuild(int cx,int fsz,int *idx,int *spn,int start,int end) {
   return cx ? (fsz?CalculateMAll_fsz(idx,spn,start,end):CalculateMAll_fcmp(idx,start,end))
             : (fsz?CalculateMAll_fsz_real(idx,spn,start,end):CalculateMAll_real(idx,start,end));
 }
+#ifdef MVMC_CUDA
+static int cuda_pair_rebuild(const int *idx,int start,int count) {
+  CudaLU *lu=cudaLUCreate(Ne,count);
+  if(!lu) return 0;
+  int *rowMap=allocate(Nsize,sizeof(*rowMap));
+  double *norm=allocate(count,sizeof(*norm));
+  double worst;
+  int ok=packPairRange(lu,norm,0,idx,start,count,rowMap) && cudaLUSolve(lu,count)
+         && unpackPairRange(lu,norm,0,count,&worst) && worst>1.0;
+  /* The largest entry of column one is in row two in both projections. */
+  for(int q=0;q<count && ok;q++) ok=lu->pivot[q*Ne]==2;
+  free(norm);
+  free(rowMap);
+  cudaLUDestroy(lu);
+  return ok;
+}
+#endif
 static void pair_fallback_checks(const int *idx,int start,int end,int stride) {
   double *s=SlaterElm_real+start*stride;
   /* The other projection must still use the reduced kernel. */
@@ -185,6 +202,52 @@ static void pair_fallback_checks(const int *idx,int start,int end,int stride) {
   CHECK(isnormal(PfM_real[0]) && PfM_real[1]==0,"finite and zero weights stay distinct");
   for(int k=Nsize*Nsize;k<2*Nsize*Nsize;k++)
     CHECK(InvM_real[k]==0,"zero component clears the previous inverse");
+}
+static void check_projections(const double complex *a,int n,int kind,int cx,int fsz,int start,
+                              double scale,double complex expected,const double complex *reference) {
+  const int nsq=n*n;
+  for(int qp=0;qp<2;qp++) {
+    double complex pf=cx?PfM[qp]:PfM_real[qp];
+    double qpScale=1+0.125*(start+qp);
+    double complex qpExpected=expected*pow(qpScale,n/2);
+    if(fault==7) CHECK(creal(pf)==DBL_MAX && cimag(pf)==DBL_MAX,"finite components whose sum overflows");
+    else CHECK(cabs(pf-qpExpected)<=1e-10*fmax(DBL_MIN,cabs(qpExpected)),"Pfaffian sign/phase/value");
+    double residual=0,skew=0;
+    for(int i=0;i<n;i++) for(int j=0;j<n;j++) {
+      double complex left=0,right=0;
+      for(int k=0;k<n;k++) {
+        left+=qpScale*a[i*n+k]*(cx?InvM[qp*nsq+k*n+j]:InvM_real[qp*nsq+k*n+j]);
+        right+=(cx?InvM[qp*nsq+i*n+k]:InvM_real[qp*nsq+i*n+k])*qpScale*a[k*n+j];
+      }
+      CHECK(isfinite(creal(left)) && isfinite(cimag(left)) &&
+            isfinite(creal(right)) && isfinite(cimag(right)),"finite matrix products");
+      residual=fmax(residual,fmax(cabs(left-(i==j)),cabs(right-(i==j))));
+      double complex v=cx?InvM[qp*nsq+i*n+j]:InvM_real[qp*nsq+i*n+j];
+      double complex t=cx?InvM[qp*nsq+j*n+i]:InvM_real[qp*nsq+j*n+i];
+      CHECK(isfinite(creal(v)) && isfinite(cimag(v)),"finite inverse");
+      if(n<=8) {
+        double error=cabs(v*scale*qpScale-reference[i*n+j]);
+        max_cofactor_error=fmax(max_cofactor_error,error);
+        CHECK(error<=64*DBL_EPSILON,"scaled inverse matches independent Pfaffian cofactors");
+      }
+      skew=fmax(skew,cabs(v+t));
+    }
+    max_residual=fmax(max_residual,residual);
+    max_scaled_skew=fmax(max_scaled_skew,skew*scale);
+    CHECK(residual<1e-10,"left/right inverse with mVMC row-major sign");
+    /* Coupled rows evaluate opposite entries in different orders.
+     * Their roundoff scales as 1/scale. Keep the absolute check for
+     * independent pairs, which need only a single reciprocal. */
+    CHECK(skew<(kind==1?64*DBL_EPSILON/scale:1e-10),"skew inverse");
+    if(snapshot) {
+      printf("n%d cx%d fsz%d qp%d pf=%a,%a",n,cx,fsz,qp,creal(pf),cimag(pf));
+      for(int i=0;i<nsq;i++) {
+        double complex v=cx?InvM[qp*nsq+i]:InvM_real[qp*nsq+i];
+        printf(" %a,%a",creal(v),cimag(v));
+      }
+      puts("");
+    }
+  }
 }
 static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect_ok,double complex phase) {
   const int start=2+2*rank_id, end=start+2, nsq=n*n;
@@ -245,50 +308,19 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
     else if (small)
       CHECK(inversions==0,"both small matrices use the pivot transform");
     else CHECK(inversions==2,"both rank-local QPs inverted");
-    double complex reference[64];
+    double complex reference[64]={0};
     if(n<=8) reference_inverse(a,n,scale,reference);
-    for(int qp=0;qp<2 && status==0;qp++) {
-      double complex pf=cx?PfM[qp]:PfM_real[qp];
-      double qpScale=1+0.125*(start+qp);
-      double complex qpExpected=expected*pow(qpScale,n/2);
-      if(fault==7) CHECK(creal(pf)==DBL_MAX && cimag(pf)==DBL_MAX,"finite components whose sum overflows");
-      else CHECK(cabs(pf-qpExpected)<=1e-10*fmax(DBL_MIN,cabs(qpExpected)),"Pfaffian sign/phase/value");
-      double residual=0,skew=0;
-      for(int i=0;i<n;i++) for(int j=0;j<n;j++) {
-        double complex left=0,right=0;
-        for(int k=0;k<n;k++) {
-          left+=qpScale*a[i*n+k]*(cx?InvM[qp*nsq+k*n+j]:InvM_real[qp*nsq+k*n+j]);
-          right+=(cx?InvM[qp*nsq+i*n+k]:InvM_real[qp*nsq+i*n+k])*qpScale*a[k*n+j];
-        }
-        CHECK(isfinite(creal(left)) && isfinite(cimag(left)) &&
-              isfinite(creal(right)) && isfinite(cimag(right)),"finite matrix products");
-        residual=fmax(residual,fmax(cabs(left-(i==j)),cabs(right-(i==j))));
-        double complex v=cx?InvM[qp*nsq+i*n+j]:InvM_real[qp*nsq+i*n+j];
-        double complex t=cx?InvM[qp*nsq+j*n+i]:InvM_real[qp*nsq+j*n+i];
-        CHECK(isfinite(creal(v)) && isfinite(cimag(v)),"finite inverse");
-        if(n<=8) {
-          double error=cabs(v*scale*qpScale-reference[i*n+j]);
-          max_cofactor_error=fmax(max_cofactor_error,error);
-          CHECK(error<=64*DBL_EPSILON,"scaled inverse matches independent Pfaffian cofactors");
-        }
-        skew=fmax(skew,cabs(v+t));
-      }
-      max_residual=fmax(max_residual,residual);
-      max_scaled_skew=fmax(max_scaled_skew,skew*scale);
-      CHECK(residual<1e-10,"left/right inverse with mVMC row-major sign");
-      /* Coupled rows evaluate opposite entries in different orders.
-       * Their roundoff scales as 1/scale. Keep the absolute check for
-       * independent pairs, which need only a single reciprocal. */
-      CHECK(skew<(kind==1?64*DBL_EPSILON/scale:1e-10),"skew inverse");
-      if(snapshot) {
-        printf("n%d cx%d fsz%d qp%d pf=%a,%a",n,cx,fsz,qp,creal(pf),cimag(pf));
-        for(int i=0;i<nsq;i++) {
-          double complex v=cx?InvM[qp*nsq+i]:InvM_real[qp*nsq+i];
-          printf(" %a,%a",creal(v),cimag(v));
-        }
-        puts("");
+    if(status==0) check_projections(a,n,kind,cx,fsz,start,scale,expected,reference);
+#ifdef MVMC_CUDA
+    if(kind==PAIR_BLOCK && mvmcOptionEnabled("MVMC_CUDA_BATCH")) {
+      const int ok=cuda_pair_rebuild(idx,start,end-start);
+      CHECK(ok,"CUDA pair LU and pivot exchange");
+      if(ok) {
+        check_projections(a,n,kind,cx,fsz,start,scale,expected,reference);
+        if(rank_id==0) fprintf(stderr,"CUDA pair LU: Ne=%d projections=%d\n",Ne,end-start);
       }
     }
+#endif
     if(kind==1 && !small && !fault) CHECK(last_info==0,"normal-path fixture has INFO=0");
   } else {
     CHECK(fault==1?status==-4:status>0,"failure status is preserved or positive");

@@ -456,11 +456,28 @@ void FreeMemoryDef() {
   return;
 }
 
+#ifdef MVMC_CUDA
+#include "include/cuda_lu.h"
+/* Bound each matrix slab to 16 MiB and never split a configuration across
+ * tiles. The sampler and the order of estimator accumulation stay on CPU. */
+enum { PairTileLimit = 192 };
+typedef struct {
+  CudaLU *lu;
+  int *rowMap;
+  double norm[PairTileLimit];
+  int slot[PairTileLimit];
+  int capacity, first, end, used;
+} PairTile;
+#endif
+
 /* Sample indices remain global within a chain, including in diagnostics.
  * Only the saved arrays use local slots. Replay and Lanczos paths can
  * inspect other samples and keep their existing full-chain storage. */
 static struct {
   int start, end, offset, count, stream, invert;
+#ifdef MVMC_CUDA
+  PairTile pairs;
+#endif
 } sampleStorage;
 
 static size_t sampleSlot(int sample) {
@@ -786,6 +803,11 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
 
 void FreeMemory() {
   FreeWorkSpaceAll();
+#ifdef MVMC_CUDA
+  cudaLUDestroy(sampleStorage.pairs.lu);
+  free(sampleStorage.pairs.rowMap);
+  sampleStorage.pairs = (PairTile){0};
+#endif
 
   if(NVMCCalMode==1){
     free(PhysCisAjs);

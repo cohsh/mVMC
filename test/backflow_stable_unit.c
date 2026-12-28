@@ -141,7 +141,33 @@ static int exercise_pivot_sign(int block) {
   return 0;
 }
 
+/* Exact binary factors with condition number 2^20. In forward order the
+ * unscaled partial product rounds 1.5 subnormal units to two. Reversing
+ * the diagonal overflows before the compensating factors arrive. */
+static int exercise_product_range(void) {
+  enum { block=216 };
+  int pivot[block];
+  double *a=calloc(block*block,sizeof(*a));
+  double complex *z=calloc(block*block,sizeof(*z));
+  CHECK(a && z);
+  for(int reverse=0;reverse<2;reverse++) {
+    for(int i=0;i<block;i++) {
+      int j=reverse ? block-1-i : i;
+      double d=j<107 ? 0x1p-10 : j==107 ? 0.09375 : j<215 ? 0x1p10 : 16;
+      pivot[i]=i+1;
+      a[i*(block+1)]=d;
+      z[i*(block+1)]=i==0 ? I*d : d;
+    }
+    CHECK(BFStablePf_real(a,pivot,block)==1.5);
+    CHECK(BFStablePf_fcmp(z,pivot,block)==1.5*I);
+  }
+  free(z);
+  free(a);
+  return 0;
+}
+
 int main(void) {
+  CHECK(exercise_product_range()==0);
   for(int block=2;block<=8;block*=2) for(int e=0;e<=24;e+=8) for(int z=0;z<2;z++)
     CHECK(exercise(block,e,z)==0);
   for(int block=1;block<=9;block++) CHECK(exercise_pivot_sign(block)==0);

@@ -166,6 +166,54 @@ static MeasurementSample measurementSample(int index) {
   return s;
 }
 
+#ifdef MVMC_CUDA
+static void beginPairTile(PairTile *tile, const MeasurementBatch *batch) {
+  tile->end = tile->used = 0;
+  /* Dimensions, projection weights and sample layout are fixed across
+   * bins. A failed device remains disabled for the rest of the run. */
+  if (tile->capacity) return;
+  int worldSize;
+  MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
+  /* An explicit CPU determinant request takes precedence, so a declined
+   * device result can always fall back to the full skew factorization. */
+  if (worldSize != 1 || batch->parentSize != 1 || sampleStorage.stream || !useRealDirectGreen() ||
+      mvmcOptionEnabled("MVMC_PAIR_DETERMINANT") || Ne <= 0 || Ne > Nsite ||
+      Nsize != 2LL * Ne || NQPFull <= 0 || batch->end <= batch->start) return;
+  const size_t limit = (16u << 20) / sizeof(double) / Ne / Ne;
+  tile->capacity = (int)(limit < PairTileLimit ? limit : PairTileLimit) / NQPFull;
+  if (tile->capacity > batch->end - batch->start) tile->capacity = batch->end - batch->start;
+  if (!tile->capacity) return;
+  tile->rowMap = malloc((size_t)Nsize * sizeof(int));
+  if (tile->rowMap) tile->lu = cudaLUCreate(Ne, tile->capacity * NQPFull);
+}
+
+static int usePairTile(PairTile *tile, int sample, int end) {
+  if (!tile->lu) return 0;
+  if (sample >= tile->end) {
+    tile->first = sample;
+    tile->end = end - sample < tile->capacity ? end : sample + tile->capacity;
+    int count = 0;
+    for (int j = sample; j < tile->end; ++j) {
+      const int *idx = measurementSample(j).idx;
+      int ok = packPairRange(tile->lu, tile->norm, count, idx, 0, NQPFull, tile->rowMap);
+      tile->slot[j - sample] = ok ? count : -1;
+      if (ok) count += NQPFull;
+    }
+    if (count && !cudaLUSolve(tile->lu, count)) {
+      cudaLUDestroy(tile->lu);
+      tile->lu = NULL;
+      return 0;
+    }
+  }
+  const int slot = tile->slot[sample - tile->first];
+  double worst;
+  if (slot < 0 || !unpackPairRange(tile->lu, tile->norm, slot, NQPFull, &worst) ||
+      !PairProjectionResolved(QPFullWeight, PfM_real, NQPFull, worst)) return 0;
+  ++tile->used;
+  return 1;
+}
+#endif
+
 /* Preserve particle order as well as occupations. A permutation can change
  * the Pfaffian sign and the order of floating-point operations. */
 static int sameFixedSzState(const MeasurementSample *a, const MeasurementSample *b) {
@@ -784,6 +832,11 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   int lanczos2CalHCAGuardAudit = 0;
 #endif
   MeasurementBatch batch = beginMeasurement(comm_parent, comm, NULL);
+#ifdef MVMC_CUDA
+  PairTile *tile = &sampleStorage.pairs;
+  const int cudaRequested = mvmcOptionEnabled("MVMC_CUDA_BATCH");
+  if (cudaRequested) beginPairTile(tile, &batch);
+#endif
   const int rank = batch.rank;
   const int history = measurementHistory(&batch);
   SRVisit visits[SR_HISTORY];
@@ -925,6 +978,9 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
           previousScratch = 0;
         }
       }
+#ifdef MVMC_CUDA
+      if (cudaRequested && tile->lu) s.current = usePairTile(tile, sample, batch.end);
+#endif
       if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
       previousScratch = NVMCCalMode == 1 && scratch && InvM_real == scratch;
     }
@@ -1248,6 +1304,12 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   }
   finishMeasurement(&batch, comm_parent);
   const int count = batch.end - batch.start;
+#ifdef MVMC_CUDA
+  if (cudaRequested) {
+    fprintf(stderr, "MVMC_CUDA_BATCH samples=%d accelerated=%d fallback=%d\n",
+            count, tile->used, count - tile->used);
+  }
+#endif
   if (sampleStorage.stream) {
     printf("%s samples=%d reused=%d shared=%d rebuilt=%d\n",
            NVMCCalMode == 0 ? "MVMC_STREAM_SR" : "MVMC_STREAM_FIXED",

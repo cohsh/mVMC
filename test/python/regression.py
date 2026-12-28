@@ -154,6 +154,29 @@ def charge_inversions(work):
     return dict(attempts=attempts, accepted=accepted)
 
 
+def cuda_batches(work):
+    """Check the single-rank CUDA/CPU split against every fixed-state bin."""
+    fields = modpara_values(work / "modpara.def")
+    size, bins = (int(fields[key]) for key in ("NVMCSample", "NDataQtySmp"))
+    total = fallback = 0
+    with (work / "run.log").open() as stream:
+        for line in stream:
+            if not line.startswith("MVMC_CUDA_BATCH"):
+                continue
+            match = re.fullmatch(r"MVMC_CUDA_BATCH samples=(\d+) accelerated=(\d+) fallback=(\d+)",
+                                 line.rstrip())
+            if not match:
+                raise ValueError("Malformed CUDA batch report")
+            samples, accelerated, rejected = map(int, match.groups())
+            if samples != size or samples != accelerated + rejected:
+                raise ValueError("Inconsistent CUDA batch counts")
+            total += samples
+            fallback += rejected
+    if min(bins, size) < 1 or total != size * bins:
+        raise ValueError("Incomplete CUDA batch reports")
+    return dict(samples=total, accelerated=total - fallback, fallback=fallback)
+
+
 def sr_visits(work):
     """Audit the partition of SR or fixed-state visits in one invocation."""
     mode = None

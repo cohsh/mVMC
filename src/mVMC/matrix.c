@@ -50,17 +50,13 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 /* A complex division can square a tiny pivot and underflow even though
  * its reciprocal is representable. Normalize uniformly small matrices by
  * a power of two before factoring. Ordinary inputs exit the scan early. */
-static double complex scaleComplex(double complex z, int exponent) {
-  return scalbn(creal(z), exponent) + I * scalbn(cimag(z), exponent);
-}
-
 static int normalizeSmallSkew(double complex *a, int n) {
   double largest = 0.0;
   for (int j = 1; j < n; ++j) {
     for (int i = 0; i < j; ++i) {
       const double complex z = a[(size_t)j * n + i];
       if (!finite_complex(z)) return 0;
-      largest = fmax(largest, fmax(fabs(creal(z)), fabs(cimag(z))));
+      largest = fmax(largest, maxComplexComponent(z));
       if (largest >= sqrt(DBL_MIN)) return 0;
     }
   }
@@ -261,9 +257,12 @@ static double pairOneNorm(const double *f) {
 
 /* If roundoff could cost half the digits, defer to the full skew path.
  * That path also owns the distinction between a zero and underflow. */
-static int usablePairInverse(double pf, double norm, const double *inverse) {
+static int usablePairInverse(double pf, double norm, const double *inverse,
+                             double *worst) {
   const double condition = norm * pairOneNorm(inverse);
-  return isnormal(pf) && condition > 0 && condition < 1 / sqrt(DBL_EPSILON);
+  if (!isnormal(pf) || !(condition > 0 && condition < 1 / sqrt(DBL_EPSILON))) return 0;
+  if (worst && condition > *worst) *worst = condition;
+  return 1;
 }
 
 /* The mirrored inverse requires both same-spin blocks to vanish.
@@ -275,7 +274,8 @@ static int tryPairDeterminant(const int *idx, int qp, double *f, int *pivots,
   const double norm = pairOneNorm(f);
   double candidate;
   if (BFStableFactor_real(f, &candidate, inverse, pivots, work, LapackLWork,
-                          qp, 0) != BF_PF_OK || !usablePairInverse(candidate, norm, f)) return 0;
+                          qp, 0) != BF_PF_OK ||
+      !usablePairInverse(candidate, norm, f, NULL)) return 0;
   *pf = candidate;
   return 1;
 }
@@ -331,6 +331,40 @@ static int rebuildProjectionWorker(const int *idx, const int *spin, int start, i
   }
   return 0;
 }
+
+#ifdef MVMC_CUDA
+#include "include/cuda_lu.h"
+
+/* Keep the occupied block, determinant sign and inverse layout independent
+ * of the LU provider. Each configuration occupies a contiguous run of QPs. */
+static int packPairRange(CudaLU *lu, double *norm, int slot, const int *idx,
+                         int start, int count, int *rowMap) {
+  for (int q = 0; q < count; ++q) {
+    double *f = lu->factor + (size_t)(slot + q) * Ne * Ne;
+    if (BFStableBuild_real(SlaterElm_real, idx, start + q, 0, NULL, NULL, f, rowMap)
+        != BF_PF_OK) return 0;
+    norm[slot + q] = pairOneNorm(f);
+  }
+  return 1;
+}
+
+static int unpackPairRange(const CudaLU *lu, const double *norm, int slot, int count,
+                           double *worst) {
+  *worst = 1.0;
+  for (int q = 0; q < count; ++q) {
+    const int k = slot + q;
+    if (lu->info[k]) return 0;
+    const size_t offset = (size_t)k * Ne * Ne;
+    const double pf = BFStablePf_real(lu->factor + offset, lu->pivot + (size_t)k * Ne, Ne);
+    const double *f = lu->inverse + offset;
+    if (!usablePairInverse(pf, norm[k], f, worst) ||
+        BFStableExpand_real(f, InvM_real + (size_t)q * Nsize * Nsize, Ne) != BF_PF_OK)
+      return 0;
+    PfM_real[q] = pf;
+  }
+  return 1;
+}
+#endif
 
 /* Rebuild independent projections in parallel. No worker inspects another
  * worker's failure flag. Report the same first failing index as an ordered

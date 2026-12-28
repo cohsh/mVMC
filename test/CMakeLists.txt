@@ -748,6 +748,12 @@ if(MPI_FOUND)
     target_link_libraries(full_skew_recovery_unit ${MPI_C_LIBRARIES})
 endif()
 add_test(NAME FullSkewRecovery_Unit COMMAND full_skew_recovery_unit)
+if(MVMC_CUDA)
+    target_link_libraries(full_skew_recovery_unit mvmc_cuda_lu)
+    add_test(NAME FullSkewRecovery_CUDA COMMAND full_skew_recovery_unit)
+    set_tests_properties(FullSkewRecovery_CUDA PROPERTIES LABELS "cuda"
+        RESOURCE_LOCK cuda_device ENVIRONMENT "MVMC_CUDA_BATCH=1;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1")
+endif()
 if(OPENMP_FOUND)
     add_test(NAME FullSkewRecovery_Unit_omp COMMAND full_skew_recovery_unit --parallel)
     set_tests_properties(FullSkewRecovery_Unit_omp PROPERTIES PROCESSORS 2

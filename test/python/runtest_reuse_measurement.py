@@ -5,8 +5,9 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from regression import read_time, sr_visits
-from runtest_projected_dimer import check_observables, check_update, dimer, projected_pairs, run_case
+from regression import sr_visits
+from runtest_projected_dimer import (check_observables, check_records, check_update,
+                                     dimer, projected_pairs, run_case)
 
 
 def check_counts(work, reuse, stream):
@@ -19,16 +20,6 @@ def check_counts(work, reuse, stream):
                 or (totals["shared"] > 0) != stream):
             raise AssertionError((work.name, totals))
         return totals
-
-
-def check_records(outputs, filenames):
-    for filename in filenames:
-        records = [(output / filename).read_bytes() for output in outputs]
-        if not records[0] or len(set(records)) != 1:
-            raise AssertionError(f"Empty or different {filename}")
-    counts = [read_time(output / "zvo_time_001.dat") for output in outputs]
-    if not counts[0] or any(row != counts[0] for row in counts[1:]):
-        raise AssertionError(f"Sampling counters changed in {outputs}")
 
 
 def fixed_visits(solver, directory, blocked, pairs, local):
