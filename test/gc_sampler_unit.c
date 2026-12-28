@@ -142,7 +142,7 @@ static void setup_globals(void) {
   NsizeMax = ORBITALS;
   NQPFull = 1;
   NProj = 1;
-  NGutzwillerIdx = 2;
+  NGutzwillerIdx = NProj;  /* All sites share one Gutzwiller parameter. */
   NJastrowIdx = 0;
   NSpinJastrowIdx = 0;
   NDoublonHolon2siteIdx = 0;

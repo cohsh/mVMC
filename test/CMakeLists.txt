@@ -26,6 +26,12 @@ add_executable(backflow_acceptance_unit backflow_acceptance_unit.c)
 target_link_libraries(backflow_acceptance_unit m)
 add_test(NAME BackFlow_Log_Acceptance_Unit COMMAND backflow_acceptance_unit)
 
+add_executable(projection_update_unit projection_update_unit.c)
+target_include_directories(projection_update_unit PRIVATE ${CMAKE_SOURCE_DIR}/src/mVMC/include)
+target_link_libraries(projection_update_unit m)
+add_test(NAME Projection_Update_Unit COMMAND projection_update_unit)
+set_tests_properties(Projection_Update_Unit PROPERTIES PROCESSORS 2 ENVIRONMENT "OMP_NUM_THREADS=2")
+
 foreach(datafile ${DATA_FILES})
     configure_file(${datafile} ${CMAKE_BINARY_DIR}/test/ COPYONLY)
 endforeach()
