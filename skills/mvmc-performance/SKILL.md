@@ -35,6 +35,7 @@ python3 benchmarks/bench.py auto standard @settings.args \
 | Recover interrupted work | Repeat the command with `--resume`. Investigate identity or numerical failures before attempting a new run. Preserve all failed evidence. |
 | Isolate an effect | Preview [focused suites and combinations](../../benchmarks/README.md#select-workloads-and-compare-algorithms). Use `auto focus` or a fixed suite with `--sweep` and repeated `--candidate-option`. Verify activation in solver output. |
 | Compare sample space against direct SR | Use [`--candidate-option sr-auto-direct`](../../benchmarks/README.md#stored-sr-columns) with the original direct inputs on `standard` and `large`. Use `bench.py solvers` to count accepted steps and dense retries. Compare full updates and acceptance histories before interpreting time and peak RSS. |
+| Test CPU kernels | Use [`small-skew` or `cg-panels`](../../benchmarks/README.md#isolate-an-experimental-algorithm) on eligible cases. For direct SR, run `trajectory` on the paired trial directories. For CG, compare active dimensions, iterations and termination on every step. Confirm panel widths in the run log. |
 | Diagnose repeated SR rebuilds | Follow [streaming diagnostics](../../benchmarks/README.md#streaming-diagnostics). Compare `stream` and `reuse` separately and together. Run `visits` on trial directories and verify the sampling trajectory before interpreting timer 40 or peak memory. |
 | Reanalyze | Use `report` on one campaign or `study` on several. Check costs, profiles, regressions, timers and target precision separately. |
 | Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Verify scatter points against table medians and inspect generated files before publication. |
@@ -42,6 +43,16 @@ python3 benchmarks/bench.py auto standard @settings.args \
 Label reused controls with their original dates. Reserve stable and
 pre-change controls for diagnosis. Never fill a missing upstream
 comparison with an older candidate or a chain of speed ratios.
+
+For a new kernel, first compare with the previous revision using only the
+new options. Report combinations with existing options separately. The
+runner applies `--candidate-option` to one arm. To measure the incremental
+effect on an already tuned run, keep every pre-existing option fixed in
+both arms and verify matching inputs and sampling counters.
+
+Use `report` to recompute a completed run from its journal. Reserve
+`run --resume` for interrupted measurements. For an automated sweep,
+`auto --resume` also rechecks the raw evidence of completed entries.
 
 Read [the comparison tables](../../BENCHMARKS.md) one environment at a time.
 Check both commit links, the device model, library versions and thread layout
