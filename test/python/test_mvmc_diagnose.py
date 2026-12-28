@@ -31,7 +31,15 @@ def main(cli, estimator):
         header = "#Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax"
         row = "4 4 4 0 1 0 -0.5 4"
         sr.write_text(header + "\n" + row + "\n")
-        assert check("sr", sr)["largest_update"] == 0.5
+        direct = check("sr", sr)
+        assert direct["largest_update"] == 0.5 and direct["cg_negative_info_steps"] is None
+        eigen = header.replace("sDiag", "sEigen")
+        sr.write_text(eigen + "\n" + row + "\n")
+        assert check("sr", sr, "--expected-steps", 2)["reasons"]
+        sr.write_text(eigen + " info\n" + row + " 0\n")
+        check("sr", sr, fail=True)
+        sr.write_text(header + " info\n" + row + " 3\n")
+        assert check("sr", sr)["cg_negative_info_steps"] == 0
         sr.write_text(header + " info\n" + row + " -3\n4 0 4 4 1 0 0 -1 0\n")
         first, second = root / "bin1.dat", root / "bin2.dat"
         first.write_text("-3 0 10 0.111 0 0\n")
@@ -41,10 +49,13 @@ def main(cli, estimator):
         result = check("sr", sr, "--time-log", log, "--energy", history)
         assert result["status"] == "attention" and result["energy_shift"] == 2
         assert result["issues"]["No active parameters"]["first_step"] == 2
-        assert any(name.startswith("CG failure") for name in result["issues"])
+        assert result["cg_negative_info_steps"] == 1
         assert "tau_int" not in result and "se" not in result
         check("bins", history, fail=True)
-        assert check("bins", first, second)["se"] is None
+        pair = check("bins", first, second)
+        assert pair["se"] is None and pair["lag_unit"] == "bin"
+        retained = check("bins", first, second, "--discard", 1)
+        assert retained["n"] == 1 and retained["mean"] == -1
         result = check("replicas", first, second, "--seeds", 1, 2, "--target-se", 0.1)
         assert result["mean"] == -2 and math.isclose(result["se"], 1)
         assert result["precision"] == "more sampling needed"
@@ -73,7 +84,7 @@ def main(cli, estimator):
         # signed product sum is 33 and the next lag pair is nonpositive.
         pattern = ([1] * 4 + [-1] * 4) * 8
         result = trace([55] + pattern, "--discard", 1)
-        assert result["mean"] == 0 and result["n"] == 64
+        assert result["mean"] == 0 and result["n"] == 64 and result["lag_unit"] == "sample"
         assert math.isclose(result["tau_int"], 65 / 64)
         assert math.isclose(result["effective_samples"], 2048 / 65)
         assert math.isclose(result["se"] ** 2, (65 / 32) / 63)

@@ -17,6 +17,11 @@ deliberately verifies that a previous checkpoint can survive a failed solve.
 | Negative CG `info` or a missing final SR row | Read the primary and fallback diagnostics. Negative status can survive a successful retry. Strict failure can stop before a row is written. Preserve the failure and avoid using a warn-and-continue result as the control. |
 | Large oscillating updates despite successful solves | Track the absolute magnitude of `absRmax` and the affected coordinate. Compare a smaller positive `DSROptStepDt` at fixed sampling. A separate run with more samples tests whether the direction itself was noisy. |
 
+In the [SR diagnostic](../../mvmc-sampling/scripts/diagnose.py) JSON,
+`cg_negative_info_steps` counts rows with negative `info`. Zero means
+that none were recorded. A direct solver has no such column and reports
+`null`. Check the expected step count separately.
+
 The [direct solver](../../../src/mVMC/stcopt.c) filters coordinates relative
 to the maximum diagonal. Its real path can include virtual imaginary slots.
 Compare physical coordinates after mapping the reported index. A zero

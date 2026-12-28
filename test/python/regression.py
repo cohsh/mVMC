@@ -1,6 +1,7 @@
 """Shared process and fixture handling for mVMC regression tests."""
 import math
 import os
+import random
 from pathlib import Path
 import re
 import shlex
@@ -34,7 +35,7 @@ def parse_norbitalidx(path):
     return read_definition_count(path, "NOrbitalIdx")
 
 
-def write_initial_parameter(path, workdir, projector_scale=0.08):
+def write_initial_parameter(path, workdir, projector_scale=0.08, *, orbital_seed=None):
     """Deterministic real trial state for Standard antiparallel pairing."""
     directory = Path(workdir)
     projectors = sum(read_definition_count(directory / name, key) for name, key in (
@@ -43,9 +44,13 @@ def write_initial_parameter(path, workdir, projector_scale=0.08):
     values = [0.0] * 6
     for i in range(projectors):
         values.extend((projector_scale * math.sin(0.31 * (i + 1)), 0.0, 0.0))
+    # On a square grid of independent pair amplitudes the two harmonics
+    # span at most four columns. Keep them for legacy fixtures only.
+    rng = random.Random(orbital_seed) if orbital_seed is not None else None
     for i in range(orbitals):
-        values.extend((math.sin(0.37 * (i + 1)) + 0.23 * math.cos(0.19 * (i + 2)),
-                       0.0, 0.0))
+        amplitude = (2 * rng.random() - 1 if rng is not None else
+                     math.sin(0.37 * (i + 1)) + 0.23 * math.cos(0.19 * (i + 2)))
+        values.extend((amplitude, 0.0, 0.0))
     Path(path).write_text(" ".join("{:.18e}".format(v) for v in values) + "\n")
 
 

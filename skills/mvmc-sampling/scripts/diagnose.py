@@ -15,7 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/mvmc-analysis/scripts"))
 sys.path.insert(0, str(ROOT / "test/python"))
-from mvmc_data import read_energy, read_energy_bin, read_table
+from mvmc_data import read_energy, read_energy_bin, read_srinfo, read_table
 from regression import read_time
 
 
@@ -76,22 +76,12 @@ def acceptance(path):
                 status="attention" if reasons else "descriptive")
 
 
-def sr_history(args):
-    table = read_table(args.history)
-    n, width = table.shape
-    with args.history.open() as stream:
-        header = stream.readline().lstrip("#").split()
-    if (width not in (8, 9) or len(header) != width or
-            header[:4] != ["Npara", "Msize", "optCut", "diagCut"] or
-            header[4:6] not in (["sDiagMax", "sDiagMin"], ["sEigenMax", "sEigenMin"]) or
-            header[6:] != ["absRmax", "imax"] + (["info"] if width == 9 else [])):
-        raise ValueError("Expected the direct or CG SRinfo format")
-    counts = table[:, :4]
-    indices = table[:, 7:]
-    if (np.any(counts < 0) or np.any(counts != np.floor(counts)) or
-            np.any(indices != np.floor(indices)) or np.any(table[:, 4] < table[:, 5])):
-        raise ValueError("Invalid SR counts, indices or extrema")
-    if args.expected_steps is not None and args.expected_steps <= 0:
+def read_sr_history(history, *, energy=None, time_log=None, cg=None,
+                    expected_steps=None, max_update=None):
+    """Return diagnostics and the same energy records used to compute them."""
+    table, has_info = read_srinfo(history, cg=cg)
+    n = len(table)
+    if expected_steps is not None and expected_steps <= 0:
         raise ValueError("Expected step count must be positive")
     active = table[:, 1]
     update = np.abs(table[:, 6])
@@ -101,41 +91,45 @@ def sr_history(args):
         found = np.flatnonzero(mask)
         if found.size:
             issues[reason] = dict(count=int(found.size), first_step=int(found[0]) + 1)
+        return int(found.size)
 
     flag("No active parameters", active == 0)
     flag("Active dimension changed", np.r_[False, np.diff(active) != 0])
     flag("Zero update with active parameters", (update == 0) & (active > 0))
     flag("Negative reported minimum", table[:, 5] < 0)
-    if width == 9:
-        flag("CG failure or fallback, inspect stderr", table[:, 8] < 0)
-    if args.max_update is not None:
-        flag("Update exceeds requested bound", update > args.max_update)
+    negative_info = None
+    if has_info:
+        negative_info = flag("CG failure or fallback, inspect stderr", table[:, 8] < 0)
+    if max_update is not None:
+        flag("Update exceeds requested bound", update > max_update)
     peak = int(np.argmax(update))
     result = dict(steps=n, active_min=int(min(active)), active_max=int(max(active)),
                   max_diag_cut=int(max(table[:, 3])), largest_update=float(update[peak]),
                   peak_step=peak + 1, peak_coordinate=int(table[peak, 7]), issues=issues,
-                  convergence="undetermined", reasons=[])
-    if args.expected_steps is not None and n != args.expected_steps:
+                  cg_negative_info_steps=negative_info, convergence="undetermined", reasons=[])
+    if expected_steps is not None and n != expected_steps:
         result["reasons"].append("SR record count differs from the requested step count")
-    if args.energy:
-        energy = read_energy(args.energy)[:, 0]
-        if len(energy) != n:
+    records = None
+    if energy is not None:
+        records = read_energy(energy)
+        values = records[:, 0]
+        if len(values) != n:
             result["reasons"].append("Energy and SR record counts differ")
-        result.update(energy_records=len(energy), first_energy=float(energy[0]),
-                      last_energy=float(energy[-1]), minimum_energy=float(min(energy)))
-        if n == len(energy) and n >= 2:
+        result.update(energy_records=len(values), first_energy=float(values[0]),
+                      last_energy=float(values[-1]), minimum_energy=float(min(values)))
+        if n == len(values) and n >= 2:
             window = n // 2
             result.update(window_steps=window,
-                          energy_shift=float(mean(energy[-window:]) - mean(energy[:window])),
+                          energy_shift=float(mean(values[-window:]) - mean(values[:window])),
                           early_update_median=float(np.median(update[:window])),
                           late_update_median=float(np.median(update[-window:])))
-    if args.time_log:
-        result["acceptance"] = rates = acceptance(args.time_log)
+    if time_log is not None:
+        result["acceptance"] = rates = acceptance(time_log)
         result["reasons"].extend(rates["reasons"])
         if n != rates["steps"]:
             result["reasons"].append("Acceptance and SR record counts differ")
     result["status"] = "attention" if issues or result["reasons"] else "descriptive"
-    return result
+    return result, records
 
 
 def estimate(values, executable):
@@ -168,16 +162,19 @@ def estimate(values, executable):
     return result
 
 
-def ordered(values, args):
-    if not 0 <= args.discard < len(values):
+def ordered(values, series_tool, *, discard=0, lag_unit="sample"):
+    """Diagnose one ordered trace or sequence of fixed-state bin means."""
+    values = np.asarray(values, dtype=float)
+    if values.ndim != 1 or not np.isfinite(values).all():
+        raise ValueError("Expected one finite value per observation")
+    if not 0 <= discard < len(values):
         raise ValueError("Discard must leave at least one observation")
-    values = values[args.discard:]
-    result = estimate(values, args.series_tool)
-    result.update(discard=args.discard, lag_unit="bin" if args.mode == "bins" else "sample",
-                  equilibration="undetermined")
+    values = values[discard:]
+    result = estimate(values, series_tool)
+    result.update(discard=discard, lag_unit=lag_unit, equilibration="undetermined")
     if len(values) >= 2:
         half = len(values) // 2
-        early, late = [estimate(part, args.series_tool)
+        early, late = [estimate(part, series_tool)
                        for part in (values[:half], values[-half:])]
         difference = late["mean"] - early["mean"]
         result.update(half_length=half, late_minus_early=difference)
@@ -202,7 +199,9 @@ def diagnose(args):
     if args.mode == "acceptance":
         return acceptance(args.time_log)
     if args.mode == "sr":
-        return sr_history(args)
+        report, _ = read_sr_history(args.history, energy=args.energy, time_log=args.time_log,
+                                    expected_steps=args.expected_steps, max_update=args.max_update)
+        return report
     if len(set(p.resolve() for p in args.files)) != len(args.files):
         raise ValueError("Repeated input files")
     if args.mode == "bins":
@@ -215,13 +214,15 @@ def diagnose(args):
             if (len({(p.resolve().parent, label[1]) for p, label in zip(args.files, labels)}) != 1
                     or any(right != left + 1 for left, right in zip(indices, indices[1:]))):
                 raise ValueError("Expected consecutive bins from one run in chronological order")
-        result = ordered(np.array([one_bin(path) for path in args.files]), args)
+        result = ordered([one_bin(path) for path in args.files], args.series_tool,
+                         discard=args.discard, lag_unit="bin")
     else:
         chains = []
         if args.mode == "replicas":
             values = [one_bin(path) for path in args.files]
         else:
-            chains = [ordered(read_table(path, 1)[:, 0], args) for path in args.files]
+            chains = [ordered(read_table(path, 1)[:, 0], args.series_tool, discard=args.discard)
+                      for path in args.files]
             values = [chain["mean"] for chain in chains]
             if len(chains) == 1 and args.seeds is None:
                 return check_precision(chains[0], args.target_se)

@@ -41,6 +41,27 @@ def read_table(path, width=None):
     return _read_table(path, width)
 
 
+def read_srinfo(path, *, cg=None):
+    """Read the direct, eigenvalue or CG header and its matching data rows."""
+    with Path(path).open() as stream:
+        header = stream.readline().lstrip("#").split()
+        prefix = ["Npara", "Msize", "optCut", "diagCut"]
+        direct = prefix + ["sDiagMax", "sDiagMin", "absRmax", "imax"]
+        eigen = prefix + ["sEigenMax", "sEigenMin", "absRmax", "imax"]
+        has_info = header == direct + ["info"]
+        if not has_info and header not in (direct, eigen):
+            raise ValueError("Expected the direct or CG SRinfo format")
+        if cg is not None and has_info != cg:
+            raise ValueError("SR history differs from the requested solver")
+        table = read_table(stream, len(header))
+    counts = table[:, :4]
+    indices = table[:, 7:]
+    if (np.any(counts < 0) or np.any(counts != np.floor(counts)) or
+            np.any(indices != np.floor(indices)) or np.any(table[:, 4] < table[:, 5])):
+        raise ValueError("Invalid SR counts, indices or extrema")
+    return table, has_info
+
+
 def read_energy(path):
     """Mask only undefined relative variance at exactly zero mean energy."""
     return _read_table(path, len(ENERGY_COLUMNS), energy=True)

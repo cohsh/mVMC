@@ -16,8 +16,11 @@ LIMITS = [
 ]
 
 
-def check(args, work):
-    binary = args.build.resolve() / "src/mVMC"
+def check(build, work, *, standard=None, expert=None, initial=None, opt_trans=False):
+    """Check one input with the built solver in the caller's workspace."""
+    if (standard is None) == (expert is None):
+        raise ValueError("Select one Standard or Expert input")
+    binary = build.resolve() / "src/mVMC"
     solver = str(binary / "vmc.out")
     env = dict(os.environ, TMPDIR=str(work), TMP=str(work), TEMP=str(work))
     report = dict(status="unverified", stage="solver", diagnostics=[],
@@ -35,10 +38,10 @@ def check(args, work):
             report["diagnostics"].append("A working vmc.out with --check is required.")
             return report
 
-        if args.standard:
+        if standard:
             report["stage"] = "standard"
             namelist = work / "namelist.def"
-            generated = invoke([str(binary / "vmcdry.out"), str(args.standard.resolve())], work)
+            generated = invoke([str(binary / "vmcdry.out"), str(standard.resolve())], work)
             if generated.returncode or not namelist.is_file():
                 report["diagnostics"].append(generated.stdout or "No namelist.def was generated.")
                 if generated.returncode > 0:
@@ -49,15 +52,15 @@ def check(args, work):
         else:
             # Expert file references are relative to the case directory.
             # The C reader suppresses output creation in check mode.
-            namelist = args.expert.absolute()
+            namelist = expert.absolute()
 
         report["stage"] = "expert"
         command = [solver, "--check", "-e"]
-        if args.opt_trans:
+        if opt_trans:
             command.append("-o")
         command.extend(["--", namelist.name])
-        if args.initial:
-            command.append(str(args.initial.resolve()))
+        if initial:
+            command.append(str(initial.resolve()))
         read = invoke(command, namelist.parent)
         if read.returncode:
             report["status"] = "failed" if read.returncode > 0 else "unverified"
@@ -92,7 +95,8 @@ def main():
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(dir=str(args.work_root.resolve())) as tmp:
-            report = check(args, Path(tmp))
+            report = check(args.build, Path(tmp), standard=args.standard, expert=args.expert,
+                           initial=args.initial, opt_trans=args.opt_trans)
     except OSError as error:
         report = dict(status="unverified", stage="workspace", diagnostics=[str(error)],
                       unchecked=LIMITS, settings=None)
