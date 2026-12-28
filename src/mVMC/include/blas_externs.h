@@ -32,6 +32,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #define M_DAXPY daxpy_
 #define M_DGEMM  dgemm_
 #define M_DGEMV  dgemv_
+#define M_DSYRK  dsyrk_
 #define M_DGER  dger_
 #define M_ZAXPY zaxpy_
 #define M_ZGEMM zgemm_
@@ -78,6 +79,9 @@ extern void M_DGEMV(const char *trans, const int *m, const int *n, const double 
                     const double *beta, double *y, const int *incy);
 extern void M_DGEMM(const char *transa, const char *transb, const int *m, const int *n, const int *k,
                     const double *alpha, const double *a, const int *lda, const double *b, const int *ldb,
+                    const double *beta, double *c, const int *ldc);
+extern void M_DSYRK(const char *uplo, const char *trans, const int *n, const int *k,
+                    const double *alpha, const double *a, const int *lda,
                     const double *beta, double *c, const int *ldc);
 extern void M_ZGEMM(const char *transa, const char *transb, const int *m, const int *n, const int *k,
                     const double complex *alpha, const double complex *a, const int *lda,

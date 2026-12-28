@@ -177,8 +177,8 @@ static const char *SRSolveGram(int n, int m, int sample, const SRCGWorkspace *wo
   const size_t count = GCCheckedMulSize(order, order);
   double *gram = malloc(GCCheckedMulSize(count, sizeof(*gram)));
   if (!gram) return "allocation";
-  M_DGEMM(sample ? "T" : "N", sample ? "N" : "T", &order, &order, &inner,
-          &one, b, &n, b, &n, &zero, gram, &order);
+  /* SRSolvePositive reads only the upper triangle. */
+  M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &n, &zero, gram, &order);
   double *rhs = sample ? work->yReal : x;
   if (sample)
     M_DGEMV("T", &n, &m, &one, b, &n, x, &inc, &zero, rhs, &inc);
