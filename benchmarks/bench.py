@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflow import SUITES, focus, measure, variants
 from provenance import ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
 
 
@@ -21,6 +22,29 @@ def study(directories, out):
     return EXIT[result["status"]]
 
 
+def algorithms(run):
+    run.add_argument("--candidate-option", action="append", default=[], choices=tuple(SOLVER_OPTIONS),
+                     help="Request an experimental solver option on the candidate only (repeatable)")
+
+
+def selection(parser):
+    parser.add_argument("--since", help="Select from changes since this revision (default: first parent)")
+    parser.add_argument("--changed", action="append", default=[], help="Relative changed file, repeatable")
+    parser.add_argument("--sweep", action="store_true", help="Include defaults and every compatible subset")
+
+
+def measurement(run, suites):
+    run.add_argument("--resume", action="store_true", help="Verify and extend an interrupted trial journal")
+    run.add_argument("suite", choices=suites)
+    algorithms(run)
+    run.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
+    run.add_argument("--reference", choices=("upstream", "stable", "before"), default="upstream")
+    for name in ("base", "candidate"):
+        run.add_argument("--" + name + "-pin", type=Path, help="Source pin for an archive build")
+        run.add_argument("--" + name + "-id", required=name == "candidate", help="Expected full revision")
+    run.add_argument("--out", type=Path, required=True, help="New result directory")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -29,20 +53,21 @@ def main():
     pin.add_argument("--repo", type=Path, default=ROOT)
     pin.add_argument("--dependencies", type=Path, help="Checkout with the pinned dependencies")
     run = actions.add_parser("run", help="Measure paired builds, compare and write reports")
-    run.add_argument("--resume", action="store_true", help="Verify and extend an interrupted trial journal")
-    run.add_argument("suite", choices=("standard", "smoke", "large", "scaling"))
-    run.add_argument("--candidate-option", action="append", default=[], choices=tuple(SOLVER_OPTIONS),
-                     help="Request an experimental solver option on the candidate only (repeatable)")
-    run.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
-    run.add_argument("--reference", choices=("upstream", "stable", "before"), default="upstream")
+    measurement(run, SUITES)
     source = run.add_mutually_exclusive_group(required=True)
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
-    for name in ("base", "candidate"):
-        run.add_argument("--" + name + "-pin", type=Path, help="Source pin for an archive build")
-        run.add_argument("--" + name + "-id", required=name == "candidate", help="Expected full revision")
-    run.add_argument("--out", type=Path, required=True, help="New result directory")
+    from toolchain import add_arguments
+    auto = actions.add_parser("auto", help="Verify local sources, prepare builds, measure and study")
+    measurement(auto, (*SUITES, "focus"))
+    add_arguments(auto)
+    selection(auto)
+    plan = actions.add_parser("focus", help="Plan focused suites and algorithm variants without running")
+    plan.add_argument("--repo", type=Path, default=ROOT)
+    plan.add_argument("--until", default="HEAD")
+    selection(plan)
+    algorithms(plan)
     keep = actions.add_parser("retain", help="Preserve an earlier upstream build beside its trials")
     keep.add_argument("out", type=Path)
     keep.add_argument("--base", type=Path, required=True)
@@ -62,6 +87,10 @@ def main():
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
     args = parser.parse_args()
+    if args.action == "focus":
+        print(encoded(dict(focus(args.repo, args.since, args.until, args.changed),
+                           variants=variants(args.candidate_option, args.sweep))))
+        return 0
     if args.action == "pin":
         print(encoded(source_pin(args.repo, args.revision, args.dependencies or args.repo)))
         return 0
@@ -74,7 +103,10 @@ def main():
         coverage = render(args.candidate_id, args.repo, args.public_revision)
         print(encoded(coverage))
         return 0 if coverage["standard"] == "measured" else 2
-    out = args.out.resolve()
+    out = args.out = args.out.resolve()
+    if args.action == "auto":
+        from workflow import automate
+        return study(automate(args), out)
     if args.action == "study":
         return study(args.directories, out)
     if args.action == "retain":
@@ -82,16 +114,10 @@ def main():
         print(encoded(dict(conditions=retain(out, args.base.resolve(), args.base_pin))))
         return 0
     if args.action == "run":
-        from campaign import start
-        if not args.resume:
-            out.mkdir(mode=0o700, parents=True)
-        start(args, out)
-    from results import report
-    result = report(out, args.candidate_id)
-    if (args.action == "run" and args.reference == "upstream" and args.base
-            and result["status"] != "invalid"):
-        from baseline import retain
-        retain(out, args.base.resolve(), args.base_pin, result=result)
+        result = measure(args)
+    else:
+        from results import report
+        result = report(out, args.candidate_id)
     print(json.dumps({"status": result["status"], "cases": len(result["cases"]),
                       "method": result["method"], "reused": result.get("reused"),
                       "reference": result["reference"], "candidate": result["candidate"],

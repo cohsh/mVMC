@@ -2771,7 +2771,7 @@ add_test(NAME Input_Reader_Check COMMAND ${PYTHON_EXECUTABLE}
 add_test(NAME Build_Inventory COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/test_ctest_inventory.py)
 
-foreach(module Paired_Protocol Resume Study Toolchain)
+foreach(module Paired_Protocol Resume Study Toolchain Workflow)
     string(TOLOWER "${module}" script)
     string(REPLACE "paired_" "" script "${script}")
     add_test(NAME Benchmark_${module} COMMAND ${PYTHON_EXECUTABLE}
