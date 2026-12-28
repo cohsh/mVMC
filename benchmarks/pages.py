@@ -64,7 +64,8 @@ def compiler_text(env):
 
 
 def library_text(env):
-    return ", ".join(f"{key.upper()} {lib['provider']} {lib['version']}"
+    return ", ".join(f"{key.upper()} ({lib['provider']}) {lib['version']}"
+                     if key.upper() != lib["provider"].upper() else f"{lib['provider']} {lib['version']}"
                      for key, lib in env["libraries"].items() if lib["evidence"] != "unknown")
 
 
@@ -176,9 +177,12 @@ def detailed(records, active, environments):
                                  f"{fmt(b['tau_int_bins'])} | {fmt(b['effective_bins'])} |")
         costs.append("")
     for file, d in reversed(records):
+        env_id = d["environment"]
+        machine = environments[env_id]["cpu"]
         decision = STATUS[combine([r["status"] for r in d["rows"]])]
         history.append(f"- [{d['finished_utc']} · {d['suite']} {d['version']} · {d['reference']} · "
-                       f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file}) — {decision}")
+                       f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file}) "
+                       f"· [{machine}](docs/data/environments/{env_id}.json) — {decision}")
     lines = ["## Timing variability and memory", "",
              "The table includes input generation. MAD is the median absolute deviation. "
              "Negative memory savings indicate higher usage. The two budget checks describe "

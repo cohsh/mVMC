@@ -70,6 +70,14 @@ For historical runs, set `CANDIDATE_ID` from the checked-out candidate
 [environment](../docs/data/environments/env-92016029d9dda7ad48437d99.json)
 before interpreting a timing difference.
 
+For the [Xeon Gold comparison](../docs/data/2026-12-28-standard-8dca1e41d686e54d.json)
+the candidate checkout also supplies the harness. Use GCC 8.5.0 with the
+sequential LP64 Intel MKL interface for both builds. Set `BLA_VENDOR` to
+`Intel10_64lp_seq` and link `mkl_intel_lp64`, `mkl_sequential` and `mkl_core`.
+The exact runtime version was unavailable to the collector. The [environment
+record](../docs/data/environments/env-b0380bb2457155cb747fab4f.json) therefore
+reports it as unknown. Keep this series separate from the OpenBLAS measurements.
+
 For archive builds, run the following once in each corresponding clean
 source checkout with its submodules present, using the same harness.
 Transfer only the exported pin and the required source files. Supply
