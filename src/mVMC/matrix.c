@@ -244,11 +244,11 @@ static int rebuildProjection(const int *idx, const int *spin, int start, int q, 
 
 enum RebuildMode { REQUIRE_INVERSE, ALLOW_SINGULAR, BACKFLOW_FSZ };
 
-static double pairOneNorm(const double *f) {
+static double squareOneNorm(const double *f, int n) {
   double norm = 0;
-  for (int j = 0; j < Ne; ++j) {
+  for (int j = 0; j < n; ++j) {
     double column = 0;
-    for (int i = 0; i < Ne; ++i) column += fabs(f[(size_t)j * Ne + i]);
+    for (int i = 0; i < n; ++i) column += fabs(f[(size_t)j * n + i]);
     if (!isfinite(column)) return INFINITY;
     if (column > norm) norm = column;
   }
@@ -257,9 +257,9 @@ static double pairOneNorm(const double *f) {
 
 /* If roundoff could cost half the digits, defer to the full skew path.
  * That path also owns the distinction between a zero and underflow. */
-static int usablePairInverse(double pf, double norm, const double *inverse,
+static int usableRealInverse(int n, double pf, double norm, const double *inverse,
                              double *worst) {
-  const double condition = norm * pairOneNorm(inverse);
+  const double condition = norm * squareOneNorm(inverse, n);
   if (!isnormal(pf) || !(condition > 0 && condition < 1 / sqrt(DBL_EPSILON))) return 0;
   if (worst && condition > *worst) *worst = condition;
   return 1;
@@ -271,11 +271,11 @@ static int tryPairDeterminant(const int *idx, int qp, double *f, int *pivots,
                               double *work, double *pf, double *inverse) {
   if (BFStableBuild_real(SlaterElm_real, idx, qp, 0, NULL, NULL, f, pivots) != BF_PF_OK)
     return 0;
-  const double norm = pairOneNorm(f);
+  const double norm = squareOneNorm(f, Ne);
   double candidate;
   if (BFStableFactor_real(f, &candidate, inverse, pivots, work, LapackLWork,
                           qp, 0) != BF_PF_OK ||
-      !usablePairInverse(candidate, norm, f, NULL)) return 0;
+      !usableRealInverse(Ne, candidate, norm, f, NULL)) return 0;
   *pf = candidate;
   return 1;
 }
@@ -343,7 +343,7 @@ static int packPairRange(CudaLU *lu, double *norm, int slot, const int *idx,
     double *f = lu->factor + (size_t)(slot + q) * Ne * Ne;
     if (BFStableBuild_real(SlaterElm_real, idx, start + q, 0, NULL, NULL, f, rowMap)
         != BF_PF_OK) return 0;
-    norm[slot + q] = pairOneNorm(f);
+    norm[slot + q] = squareOneNorm(f, Ne);
   }
   return 1;
 }
@@ -357,7 +357,7 @@ static int unpackPairRange(const CudaLU *lu, const double *norm, int slot, int c
     const size_t offset = (size_t)k * Ne * Ne;
     const double pf = BFStablePf_real(lu->factor + offset, lu->pivot + (size_t)k * Ne, Ne);
     const double *f = lu->inverse + offset;
-    if (!usablePairInverse(pf, norm[k], f, worst) ||
+    if (!usableRealInverse(Ne, pf, norm[k], f, worst) ||
         BFStableExpand_real(f, InvM_real + (size_t)q * Nsize * Nsize, Ne) != BF_PF_OK)
       return 0;
     PfM_real[q] = pf;

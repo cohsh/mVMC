@@ -214,6 +214,43 @@ static int usePairTile(PairTile *tile, int sample, int end) {
 }
 #endif
 
+/* Check the updated sampler without changing its inverse, weights or
+ * refresh schedule. A small inverse residual cannot certify a Pfaffian
+ * sign. Factor the occupied matrix separately for that check. */
+static int checkedSamplerInverse(const int *idx, double *output, double *weights,
+                                 double *matrix, int *pivots) {
+  const int n = Nsize;
+  const double one = 1, zero = 0, minus = -1, tolerance = 1e-12;
+  const size_t square = (size_t)n * n;
+  double *work = matrix + square;
+  double worst = 1;
+  for (int q = 0; q < NQPFull; ++q) {
+    const double *inverse = InvM_real + q * square;
+    double *candidate = output + q * square;
+    if (!buildComponent(idx, NULL, q, matrix, NULL) ||
+        !usableRealInverse(n, PfM_real[q], squareOneNorm(matrix, n), inverse, &worst)) return 0;
+    /* A is column major. X is row major. If needed, refine a private
+     * copy once with X' = X - X(AX-I) and check the new residual. */
+    for (int pass = 0; ; ++pass) {
+      M_DGEMM("N", "T", &n, &n, &n, &one, matrix, &n, inverse, &n, &zero, work, &n);
+      for (int i = 0; i < n; ++i) work[(size_t)i * n + i] -= 1.0;
+      const double error = squareOneNorm(work, n);
+      if (error > sqrt(DBL_EPSILON)) return 0;
+      if (!pass) memcpy(candidate, inverse, square * sizeof(*inverse));
+      if (error <= tolerance) break;
+      if (pass) return 0;
+      M_DGEMM("T", "N", &n, &n, &n, &minus, work, &n, inverse, &n, &one, candidate, &n);
+      inverse = candidate;
+    }
+    int info = 0, count = n * n;
+    double pf;
+    M_DSKPFA("U", "P", &n, matrix, &n, &pf, pivots, work, &count, &info);
+    if (info || !isnormal(pf) || fabs(pf - PfM_real[q]) > tolerance * fabs(pf)) return 0;
+    weights[q] = pf;
+  }
+  return PairProjectionResolved(QPFullWeight, weights, NQPFull, worst);
+}
+
 /* Preserve particle order as well as occupations. A permutation can change
  * the Pfaffian sign and the order of floating-point operations. */
 static int sameFixedSzState(const MeasurementSample *a, const MeasurementSample *b) {
@@ -844,6 +881,12 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   CanonicalChain chain;
   double *const sampler = InvM_real;
   double *scratch = NULL;
+  const int check = sampleStorage.stream && NVMCCalMode == 1 && checkedFixedStream() &&
+                    Nsize > 0 && Nsize <= INT_MAX / Nsize && NQPFull > 0;
+  int checked = 0;
+  int *pivots = check ? malloc((size_t)Nsize * sizeof(*pivots)) : NULL;
+  double *product = pivots ? malloc(GCCheckedMulSize((size_t)Nsize * Nsize,
+                                                     2 * sizeof(*product))) : NULL;
   const size_t matrixEntries = sampleStorage.stream ? (size_t)(PfM_real - sampler) : 0;
 
   memset(&lanczos2StateSnapshot, 0, sizeof(lanczos2StateSnapshot));
@@ -954,9 +997,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     } else {
       StartTimer(40);
       if (sampleStorage.stream) {
-        /* Low-rank updates change rounding. Only borrow a full rebuild.
-         * A separate buffer preserves the sampler through a measurement
-         * rebuild, including a skipped or invalid contribution. */
+        /* The measurement buffer never aliases the chain. Prefer an
+         * exact previous visit before testing a low-rank update. */
         if (chain.state.fresh) {
           s.current = 1;
           ++shared;
@@ -965,7 +1007,6 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
           if (!scratch)
             scratch = GCCheckedMalloc(GCCheckedMulSize(realInverseEntries(), sizeof(double)),
                                       "measurement inverse");
-          bindRealInverse(scratch, matrixEntries);
           /* The sampler never writes this buffer. Repeated fixed-state
            * visits still contribute separately to every Green function. */
           if (previousScratch && sample == batch.next) {
@@ -975,6 +1016,12 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
               ++reused;
             }
           }
+          if (!s.current && product && !chain.state.singular &&
+              checkedSamplerInverse(s.idx, scratch, scratch + matrixEntries, product, pivots)) {
+            s.current = 1;
+            ++checked;
+          }
+          bindRealInverse(scratch, matrixEntries);
           previousScratch = 0;
         }
       }
@@ -1298,6 +1345,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     StartTimer(3);
     bindRealInverse(sampler, matrixEntries);
     finishCanonicalChain(&chain);
+    free(product);
+    free(pivots);
     free(scratch);
     StopTimer(3);
     StartTimer(4);
@@ -1310,7 +1359,10 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
             count, tile->used, count - tile->used);
   }
 #endif
-  if (sampleStorage.stream) {
+  if (check) {
+    printf("MVMC_STREAM_CHECKED samples=%d reused=%d shared=%d checked=%d rebuilt=%d\n",
+           count, reused, shared, checked, count - reused - shared - checked);
+  } else if (sampleStorage.stream) {
     printf("%s samples=%d reused=%d shared=%d rebuilt=%d\n",
            NVMCCalMode == 0 ? "MVMC_STREAM_SR" : "MVMC_STREAM_FIXED",
            count, reused, shared, count - reused - shared);

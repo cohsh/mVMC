@@ -218,6 +218,7 @@ def sr_visits(work):
     result = _visit_counts(work, ("MVMC_STREAM_", "MVMC_REUSE_MEASUREMENT"), {
         "MVMC_STREAM_SR": ("NSROptItrStep", streamed),
         "MVMC_STREAM_FIXED": ("NDataQtySmp", streamed),
+        "MVMC_STREAM_CHECKED": ("NDataQtySmp", ("reused", "shared", "checked", "rebuilt")),
         "MVMC_REUSE_MEASUREMENT": ("NSROptItrStep", ("reused", "rebuilt")),
     })
     if result["mode"] == "MVMC_REUSE_MEASUREMENT":

@@ -72,10 +72,13 @@ class Workflow(BenchmarkCase):
         fixed = line.replace("STREAM_SR", "STREAM_FIXED")
         log.write_text(fixed * 3)
         self.assertEqual(sr_visits(work)["steps"], 3)
+        checked = fixed.replace("STREAM_FIXED", "STREAM_CHECKED").replace("rebuilt=4", "checked=3 rebuilt=1")
+        log.write_text(checked * 3)
+        self.assertEqual(sr_visits(work)["checked"], 9)
         reuse = "MVMC_REUSE_MEASUREMENT samples=8 reused=1 rebuilt=7\n"
         log.write_text(reuse * 2)
         self.assertEqual(sr_visits(work)["shared"], 0)
-        for invalid in (line, fixed * 2, line + fixed, line * 3, line + reuse, line.replace(" shared=3", "") * 2,
+        for invalid in (line, fixed * 2, checked.replace("checked=3", "checked=4") * 3, line + fixed, line * 3, line + reuse, line.replace(" shared=3", "") * 2,
                         line.replace("rebuilt=4", "rebuilt=5") * 2,
                         line.replace("8", "9").replace("1", "2") * 2):
             log.write_text(invalid)

@@ -490,6 +490,11 @@ static size_t configurationSlot(int sample) {
   return sampleStorage.stream ? (size_t)sample % 2 : sampleSlot(sample);
 }
 
+static int checkedFixedStream(void) {
+  const char *mode = getenv("MVMC_STREAM_FIXED");
+  return mode && !strcmp(mode, "checked");
+}
+
 static int streamCanonical(int parentSize) {
   /* Delayed updates may still own a pending inverse. */
 #ifdef _pf_block_update
@@ -501,7 +506,8 @@ static int streamCanonical(int parentSize) {
 #endif
   if (NVMCCalMode == 0)
     return ordinarySerialCanonical(parentSize, 0) && mvmcOptionEnabled("MVMC_STREAM_SR");
-  return ordinarySerialCanonical(parentSize, 1) && mvmcOptionEnabled("MVMC_STREAM_FIXED");
+  return ordinarySerialCanonical(parentSize, 1) &&
+         (mvmcOptionEnabled("MVMC_STREAM_FIXED") || checkedFixedStream());
 #endif
 }
 

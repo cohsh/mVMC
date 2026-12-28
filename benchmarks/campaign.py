@@ -201,9 +201,10 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                             "Mismatch across repetitions, layouts or equivalent states")
                 if arm == "candidate" and mixing:
                     data["inversions"] = charge_inversions(work)
-                    if "stream-fixed" in options:
+                    if "stream-fixed" in options or "checked-fixed" in options:
+                        mode = "MVMC_STREAM_CHECKED" if "checked-fixed" in options else "MVMC_STREAM_FIXED"
                         visits = sr_visits(work)
-                        require(visits["mode"] == "MVMC_STREAM_FIXED", "Fixed streaming inactive")
+                        require(visits["mode"] == mode, "Fixed streaming inactive")
                         data["visits"] = visits
                 pair[arm] = dict(data, cost=cost)
                 if arm == "candidate" and options:
@@ -228,7 +229,7 @@ def run(args, out, resume):
     candidate_settings(args.candidate_option)
     plan = recipe(args.version, args.suite)
     if args.suite == "mixing":
-        require(set(args.candidate_option) <= {"stream-fixed"},
+        require(set(args.candidate_option) <= {"stream-fixed", "checked-fixed"},
                 "Only fixed streaming may accompany the mixing diagnostic")
     builds = dict(candidate=args.candidate.resolve())
     policy = plan["policy"]

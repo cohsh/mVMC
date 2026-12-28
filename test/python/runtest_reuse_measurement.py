@@ -23,17 +23,25 @@ def check_counts(work, reuse, stream):
 
 
 def fixed_visits(solver, directory, blocked, pairs, local):
-    for name in ("regular", "mixed"):
+    for name in ("regular", "mixed", "singular"):
         for invert in (0, 1):
             outputs = []
-            for stream in (0, 1):
+            for stream in (0, 1, "checked"):
                 work = directory / f"fixed-{name}-{invert}-{stream}"
                 with patch.dict(os.environ, MVMC_STREAM_FIXED=str(stream),
                                 MVMC_CHARGE_INVERSION=str(invert)):
                     run_case(solver, work, pairs[name], None, path=1)
                 check_observables(work, local)
                 visits = sr_visits(work)
-                if stream and not blocked:
+                if stream == "checked" and not blocked:
+                    # The mixed state also visits configurations where
+                    # both components are invertible. Only the singular
+                    # fixture has a zero component on every visit.
+                    if (visits["mode"] != "MVMC_STREAM_CHECKED" or
+                            (name == "regular" and not visits["checked"]) or
+                            (name == "singular" and visits["checked"])):
+                        raise AssertionError((work.name, visits))
+                elif stream and not blocked:
                     if (visits["mode"] != "MVMC_STREAM_FIXED" or not visits["shared"]
                             or (name == "regular" and not (visits["rebuilt"] and visits["reused"]))):
                         raise AssertionError((work.name, visits))

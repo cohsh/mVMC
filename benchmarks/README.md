@@ -225,6 +225,7 @@ actual use and fallbacks before attributing a speedup.
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Report automatic reuse in ordinary serial real SR. Each visit still contributes one sample. |
 | `no-reuse` | `MVMC_REUSE_MEASUREMENT=0` | Recompute every visit, including immediate returns. |
+| `checked-fixed` | `MVMC_STREAM_FIXED=checked` | Check the updated sampler inverse and signed Pfaffian before borrowing them on a fixed-state visit. |
 | `stream-fixed` | `MVMC_STREAM_FIXED=1` | Ordinary serial real fixed-state measurements with unblocked updates. Keep two configurations and reuse an exact inverse on immediate returns. |
 | `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
@@ -288,6 +289,18 @@ ordered configuration and a valid measurement inverse. Every visit
 still evaluates the observables. Check the energy moments, Green
 functions and acceptance counters against the buffered run. A changed
 particle order precludes reuse even if all occupations match.
+
+With `checked-fixed` the `MVMC_STREAM_CHECKED` record also counts
+`checked` visits. Each occupied matrix $A$ and updated inverse $X$
+must satisfy $\|AX-I\|_1 \le 10^{-12}$. When necessary, the measurement
+corrects a private copy once with $X' = X-X(AX-I)$ and rechecks this
+same bound. An independent value-only
+factorization checks the signed Pfaffian to the same relative tolerance.
+Ill-conditioned components, singularities and unresolved cancellation
+in the projected sum retain the full rebuild. The checks use scratch
+storage and leave the sampler unchanged. They still cost cubic work.
+Measure their cost against `stream-fixed` for the same system and
+compare all bins before interpreting rebuild counts.
 
 ### CUDA measurement diagnostics
 
