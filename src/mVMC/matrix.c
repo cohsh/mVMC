@@ -248,16 +248,21 @@ static double pairOneNorm(const double *f) {
   for (int j = 0; j < Ne; ++j) {
     double column = 0;
     for (int i = 0; i < Ne; ++i) column += fabs(f[(size_t)j * Ne + i]);
+    if (!isfinite(column)) return INFINITY;
     if (column > norm) norm = column;
   }
   return norm;
 }
 
-/* The mirrored inverse requires both same-spin blocks to vanish.
- * The occupied kernel checks the authoritative triangle exactly.
- * Estimate kappa_1(F) from the factor buffer before and after GETRI.
- * If roundoff could cost half the digits, defer to the full skew path.
+/* If roundoff could cost half the digits, defer to the full skew path.
  * That path also owns the distinction between a zero and underflow. */
+static int usablePairInverse(double pf, double norm, const double *inverse) {
+  const double condition = norm * pairOneNorm(inverse);
+  return isnormal(pf) && condition > 0 && condition < 1 / sqrt(DBL_EPSILON);
+}
+
+/* The mirrored inverse requires both same-spin blocks to vanish.
+ * The occupied kernel checks the authoritative triangle exactly. */
 static int tryPairDeterminant(const int *idx, int qp, double *f, int *pivots,
                               double *work, double *pf, double *inverse) {
   if (BFStableBuild_real(SlaterElm_real, idx, qp, 0, NULL, NULL, f, pivots) != BF_PF_OK)
@@ -265,9 +270,7 @@ static int tryPairDeterminant(const int *idx, int qp, double *f, int *pivots,
   const double norm = pairOneNorm(f);
   double candidate;
   if (BFStableFactor_real(f, &candidate, inverse, pivots, work, LapackLWork,
-                          qp, 0) != BF_PF_OK || !isnormal(candidate)) return 0;
-  const double condition = norm * pairOneNorm(f);
-  if (!(condition > 0 && condition < 1 / sqrt(DBL_EPSILON))) return 0;
+                          qp, 0) != BF_PF_OK || !usablePairInverse(candidate, norm, f)) return 0;
   *pf = candidate;
   return 1;
 }

@@ -59,20 +59,36 @@ static inline int PAIR_NAME(BFStableBuild)(const PAIR_VALUE *slater, const int *
   return status;
 }
 
+/* The pivot sequence uses LAPACK's one-based row indices. */
+static inline PAIR_VALUE PAIR_NAME(BFStablePf)(const PAIR_VALUE *lu, const int *pivot, int block) {
+  PAIR_VALUE value=((block&3)==2 || (block&3)==3) ? -1.0 : 1.0;
+  for(int i=0;i<block;i++) {
+    if(pivot[i]!=i+1) value=-value;
+    value*=lu[(size_t)i*block+i];
+  }
+  return value;
+}
+
+static inline int PAIR_NAME(BFStableExpand)(const PAIR_VALUE *f, PAIR_VALUE *inverse, int block) {
+  const int dim=2*block;
+  int status=BF_PF_OK;
+  memset(inverse,0,(size_t)dim*dim*sizeof(*inverse));
+  for(int j=0;j<block;j++) for(int i=0;i<block;i++) {
+    const PAIR_VALUE value=f[(size_t)j*block+i];
+    if(!PAIR_FINITE(value)) status=BF_PF_NONFINITE;
+    inverse[(size_t)(block+i)*dim+j]=value;
+    inverse[(size_t)j*dim+block+i]=-value;
+  }
+  return status;
+}
+
 static inline int PAIR_NAME(BFStableFactor)(PAIR_VALUE *f, PAIR_VALUE *pf, PAIR_VALUE *inverse,
     int *pivot, PAIR_VALUE *work, int lwork, int globalQp, int stage) {
-  int dim=Nsize, block=Ne, info=0, status=BF_PF_OK;
+  int block=Ne, info=0, status=BF_PF_OK;
   PAIR_GETRF(&block,&block,f,&block,pivot,&info);
   if(info<0) status=BFStatusFromLapack(info);
   if(status==BF_PF_OK && info>0) *pf=0.0;
-  if(status==BF_PF_OK && info==0) {
-    PAIR_VALUE value=((block&3)==2 || (block&3)==3) ? -1.0 : 1.0;
-    for(int i=0;i<block;i++) {
-      if(pivot[i]!=i+1) value=-value;
-      value*=f[(size_t)i*block+i];
-    }
-    *pf=value;
-  }
+  if(status==BF_PF_OK && info==0) *pf=PAIR_NAME(BFStablePf)(f,pivot,block);
   if(stage) {
     const int pfInfo=BFInjectNumericalInfo(stage,globalQp,0);
     if(pfInfo) status=BFStatusFromLapack(pfInfo);
@@ -89,15 +105,7 @@ static inline int PAIR_NAME(BFStableFactor)(PAIR_VALUE *f, PAIR_VALUE *pf, PAIR_
       if(stage==BF_FAIL_ACCEPT_PF) info=BFInjectNumericalInfo(BF_FAIL_ACCEPT_INVERSE,globalQp,info);
       status=BFStatusFromLapack(info);
     }
-    if(status==BF_PF_OK) {
-      memset(inverse,0,(size_t)dim*dim*sizeof(*inverse));
-      for(int j=0;j<block;j++) for(int i=0;i<block;i++) {
-        const PAIR_VALUE value=f[(size_t)j*block+i];
-        if(!PAIR_FINITE(value)) status=BF_PF_NONFINITE;
-        inverse[(size_t)(block+i)*dim+j]=value;
-        inverse[(size_t)j*dim+block+i]=-value;
-      }
-    }
+    if(status==BF_PF_OK) status=PAIR_NAME(BFStableExpand)(f,inverse,block);
   }
   return status;
 }
