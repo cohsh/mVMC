@@ -27,6 +27,8 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  *-------------------------------------------------------------*/
 /* #include "fjcoll.h" */
 #include "vmcmain.h"
+#include "mvmc_options.h"
+#include "spin_quadrature.h"
 #include "finite_complex.h"
 #include "krylov_final_state.h"
 #include "physcal_lanczos.h"
@@ -48,6 +50,46 @@ void printUsageError();
 void printOption();
 void printVersionRank0();
 void initMultiDefMode(int nMultiDef, char *fileDirList, MPI_Comm comm_parent, MPI_Comm *comm_child1);
+
+/* Reduce the spin grid before allocating the component matrices. The
+ * input checker continues to report the requested, uncompressed order. */
+static double *prepareSpinRule(MPI_Comm comm, int rank) {
+  int k = 0;
+  double *rule = NULL;
+  if (rank == 0 && mvmcOptionEnabled("MVMC_COMPRESS_SPIN")) {
+#ifndef _pf_block_update
+    if (!FlagGrandCanonical && !iFlgOrbitalGeneral && !TwoSz &&
+        !NProjBF && !NLanczosMode && !FlagLanczosGuide && !reweight) {
+      k = spinRuleOrder(NSPGaussLeg, Ne, NSPStot);
+      double error = 0.0;
+      if (k && NSplitSize <= (NQPFull / NSPGaussLeg) * k)
+        rule = compressedSpinRule(NSPGaussLeg, k, &error);
+      if (rule)
+        fprintf(stdout, "Spin projection: requested=%d effective=%d moment_error=%.17g\n",
+                NSPGaussLeg, k, error);
+    }
+#endif
+    if (!rule) {
+      k = 0;
+      fprintf(stdout, "Spin projection: retained original grid of %d points\n", NSPGaussLeg);
+    }
+  }
+#ifdef _mpi_use
+  MPI_Bcast(&k, 1, MPI_INT, 0, comm);
+  if (k) {
+    if (rank) rule = GCCheckedMalloc(2 * (size_t)k * sizeof(double), "spin quadrature");
+    MPI_Bcast(rule, 2*k, MPI_DOUBLE, 0, comm);
+  }
+#else
+  (void)comm;
+#endif
+  if (rule) {
+    NQPFix = (NQPFix / NSPGaussLeg) * k;
+    NQPFull = (NQPFull / NSPGaussLeg) * k;
+    NSPGaussLeg = k;
+  }
+  return rule;
+}
 
 static void DumpGCSROpt(const int step, const int rank) {
   const char *path = getenv("MVMC_GC_SR_DUMP");
@@ -1086,6 +1128,7 @@ int main(int argc, char* argv[])
 
   StartTimer(12);
   if(rank0==0) fprintf(stdout,"Start: Set memories.\n");
+  double *spinRule = prepareSpinRule(comm0, rank0);
   SetMemory(comm0, rank1, size1);
   if (FlagGrandCanonical != 0 && GCComponentInit() != GC_MALL_OK) {
     if (rank0 == 0)
@@ -1107,7 +1150,8 @@ int main(int argc, char* argv[])
 
   /* initialize variables for quantum projection */
   if(rank0==0) fprintf(stdout,"Start: Initialize variables for quantum projection.\n");
-  InitQPWeight();
+  initQPWeightWithRule(spinRule);
+  free(spinRule);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   GCTestDumpSpinQP(comm0);
 #endif

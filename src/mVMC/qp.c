@@ -40,7 +40,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 static int GCTransWeightSumExactlyZero = 0;
 
 /* calculate SPGLCos, SPGLSin and QPFullWeight */
-void InitQPWeight() {
+static void initQPWeightWithRule(double *rule) {
   int i,j,idx;
   double *beta;
   double *weight;
@@ -55,13 +55,7 @@ void InitQPWeight() {
     MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
   }
 
-  RequestWorkSpaceDouble(2*NSPGaussLeg);
-  beta   = GetWorkSpaceDouble(NSPGaussLeg);
-  weight = GetWorkSpaceDouble(NSPGaussLeg);
-
   if(NSPGaussLeg==1) {
-    beta[0] = 0.0;
-    weight[0] = 1.0;
     SPGLCos[0] = 1.0;
     SPGLSin[0] = 0.0;
     SPGLCosSin[0] = 0.0;
@@ -74,7 +68,15 @@ void InitQPWeight() {
     }
 
   } else {
-    GaussLeg(0, M_PI, beta, weight, NSPGaussLeg);
+    if (!rule) {
+      RequestWorkSpaceDouble(2*NSPGaussLeg);
+      beta = GetWorkSpaceDouble(NSPGaussLeg);
+      weight = GetWorkSpaceDouble(NSPGaussLeg);
+      SpinIntegrationGrid(NSPGaussLeg, beta, weight);
+    } else {
+      beta = rule;
+      weight = rule + NSPGaussLeg;
+    }
 
     #pragma omp parallel for default(shared) private(i,j,w,idx)
     for(i=0;i<NSPGaussLeg;i++) {
@@ -84,7 +86,7 @@ void InitQPWeight() {
       SPGLCosCos[i] = SPGLCos[i]*SPGLCos[i]+0*I; //TBC
       SPGLSinSin[i] = SPGLSin[i]*SPGLSin[i]+0*I; //TBC
       
-      w = 0.5*sin(beta[i])*weight[i]*LegendrePoly(cos(beta[i]), NSPStot);
+      w = weight[i]*LegendrePoly(cos(beta[i]), NSPStot);
       
       for(j=0;j<NMPTrans;j++) {
         idx = i + j*NSPGaussLeg;
@@ -95,8 +97,11 @@ void InitQPWeight() {
 
   UpdateQPWeight();
 
-  ReleaseWorkSpaceDouble();
-  return;
+  if (!rule && NSPGaussLeg > 1) ReleaseWorkSpaceDouble();
+}
+
+void InitQPWeight(void) {
+  initQPWeightWithRule(NULL);
 }
 
 #ifdef MVMC_ENABLE_FAULT_INJECTION
@@ -107,7 +112,7 @@ void GCTestDumpSpinQP(MPI_Comm comm) {
   int rank;
   int failed = 0;
   MPI_Comm_rank(comm, &rank);
-  if (rank == 0 && FlagGrandCanonical) {
+  if (rank == 0) {
     const char *path = getenv("MVMC_GC_SPIN_QP_DUMP");
     if (path != NULL && *path != '\0') {
       FILE *fp = fopen(path, "w");

@@ -34,6 +34,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <string.h>
 
 #include "global.h"
+#include "mvmc_options.h"
 #include "backflow.h"
 #include "backflow_nbody.h"
 #include "nbody_operator.h"
@@ -487,11 +488,6 @@ typedef struct {
   long long failures;
 } BFMultiQPSampleAudit;
 
-static int bfExactEnvOne(const char *name) {
-  const char *value = getenv(name);
-  return value != NULL && strcmp(value, "1") == 0;
-}
-
 static void bfMultiQPSampleAuditFree(BFMultiQPSampleAudit *audit) {
   if(audit == NULL) return;
   free(audit->baseEleIdx);
@@ -517,12 +513,12 @@ static int bfMultiQPSampleAuditInit(BFMultiQPSampleAudit *audit,
                                     int realMode, int qpCount) {
   if(audit == NULL || qpCount < 0) return -1;
   memset(audit, 0, sizeof(*audit));
-  audit->enabled = bfExactEnvOne("MVMC_BF_MULTI_QP_STATE_CHECK") ||
-                   bfExactEnvOne("MVMC_BF_MULTI_QP_INJECT_REBUILD_FAILURE");
+  audit->enabled = mvmcOptionEnabled("MVMC_BF_MULTI_QP_STATE_CHECK") ||
+                   mvmcOptionEnabled("MVMC_BF_MULTI_QP_INJECT_REBUILD_FAILURE");
   if(!audit->enabled) return 0;
   audit->realMode = realMode;
   audit->injectFailure =
-      bfExactEnvOne("MVMC_BF_MULTI_QP_INJECT_REBUILD_FAILURE");
+      mvmcOptionEnabled("MVMC_BF_MULTI_QP_INJECT_REBUILD_FAILURE");
   audit->slaterCount =
       (size_t)NQPFull*(size_t)Nsite2*(size_t)Nsite2;
   audit->invCount = (size_t)qpCount*(size_t)Nsize*(size_t)Nsize;

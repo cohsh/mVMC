@@ -144,6 +144,13 @@ if(MPI_FOUND)
 endif()
 add_test(NAME GCParameter_Unit COMMAND gc_parameter_unit)
 
+add_executable(spin_quadrature_unit spin_quadrature_unit.c)
+target_include_directories(spin_quadrature_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/mVMC/include)
+target_link_libraries(spin_quadrature_unit ${LAPACK_LIBRARIES} m)
+add_test(NAME Spin_Quadrature_Unit COMMAND spin_quadrature_unit)
+set_tests_properties(Spin_Quadrature_Unit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
 add_executable(backflow_stable_unit backflow_stable_unit.c)
 target_include_directories(backflow_stable_unit PRIVATE
     ${CMAKE_SOURCE_DIR}/src/mVMC/include)

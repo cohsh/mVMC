@@ -60,3 +60,9 @@ void GaussLeg(const double x1, const double x2, double *x, double *w, const int 
 
   return;
 }
+
+/* Discrete spin measure before the total-spin polynomial. */
+void SpinIntegrationGrid(int n, double *beta, double *weight) {
+  GaussLeg(0, M_PI, beta, weight, n);
+  for (int i = 0; i < n; ++i) weight[i] *= 0.5 * sin(beta[i]);
+}

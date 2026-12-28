@@ -3,4 +3,6 @@
 
 void GaussLeg(const double x1, const double x2, double *x, double *w, const int n);
 
+void SpinIntegrationGrid(int n, double *beta, double *weight);
+
 #endif
