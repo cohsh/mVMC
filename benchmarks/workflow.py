@@ -61,19 +61,12 @@ def measure(args):
     """Use the same runner and retention rules for manual and automated builds."""
     from baseline import retain
     from campaign import start
-    from results import recorded_plan, report
+    from results import report
     out = args.out
     automatic = args.action == "auto"
     if not args.resume:
         out.mkdir(mode=0o700, parents=True)
-    if args.resume and automatic and (out / "completed.json").exists():
-        plan = recorded_plan(out)
-        require(plan["suite"] == args.suite and plan["reference"] == args.reference and
-                plan.get("candidate_options", []) == sorted(args.candidate_option) and
-                plan.get("reused") == getattr(args._stored, "identity", None) and
-                plan["builds"] == args._selected, "Completed run differs from selected builds")
-    else:
-        start(args, out)
+    start(args, out)
     result = report(out, args.candidate_id)
     if args.reference == "upstream" and args.base and result["status"] != "invalid":
         retain(out, args.base.resolve(), args.base_pin, result=result)

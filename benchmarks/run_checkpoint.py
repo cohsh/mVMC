@@ -74,7 +74,7 @@ def tree_digest(directory, roots=None):
 class Journal:
     """Replay a strict prefix, then append only complete paired measurements."""
 
-    def __init__(self, out, plan, resume):
+    def __init__(self, out, plan, resume, *, verify_only=False):
         self.path = out / "prepared.json"
         self.trials = out / "trials.jsonl"
         self.index = 0
@@ -85,6 +85,11 @@ class Journal:
         self.finalized = False
         self.measuring = False
         plan_path = out / "plan.json"
+        if verify_only:
+            from results import recorded_plan
+            old = recorded_plan(out)
+            require(resume and self.path.is_file() and "finished" in old and
+                    not (out / "mismatch.json").exists(), "Missing completed evidence")
         if not resume or not self.path.exists():
             # An interrupt may precede the very first checkpoint. No input
             # preparation or trial may have started in that case.
@@ -101,12 +106,13 @@ class Journal:
             self.mark(None)
             return
 
-        require(not any((out / name).exists() for name in
+        require(verify_only or not any((out / name).exists() for name in
                         ("completed.json", "mismatch.json", "retained.json")),
                 "Only interrupted measurements can resume")
         for path in (plan_path, self.path, self.trials):
             require(path.is_file() and not path.is_symlink(), "Missing checkpoint file")
-        old = load_unique(plan_path)
+        if not verify_only:
+            old = load_unique(plan_path)
         state = load_unique(self.path)
         require(set(state) == {"identity", "pairs", "digest", "pending"}, "Bad checkpoint")
         plan["started"] = old["started"]

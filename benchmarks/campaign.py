@@ -275,7 +275,9 @@ def run(args, out, resume):
             require(historical.get(key, identity) == identity, "Stored analysis executable differs")
         engine[key] = identity
 
-    journal = Journal(out, plan, resume)
+    verify_only = (resume and getattr(args, "action", None) == "auto"
+                   and (out / "completed.json").exists())
+    journal = Journal(out, plan, resume, verify_only=verify_only)
     for case in plan["cases"]:
         print("Running " + case["name"], file=sys.stderr, flush=True)
         try:
@@ -300,6 +302,8 @@ def run(args, out, resume):
     for arm, build in builds.items():
         require(descriptions[arm] == describe_build(build, environments, system, pins[arm]), "Build changed during run")
     require(system == hardware(), "Environment changed during run")
+    if verify_only:
+        return
     if "finished" not in plan:
         plan.update(finished=datetime.now(timezone.utc).isoformat(),
                     trials_digest=sha256_file(out / "trials.jsonl"))

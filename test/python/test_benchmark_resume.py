@@ -106,6 +106,19 @@ class Resume(BenchmarkCase):
     def retain(self):
         return baseline.retain(self.out, self.args.base, None, result={"status": "within_budget"})
 
+    def test_completed_sweep_rechecks_raw_evidence(self):
+        campaign.start(self.args, self.out)
+        self.args.action, self.args.resume = "auto", True
+        self.calls.clear()
+        complete = self.out / "completed.json"
+        previous = complete.stat().st_mtime_ns
+        campaign.start(self.args, self.out)
+        self.assertEqual(previous, complete.stat().st_mtime_ns)
+        (self.out / self.case / "input-17" / "initial.def").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "Changed prepared inputs"):
+            campaign.start(self.args, self.out)
+        self.assertFalse(self.calls)
+
     def test_before_first_checkpoint(self):
         with patch("run_checkpoint.Journal.mark", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             campaign.start(self.args, self.out)
