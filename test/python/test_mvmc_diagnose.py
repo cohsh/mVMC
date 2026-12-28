@@ -83,6 +83,8 @@ def main(cli, estimator):
         both = ("trace", series, other, "--series-tool", estimator, "--seeds")
         assert check(*both, 4, 8)["status"] == "attention"
         check(*both, 4, 4, fail=True)
+        short = trace([1, -1] * 6, "--target-se", "1")
+        assert short["status"] == "inconclusive" and short["precision"] == "undetermined"
         assert trace([1] * 32)["se"] is None
         assert trace([1, 2, 3])["effective_samples"] is None
         drift = trace(pattern + [x + 20 for x in pattern])

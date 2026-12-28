@@ -55,7 +55,9 @@ Only use unweighted series for these examples.
 - The split comparison uses equally long early and late portions. A shift
   exceeding three times the quadrature sum of their estimated errors flags
   possible drift. Adjacent portions can remain dependent. This screen
-  cannot establish equilibration or a formal significance level.
+  cannot establish equilibration or a formal significance level. If either
+  half lacks a usable error estimate, the precision decision stays open
+  even when a full-series estimate is available.
 - For independent traces compare the SE across replica means to the
   prediction from within-chain errors. A discrepancy above a factor of
   three merits inspection of sectors, starting states and thermalization.

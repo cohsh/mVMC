@@ -19,7 +19,7 @@ from mvmc_data import read_energy, read_energy_bin, read_table
 from regression import read_time
 
 
-def replica_statistics(means, seeds):
+def replica_statistics(means, seeds, *, chains=()):
     """Estimate sampling uncertainty across independent equal-budget replicas."""
     values = list(map(float, means))
     seeds = list(seeds)
@@ -36,6 +36,20 @@ def replica_statistics(means, seeds):
         summary["reasons"].append("Identical estimates cannot establish mixing")
     else:
         summary.update(se=stdev(values) / math.sqrt(len(values)), status="estimated")
+    if chains:
+        if len(chains) != len(values):
+            raise ValueError("Missing diagnostics for some replica means")
+        if len({c["n"] for c in chains}) != 1:
+            raise ValueError("Use equal-length traces for the replica comparison")
+        if any(c["status"] != "estimated" or c["reasons"] or c["se"] is None for c in chains):
+            summary["reasons"].append("At least one chain has unresolved mixing")
+            summary.update(status="inconclusive", se=None)
+        elif summary["se"] is not None:
+            expected = math.sqrt(math.fsum(c["se"] ** 2 for c in chains)) / len(chains)
+            summary["within_chain_se"] = expected
+            if summary["se"] > 3 * expected:
+                summary["reasons"].append("Replica scatter exceeds the within-chain prediction")
+                summary["status"] = "attention"
     return summary
 
 
@@ -176,6 +190,7 @@ def ordered(values, args):
                 result.update(se=None, tau_int=None, effective_samples=None, status="inconclusive")
         else:
             result["reasons"].append("Insufficient variation or length for the split comparison")
+            result["status"] = "inconclusive"
     return result
 
 
@@ -202,6 +217,7 @@ def diagnose(args):
                 raise ValueError("Expected consecutive bins from one run in chronological order")
         result = ordered(np.array([one_bin(path) for path in args.files]), args)
     else:
+        chains = []
         if args.mode == "replicas":
             values = [one_bin(path) for path in args.files]
         else:
@@ -209,24 +225,12 @@ def diagnose(args):
             values = [chain["mean"] for chain in chains]
             if len(chains) == 1 and args.seeds is None:
                 return check_precision(chains[0], args.target_se)
-            if len({chain["n"] for chain in chains}) != 1:
-                raise ValueError("Use equal-length traces for the replica comparison")
         if args.seeds is None:
             raise ValueError("Multiple chains require distinct --seeds")
-        result = replica_statistics(values, args.seeds)
+        result = replica_statistics(values, args.seeds, chains=chains)
         result.update(seeds=args.seeds, estimates=values)
-        if args.mode == "trace":
+        if chains:
             result["chains"] = chains
-            if any(chain["se"] is None for chain in chains):
-                result["reasons"].append("At least one chain has unresolved mixing")
-                result["status"] = "inconclusive"
-                result["se"] = None
-            elif result["se"] is not None:
-                expected = math.sqrt(math.fsum(c["se"] ** 2 for c in chains)) / len(chains)
-                result["within_chain_se"] = expected
-                if result["se"] > 3 * expected:
-                    result["reasons"].append("Replica scatter exceeds the within-chain prediction")
-                    result["status"] = "attention"
     return check_precision(result, args.target_se)
 
 
