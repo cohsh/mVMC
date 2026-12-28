@@ -10,6 +10,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from provenance import ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
 
 
+EXIT = {"invalid": 2, "regression": 1, "inconclusive": 3, "within_budget": 0}
+
+
+def study(directories, out):
+    from study import summarize
+    result = summarize(directories, out)
+    print(encoded(dict(status=result["status"], report=str(out / "study.json"),
+                       **{key: len(result[key]) for key in ("runs", "comparisons", "regressions")})))
+    return EXIT[result["status"]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -39,6 +50,9 @@ def main():
     replay = actions.add_parser("report", aliases=["compare"], help="Rebuild the paired report")
     replay.add_argument("out", type=Path)
     replay.add_argument("--candidate-id", help="Require this full measured revision")
+    analyze = actions.add_parser("study", help="Compare controls, algorithm combinations and costs")
+    analyze.add_argument("directories", nargs="+", type=Path)
+    analyze.add_argument("--out", required=True, type=Path)
     export = actions.add_parser("archive", help="Add a validated result to the local public history")
     export.add_argument("out", type=Path)
     export.add_argument("--public-base", required=True)
@@ -61,6 +75,8 @@ def main():
         print(encoded(coverage))
         return 0 if coverage["standard"] == "measured" else 2
     out = args.out.resolve()
+    if args.action == "study":
+        return study(args.directories, out)
     if args.action == "retain":
         from baseline import retain
         print(encoded(dict(conditions=retain(out, args.base.resolve(), args.base_pin))))
@@ -80,7 +96,7 @@ def main():
                       "method": result["method"], "reused": result.get("reused"),
                       "reference": result["reference"], "candidate": result["candidate"],
                       "report": str(out / "report.json")}))
-    return {"invalid": 2, "regression": 1, "inconclusive": 3, "within_budget": 0}[result["status"]]
+    return EXIT[result["status"]]
 
 
 if __name__ == "__main__":
