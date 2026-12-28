@@ -344,6 +344,14 @@ class Protocol(BenchmarkCase):
         with self.assertRaises(ValueError):
             agree(sample(1), sample(float("nan")), self.plan["policy"])
 
+    def test_first_displaced_row(self):
+        sample = {"parameters": np.ones((3, 2))}
+        other = deepcopy(sample)
+        other["parameters"][1:, 1] += [0.01, 0.1]
+        for values, row in ((sample, None), (other, 2)):
+            errors = agree(sample, values, self.plan["policy"], locate=True)
+            self.assertEqual(errors["parameters"]["first_row"], row)
+
     def test_strong_scaling(self):
         a, b = self.evaluate(), self.evaluate()
         b["name"] = "parallel"

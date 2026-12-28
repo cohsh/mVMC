@@ -3,14 +3,14 @@ import subprocess
 
 import numpy as np
 
-from provenance import require
+from provenance import protocol, require
 from diagnose import acceptance, ordered, read_sr_history
 from mvmc_data import (ENERGY_COLUMNS, read_corr, read_energy_bin,
-                       read_green, read_table, select_green)
-from regression import read_timers
+                       read_green, read_srinfo, read_table, select_green)
+from regression import modpara_values, read_time, read_timers
 
 
-def agree(left, right, policy):
+def agree(left, right, policy, *, locate=False):
     """Compare corresponding elements, including every intermediate SR energy."""
     require(left.keys() == right.keys(), "Different observable inventories")
     errors = {}
@@ -20,12 +20,65 @@ def agree(left, right, policy):
         delta = np.abs(candidate - reference)
         bound = policy["absolute_tolerance"] + policy["relative_tolerance"] * np.abs(reference)
         require(np.all(np.isfinite(delta)), f"Nonfinite difference in {key}")
-        errors[key] = dict(max_abs=float(delta.max()), tolerance_fraction=float((delta / bound).max()))
+        fraction = delta / bound
+        errors[key] = dict(max_abs=float(delta.max()), tolerance_fraction=float(fraction.max()))
+        if locate:
+            rows = np.flatnonzero(np.any(fraction.reshape(len(delta), -1) > 1, axis=1))
+            errors[key]["first_row"] = int(rows[0]) + 1 if len(rows) else None
     return errors
 
 
 # The derived relative variance is undefined at zero energy.
 MOMENTS = [i for i, field in enumerate(ENERGY_COLUMNS) if field != "relative_variance"]
+
+
+def read_optimization(out, fields):
+    result, arrays = {}, {}
+    counters = out / "zvo_time_001.dat"
+    energy = out / "zvo_out_001.dat"
+    history = out / "zvo_SRinfo.dat"
+    sr, records = read_sr_history(history, energy=energy, time_log=counters,
+                                  expected_steps=fields["NSROptItrStep"], cg=bool(fields["NSRCG"]))
+    result["acceptance"] = sr.pop("acceptance")
+    result["sr"] = sr
+    require(not sr["reasons"], "Incomplete SR history or missing proposals")
+    require(not sr["cg_negative_info_steps"], "Negative CG info indicates failure or fallback")
+    arrays["energies"] = records[:, MOMENTS]
+    arrays["parameters"] = read_table(out / "zqp_opt.dat")
+    result["means"] = {"final_energy": sr["last_energy"]}
+    return result, arrays
+
+
+def trajectory(base, candidate, version):
+    """Compare a direct SR pair. The checkpoint can average several final steps."""
+    from workloads import input_files
+    require(input_files(base) == input_files(candidate), "Different Expert inputs")
+    fields = modpara_values(base / "modpara.def")
+    require(int(fields["NVMCCalMode"]) == 0 and int(fields["NSRCG"]) == 0,
+            "Expected direct SR inputs")
+    steps = int(fields["NSROptItrStep"])
+    policy = protocol(version)
+
+    def read(work):
+        out = work / "output"
+        data, arrays = read_optimization(out, dict(NSROptItrStep=steps, NSRCG=0))
+        info, _ = read_srinfo(out / "zvo_SRinfo.dat", cg=False)
+        width = 3 * (int(info[0, 0]) + 2)
+        states = read_table(out / "zvo_var_001.dat", width)
+        require(len(states) == steps and arrays["parameters"].size == width,
+                "Incomplete SR parameter history")
+        require(data["sr"]["active_min"] > 0, "Empty SR system")
+        arrays.update(pre_update=states[:, 6:], sr_info=info)
+        return arrays, read_time(out / "zvo_time_001.dat")
+
+    left, before = read(base)
+    right, after = read(candidate)
+    require(len(before) == len(after) == steps, "Incomplete sampling counters")
+    errors = agree(left, right, policy, locate=True)
+    counter = next((a["step"] for a, b in zip(before, after) if a != b), None)
+    match = counter is None and all(e["first_row"] is None for e in errors.values())
+    return dict(steps=steps, version=policy["version"], errors=errors,
+                first_counter_difference=counter, matches=match, convergence="undetermined")
 
 
 def channel(table, labels):
@@ -76,17 +129,8 @@ def observe(case, directory, tools, env, diagnostic, seed, *, stored=False):
     result = dict(timers=timers)
     fields = case["fields"]
     if case["stage"] == "optimization":
-        energy = out / "zvo_out_001.dat"
-        history = out / "zvo_SRinfo.dat"
-        sr, records = read_sr_history(history, energy=energy, time_log=counters,
-                                      expected_steps=fields["NSROptItrStep"], cg=bool(fields["NSRCG"]))
-        result["acceptance"] = sr.pop("acceptance")
-        result["sr"] = sr
-        require(not sr["reasons"], "Incomplete SR history or missing proposals")
-        require(not sr["cg_negative_info_steps"], "Negative CG info indicates failure or fallback")
-        arrays["energies"] = records[:, MOMENTS]
-        arrays["parameters"] = read_table(out / "zqp_opt.dat")
-        result["means"] = {"final_energy": sr["last_energy"]}
+        optimization, arrays = read_optimization(out, fields)
+        result.update(optimization)
     else:
         result["acceptance"] = acceptance(counters)
         require(result["acceptance"]["steps"] == fields["NDataQtySmp"], "Incomplete sampling")
@@ -104,5 +148,5 @@ def observe(case, directory, tools, env, diagnostic, seed, *, stored=False):
             result["ordered"] = {name: ordered(values, tools / "mvmc_series", lag_unit="bin")
                                  for name, values in series.items() if len(values) > 1}
             result["series"] = series
-    require(not result["acceptance"]["reasons"], "No observed accepted proposals")
+        require(not result["acceptance"]["reasons"], "No observed accepted proposals")
     return result, arrays

@@ -9,7 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = ("v1", "v2")
 for directory in ("test/python", "skills/mvmc-performance/scripts", "skills/mvmc-sampling/scripts",
-                  "skills/mvmc-validation/scripts", "skills/mvmc-input/scripts"):
+                  "skills/mvmc-validation/scripts", "skills/mvmc-input/scripts",
+                  "skills/mvmc-analysis/scripts"):
     sys.path.insert(0, str(ROOT / directory))
 from regression import sha256_file, sha256_text
 

@@ -76,6 +76,61 @@ def copy_defs(src, dst):
         shutil.copy(definition, dst)
 
 
+def sr_solver_steps(lines, history, samples):
+    """Match each solver diagnostic to the active dimension in SRinfo."""
+    records = []
+    for line in lines:
+        if not line.startswith("SR solver:"):
+            continue
+        match = re.fullmatch(
+            r"SR solver: (direct|sample|cg) active=(\d+) samples=(\d+) "
+            r"(?:order=(\d+) residual=(\S+)|reason=([a-z-]+))", line.rstrip())
+        if not match:
+            raise ValueError("Malformed SR solver report")
+        method, active, count, order, value, reason = match.groups()
+        i = len(records)
+        if i >= len(history) or int(active) != history[i][1] or int(count) != samples:
+            raise ValueError("SR solver dimensions disagree with input or SRinfo")
+        record = dict(method=method, active=int(active), samples=samples)
+        if reason:
+            if method == "sample":
+                raise ValueError("Unexpected sample solver fallback")
+            record["reason"] = reason
+        else:
+            residual = float(value)
+            expected = samples if method == "sample" else int(active)
+            if (method == "cg" or int(order) != expected or
+                    not 0 < expected <= min(samples, int(active)) or
+                    not math.isfinite(residual) or residual < 0):
+                raise ValueError("Invalid SR factor order or residual")
+            record.update(order=expected, residual=residual)
+        records.append(record)
+    if records and len(records) != len(history):
+        raise ValueError("Incomplete SR solver reports")
+    return records
+
+
+def sr_solvers(work):
+    """Summarize an optimization using the standard output prefix."""
+    from mvmc_data import read_srinfo
+    fields = modpara_values(work / "modpara.def")
+    history, _ = read_srinfo(work / "output/zvo_SRinfo.dat")
+    if len(history) != int(fields["NSROptItrStep"]):
+        raise ValueError("Incomplete SR history")
+    with (work / "run.log").open() as log:
+        records = sr_solver_steps(log, history, int(fields["NVMCSample"]))
+    if not records:
+        return {"mode": "unreported"}
+    counts = {}
+    for row in records:
+        label = row["method"]
+        if "reason" in row:
+            label += "/" + row["reason"]
+        counts[label] = counts.get(label, 0) + 1
+    return dict(mode="reported", steps=len(records), counts=counts,
+                max_residual=max((r["residual"] for r in records if "residual" in r), default=None))
+
+
 def sr_visits(work):
     """Audit the partition of SR visits in one solver invocation."""
     mode = None

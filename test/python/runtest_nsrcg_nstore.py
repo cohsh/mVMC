@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 from mvmc_data import read_srinfo
-from regression import check_mpi_size, prepare_expert
+from regression import check_mpi_size, prepare_expert, sr_solver_steps
 from runtest import read_vector
 
 COMMON_MODPARA_UPDATES = {
@@ -155,7 +155,7 @@ def stored_solvers(rootdir, refdir, workroot):
             raise AssertionError("{}: expected one nontrivial SR update".format(name))
         if cg and updates["NSROptCGMaxIter"] == 1 and row[8] != -2:
             raise AssertionError("{}: expected the one-iteration CG limit".format(name))
-        reports = [s for s in log.splitlines() if s.startswith("SR solver: ")]
+        reports = sr_solver_steps(log.splitlines(), history, updates["NVMCSample"])
         if len(reports) != int(mode is not None):
             raise AssertionError("{}: unexpected solver reports {}".format(name, reports))
         return values, row, reports[0] if reports else None
@@ -166,8 +166,8 @@ def stored_solvers(rootdir, refdir, workroot):
         name = solver + "_" + reason
         reference, before, _ = step(name + "_reference", updates, cg, singular=singular)
         actual, after, report = step(name, updates, cg, mode, singular=singular)
-        expected = "SR solver: {} active={} samples={} reason={}".format(
-            solver, int(before[1]), updates["NVMCSample"], reason)
+        expected = dict(method=solver, active=int(before[1]), samples=updates["NVMCSample"],
+                        reason=reason)
         if report != expected:
             raise AssertionError("Expected {}, got {}".format(expected, report))
         if (compare(name, reference, actual, 1e-12) or
@@ -190,10 +190,9 @@ def stored_solvers(rootdir, refdir, workroot):
         actual, after, report = step(name, settings, cg, mode)
         active = int(before[1])
         samples = settings["NVMCSample"]
-        prefix = "SR solver: {} active={} samples={} order={} residual=".format(
-            expected, active, samples, min(active, samples))
-        match = re.fullmatch(re.escape(prefix) + r"(\S+)", report)
-        if not match or not 0 <= float(match[1]) < active * settings["DSROptCGTol"]:
+        if (not report or report["method"] != expected or report["active"] != active or
+                report.get("order") != min(active, samples) or
+                report["residual"] >= active * settings["DSROptCGTol"]):
             raise AssertionError("{}: unexpected solver or residual: {}".format(name, report))
         if compare(name, reference, actual, 1e-9):
             raise AssertionError("{} differs from direct SR".format(name))

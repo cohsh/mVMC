@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from benchmark_case import BenchmarkCase
 from provenance import candidate_settings
-from regression import sr_visits
+from regression import sr_solvers, sr_visits
 import workflow
 
 
@@ -41,6 +41,27 @@ class Workflow(BenchmarkCase):
             log.write_text(invalid)
             with self.assertRaises(ValueError):
                 sr_visits(work)
+
+    def test_solver_reports(self):
+        work = self.workspace()
+        (work / "modpara.def").write_text("NVMCSample 8\nNSROptItrStep 2\n")
+        (work / "output").mkdir()
+        (work / "output/zvo_SRinfo.dat").write_text(
+            "# Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax\n"
+            "20 18 20 2 1 0 1 4\n20 12 20 8 1 0 1 8\n")
+        log = work / "run.log"
+        log.write_text("")
+        self.assertEqual(sr_solvers(work), {"mode": "unreported"})
+        first = "SR solver: sample active=18 samples=8 order=8 residual=1e-12\n"
+        second = "SR solver: direct active=12 samples=8 reason=dimensions\n"
+        log.write_text(first + second)
+        self.assertEqual(sr_solvers(work), dict(mode="reported", steps=2, max_residual=1e-12,
+                                               counts={"sample": 1, "direct/dimensions": 1}))
+        for invalid in ("", second, first.replace("order=8", "order=9"),
+                        first.replace("1e-12", "nan"), first.replace("samples=8", "samples=4")):
+            log.write_text(invalid + second)
+            with self.assertRaises(ValueError):
+                sr_solvers(work)
 
     def test_solver_alternatives(self):
         choices = ["spin", "reuse", "stream", "sr-cg", "sr-sample"]
