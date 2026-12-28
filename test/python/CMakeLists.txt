@@ -2845,6 +2845,11 @@ endfunction()
 add_sr_measurement_test(NSRCG_NStore_Compare)
 add_sr_measurement_test(SR_InvalidMeasurement --invalid)
 add_sr_measurement_test(SR_StoredSolvers --gram)
+if(NOT PFAFFIAN_BLOCKED)
+    configure_file(runtest_spin_compression.py runtest_spin_compression.py COPYONLY)
+    add_test(NAME Spin_Compression COMMAND ${PYTHON_EXECUTABLE} runtest_spin_compression.py)
+    set_tests_properties(Spin_Compression PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+endif()
 
 # #57: canonical Ne<=0 reached SKTRF with LDA=0 and gen_rand32()%Ne.
 add_input_acceptance_invalid(Ne_Zero_Ncond_Invalid HubbardChain_SpinJastrow
