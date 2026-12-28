@@ -6,8 +6,8 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-from provenance import (ROOT, commit_id, describe_build, digest, encoded, reference_id,
-                        require, save)
+from provenance import (ROOT, SOLVER_OPTIONS, candidate_settings, commit_id, describe_build, digest,
+                        encoded, reference_id, require, save)
 from baseline import Stored
 from environment import hardware, placement
 from history import archived, verify_streams
@@ -97,6 +97,8 @@ def simulations(out, case, template, builds, plan, append, anchors, stored):
     if stored:
         stored.check_case(case)
     env = environment(plan["policy"], case["threads"])
+    options = plan.get("candidate_options", [])
+    settings = candidate_settings(options)
     tools = builds["candidate"] / "tool"
     for round_id, arms in opportunities(plan):
         for seed in case["seeds"]:
@@ -117,7 +119,7 @@ def simulations(out, case, template, builds, plan, append, anchors, stored):
                                "--log", "rank.log", "--", *command]
                     launcher = os.getenv("MVMC_MPIEXEC", "").replace("{threads}", str(case["threads"]))
                     command = mpi_command(ranks, wrapper, launcher=launcher or None)
-                cost = timed(work, command, env)
+                cost = timed(work, command, dict(env, **settings) if arm == "candidate" else env)
                 rank_files = sorted(work.glob("rank.*.json"))
                 records = [json.loads(p.read_text()) for p in rank_files]
                 if plan["suite"] == "scaling":
@@ -144,11 +146,16 @@ def simulations(out, case, template, builds, plan, append, anchors, stored):
                     require(all(v["tolerance_fraction"] <= 1 for v in repeated.values()),
                             "Mismatch across repetitions, layouts or equivalent states")
                 pair[arm] = dict(data, cost=cost)
+                if arm == "candidate" and options:
+                    pair[arm]["options"] = options
             pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
             append(pair)
 
 
 def start(args, out):
+    require(not any(name in os.environ for name, _ in SOLVER_OPTIONS.values()),
+            "Unset experimental solver variables and use --candidate-option")
+    candidate_settings(args.candidate_option)
     plan = recipe(args.version, args.suite)
     builds = dict(candidate=args.candidate.resolve())
     policy = plan["policy"]
@@ -188,6 +195,8 @@ def start(args, out):
     plan.update(reference=args.reference, expected=expected, target=target, builds=descriptions,
                 started=datetime.now(timezone.utc).isoformat(), environments=environments,
                 engine=engine, recipe_id=digest(plan))
+    if args.candidate_option:
+        plan["candidate_options"] = sorted(args.candidate_option)
     if stored:
         plan["reused"] = stored.identity
     save(out / "plan.json", plan)

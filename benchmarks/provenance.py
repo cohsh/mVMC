@@ -19,6 +19,26 @@ def require(condition, message):
         raise ValueError(message)
 
 
+# Explicit candidate experiments leave the base executable untouched.
+SOLVER_OPTIONS = {
+    "spin": ("MVMC_COMPRESS_SPIN", "1"),
+    "reuse": ("MVMC_REUSE_MEASUREMENT", "1"),
+    "pair": ("MVMC_PAIR_DETERMINANT", "1"),
+    **{"sr-" + method: ("MVMC_SR_SOLVER", method)
+       for method in ("cg", "direct", "sample", "auto")},
+}
+
+
+def candidate_settings(options):
+    settings = {}
+    for key in options:
+        require(key in SOLVER_OPTIONS, "Unknown candidate algorithm")
+        name, value = SOLVER_OPTIONS[key]
+        require(name not in settings, "Conflicting candidate algorithms")
+        settings[name] = value
+    return settings
+
+
 def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 

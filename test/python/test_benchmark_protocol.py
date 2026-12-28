@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
-from provenance import digest, encoded, output, reference_id, save, verify_source
+from provenance import candidate_settings, digest, encoded, output, reference_id, save, verify_source
 from baseline import Stored, conditions, inventory
 from regression import sha256_file, write_initial_parameter
 from history import stream_ids, verify_streams
@@ -45,6 +45,23 @@ class Protocol(unittest.TestCase):
 
     def evaluate(self):
         return evaluate(self.plan, self.block, self.pairs)
+
+    def test_candidate_options(self):
+        options = ["spin", "sr-auto"]
+        self.assertEqual(candidate_settings(options),
+                         {"MVMC_COMPRESS_SPIN": "1", "MVMC_SR_SOLVER": "auto"})
+        with self.assertRaises(ValueError):
+            candidate_settings(["sr-sample", "sr-direct"])
+        self.plan["candidate_options"] = options
+        for trial in self.pairs:
+            trial["candidate"]["options"] = options
+        self.assertEqual(self.evaluate()["status"], "within_budget")
+        for arm, changed in (("candidate", ["spin"]), ("base", ["reuse"])):
+            trial = self.pairs[0][arm]
+            trial["options"] = changed
+            with self.assertRaisesRegex(ValueError, "Solver options"):
+                self.evaluate()
+            trial["options"] = options
 
     def test_time_and_precision(self):
         result = self.evaluate()

@@ -130,6 +130,8 @@ def check_record(data, revisions, dependencies):
 
 def archive(directory, approved_base, approved_candidate, history=HISTORY):
     result = report(directory, approved_candidate)
+    require(not result.get("candidate_options"),
+            "Experimental solver options cannot represent default performance")
     require("reused" not in result, "Public results require contemporaneous measurements")
     plan = load_unique(directory / "plan.json")
     revisions = [commit_id(approved_base), commit_id(approved_candidate)]

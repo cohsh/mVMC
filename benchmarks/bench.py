@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from provenance import ROOT, VERSIONS, encoded, source_pin
+from provenance import ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
 
 
 def main():
@@ -19,6 +19,8 @@ def main():
     pin.add_argument("--dependencies", type=Path, help="Checkout with the pinned dependencies")
     run = actions.add_parser("run", help="Measure paired builds, compare and write reports")
     run.add_argument("suite", choices=("standard", "smoke", "large", "scaling"))
+    run.add_argument("--candidate-option", action="append", default=[], choices=tuple(SOLVER_OPTIONS),
+                     help="Request an experimental solver option on the candidate only (repeatable)")
     run.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
     run.add_argument("--reference", choices=("upstream", "stable", "before"), default="upstream")
     source = run.add_mutually_exclusive_group(required=True)

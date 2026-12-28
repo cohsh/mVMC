@@ -3,7 +3,7 @@ from collections import defaultdict
 import math
 from statistics import median
 
-from provenance import commit_id, digest, reference_id, require, save
+from provenance import candidate_settings, commit_id, digest, reference_id, require, save
 from metadata_schema import ENVIRONMENT, PLACEMENT, UNKNOWN, load_unique, validate
 from regression import sha256_file
 from diagnose import replica_statistics
@@ -57,6 +57,8 @@ def check_pairs(plan, block, trials):
             require(pair["base"]["output_id"] == pair["candidate"]["output_id"]
                     == trials[0]["base"]["output_id"], "Generated files differ")
             continue
+        require(pair["candidate"].get("options", []) == plan.get("candidate_options", [])
+                and not pair["base"].get("options"), "Solver options changed across measurements")
         require(pair["errors"], "No observable comparisons")
         for key, error in pair["errors"].items():
             if not 0 <= error["tolerance_fraction"] <= 1:
@@ -242,6 +244,9 @@ def replay(plan, pairs, candidate_id=None):
                    suite=plan["suite"], version=plan["policy"]["version"], recipe_id=plan["recipe_id"],
                    reference=plan["reference"], base=base["revision"], candidate=candidate["revision"],
                    method="paired-alternating-wait4", environment_id=candidate["environment_id"])
+    if "candidate_options" in plan:
+        candidate_settings(plan["candidate_options"])
+        summary["candidate_options"] = plan["candidate_options"]
     if "reused" in plan:
         require(plan["reference"] == "upstream", "Only upstream trials can be reused")
         summary.update(method="stored-upstream-wait4", reused=plan["reused"])
@@ -258,6 +263,9 @@ def markdown(result):
              "", "Times are medians in seconds. Peak RSS is in MiB. A ratio above one means a shorter run.",
              "", "| Case | Base | Candidate | Time ratio | Base RSS | Candidate RSS | Decision |",
              "|---|---:|---:|---:|---:|---:|---|"]
+    if result.get("candidate_options"):
+        lines[3:3] = ["", "Requested candidate options (diagnostic run) " +
+                       ", ".join(result["candidate_options"]) + "."]
     notes = []
     for row in result["cases"]:
         values = "— | — | — | — | —"
