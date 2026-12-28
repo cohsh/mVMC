@@ -5,6 +5,7 @@
  * plan-hash identity, fixed-sector proposal rejection and the classic model
  * domain creator (rank-0 metadata, collective mismatch rejection).
  */
+#include "krylov_world.h"
 #include "bounded_krylov_engine.h"
 #include "classic_krylov_model.h"
 #include "krylov_fock_proposal.h"
@@ -32,30 +33,6 @@ static int failure_count = 0;
 
 /* Base-commit 2f394cac plan hash of fixed_hash_model(): fixed domain keeps it. */
 #define FIXED_PLAN_HASH UINT64_C(0xadb00ea4e6234af6)
-
-static int world_rank(void) {
-  int rank = 0;
-#ifdef _mpi_use
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-#endif
-  return rank;
-}
-
-static int world_size(void) {
-  int size = 1;
-#ifdef _mpi_use
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-#endif
-  return size;
-}
-
-static MVMCClassicPfaffianCommunicator world_communicator(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
 
 static int popcount_mask(unsigned mask) {
   int count = 0;

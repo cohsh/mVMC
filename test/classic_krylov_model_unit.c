@@ -1,3 +1,4 @@
+#include "krylov_world.h"
 #include "classic_krylov_model.h"
 
 #include <complex.h>
@@ -26,14 +27,6 @@ static void rank_and_size(int *rank, int *size) {
 #else
   *rank = 0;
   *size = 1;
-#endif
-}
-
-static MVMCClassicPfaffianCommunicator world_communicator(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
 #endif
 }
 

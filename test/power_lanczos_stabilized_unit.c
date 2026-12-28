@@ -1,3 +1,4 @@
+#include "krylov_world.h"
 #include "power_lanczos_stabilized.h"
 
 #include <complex.h>
@@ -22,14 +23,6 @@ static int size = 1;
       ++failures;                                                           \
     }                                                                       \
   } while (0)
-
-static MVMCClassicPfaffianCommunicator world(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
 
 static MVMCClassicPfaffianCommunicator chain(int sample_parallel) {
 #ifdef _mpi_use
@@ -183,7 +176,7 @@ static MVMCPowerLanczosStabilizedResult run_case(
   }
   memset(&input, 0, sizeof(input));
   input.classic_view = &view;
-  input.world_communicator = world();
+  input.world_communicator = world_communicator();
   input.chain_communicator = chain(sample_parallel);
   input.power_step = power_step;
   input.seed = UINT64_C(0x53544142494c495a);

@@ -10,6 +10,7 @@
  * reset, invalid scripts before any step, chain-rank-1 refinement faults
  * (one chain, 2x2 chains) and refinement resource limits.
  */
+#include "krylov_world.h"
 #include "gc_lanczos_task5_case.h"
 #include "power_lanczos_stabilized.h"
 
@@ -34,30 +35,6 @@ static int failure_count = 0;
   } while (0)
 
 #define MAX_STEPS 4
-
-static int world_rank(void) {
-  int rank = 0;
-#ifdef _mpi_use
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-#endif
-  return rank;
-}
-
-static int world_size(void) {
-  int size = 1;
-#ifdef _mpi_use
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-#endif
-  return size;
-}
-
-static MVMCClassicPfaffianCommunicator world(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
 
 typedef struct {
   MVMCClassicPfaffianCommunicator chain;
@@ -149,7 +126,7 @@ static void run_script(const Task5Built *built, const Chain *chain,
              &view);
   memset(&script, 0, sizeof(script));
   script.gc_view = &view;
-  script.world_communicator = world();
+  script.world_communicator = world_communicator();
   script.chain_communicator = chain->chain;
   script.coefficient[0] = built->coefficient[0];
   script.coefficient[1] = c1;
@@ -604,7 +581,7 @@ static void test_invalid(const Chain *chain) {
                &view);
     memset(&script, 0, sizeof(script));
     script.gc_view = &view;
-    script.world_communicator = world();
+    script.world_communicator = world_communicator();
     script.chain_communicator = chain->chain;
     script.coefficient[0] = 1.0;
     script.coefficient[1] = 0.5;
@@ -769,7 +746,7 @@ static void test_direct_api(void) {
     count = cases[c].complex_c1
                 ? sizeof(task5_r1c_scaled) / sizeof(task5_r1c_scaled[0])
                 : cases[c].source->scaled_count;
-    task5_layout(&built, world(), world_rank(), world_size(), &layout);
+    task5_layout(&built, world_communicator(), world_rank(), world_size(), &layout);
     CHECK(mvmc_gc_krylov_amplitude_workspace_create(
               &layout, built.slater, built.weight, &workspace) ==
                   MVMC_KRYLOV_STATUS_OK &&

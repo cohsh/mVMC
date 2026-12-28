@@ -10,8 +10,9 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include "absolute_pfaffian.h"
 #include "bounded_krylov_collective.h"
-#include "classic_krylov_model.h"
 #include "classic_pfaffian_matrix.h"
+
+#include "krylov_profile.h"
 
 #include <complex.h>
 #include <errno.h>
@@ -20,26 +21,11 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <time.h>
 
 #ifdef _mpi_use
 #include <mpi.h>
 #endif
-
-enum {
-  PROFILE_SCHEMA_VERSION = 1,
-  PROFILE_MAX_SITE_COUNT = 16,
-  PROFILE_DEPTH_COUNT = MVMC_KRYLOV_MAX_ORDER + 1
-};
-
-typedef struct {
-  MVMCClassicKrylovRawModel raw;
-  MVMCClassicKrylovTransfer *transfers;
-  MVMCClassicKrylovSiteCoupling *intra;
-  MVMCClassicKrylovPairCoupling inter[2];
-  MVMCClassicKrylovPairCoupling hund[2];
-} ProfileModel;
 
 typedef struct {
   size_t site_count;
@@ -70,18 +56,9 @@ typedef struct {
 typedef enum {
   COUNTER_ROOT_EVALUATIONS = 0,
   COUNTER_NODE_EXPANSIONS,
-  COUNTER_RECURSION_0,
-  COUNTER_RECURSION_1,
-  COUNTER_RECURSION_2,
-  COUNTER_RECURSION_3,
-  COUNTER_CACHE_HITS_0,
-  COUNTER_CACHE_HITS_1,
-  COUNTER_CACHE_HITS_2,
-  COUNTER_CACHE_HITS_3,
-  COUNTER_CACHE_MISSES_0,
-  COUNTER_CACHE_MISSES_1,
-  COUNTER_CACHE_MISSES_2,
-  COUNTER_CACHE_MISSES_3,
+  PROFILE_DEPTH_SLOTS(COUNTER_RECURSION),
+  PROFILE_DEPTH_SLOTS(COUNTER_CACHE_HITS),
+  PROFILE_DEPTH_SLOTS(COUNTER_CACHE_MISSES),
   COUNTER_CACHE_INSERTIONS,
   COUNTER_CACHE_EVICTIONS,
   COUNTER_CACHE_EPOCH_CLEARS,
@@ -118,84 +95,13 @@ typedef enum {
 typedef enum {
   TIME_RESET = 0,
   TIME_EVALUATION,
-  TIME_DEPTH_0,
-  TIME_DEPTH_1,
-  TIME_DEPTH_2,
-  TIME_DEPTH_3,
+  PROFILE_DEPTH_SLOTS(TIME_DEPTH),
   TIME_AMPLITUDE,
   TIME_CONNECTIVITY,
   TIME_CACHE,
   TIME_TOTAL,
   PROFILE_TIME_COUNT
 } ProfileTime;
-
-static int world_rank(void) {
-#ifdef _mpi_use
-  int rank = 0;
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-  return rank;
-#else
-  return 0;
-#endif
-}
-
-static int world_size(void) {
-#ifdef _mpi_use
-  int size = 1;
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-  return size;
-#else
-  return 1;
-#endif
-}
-
-static MVMCKrylovBoundedCommunicator world_communicator(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
-
-static int collective_all_ready(int local_ready) {
-#ifdef _mpi_use
-  int global_ready = 0;
-  if (MPI_Allreduce(&local_ready, &global_ready, 1, MPI_INT, MPI_MIN,
-                    MPI_COMM_WORLD) != MPI_SUCCESS) {
-    return 0;
-  }
-  return global_ready;
-#else
-  return local_ready;
-#endif
-}
-
-static uint64_t resident_set_bytes(void) {
-  struct rusage usage;
-  if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss < 0) return 0;
-#if defined(__APPLE__)
-  return (uint64_t)usage.ru_maxrss;
-#else
-  if ((uint64_t)usage.ru_maxrss > UINT64_MAX / UINT64_C(1024)) {
-    return UINT64_MAX;
-  }
-  return (uint64_t)usage.ru_maxrss * UINT64_C(1024);
-#endif
-}
-
-static int parse_int(const char *text, int minimum, int maximum, int *value) {
-  char *end = NULL;
-  long parsed;
-  if (text == NULL || value == NULL || *text == '\0') return 0;
-  errno = 0;
-  parsed = strtol(text, &end, 10);
-  if (errno != 0 || end == text || *end != '\0' || parsed < minimum ||
-      parsed > maximum) {
-    return 0;
-  }
-  *value = (int)parsed;
-  return 1;
-}
 
 static int parse_size_arg(const char *text, size_t maximum, size_t *value) {
   char *end = NULL;
@@ -208,162 +114,6 @@ static int parse_size_arg(const char *text, size_t maximum, size_t *value) {
     return 0;
   }
   *value = (size_t)parsed;
-  return 1;
-}
-
-static int popcount_u32(unsigned int value) {
-  int count = 0;
-  while (value != 0U) {
-    value &= value - 1U;
-    ++count;
-  }
-  return count;
-}
-
-static size_t fixed_masks(int site_count, unsigned int **masks) {
-  const unsigned int end = 1U << site_count;
-  const int electron_count = site_count / 2;
-  unsigned int *created;
-  unsigned int mask;
-  size_t count = 0;
-  size_t cursor = 0;
-
-  if (masks == NULL) return 0;
-  *masks = NULL;
-  for (mask = 0; mask < end; ++mask) {
-    if (popcount_u32(mask) == electron_count) ++count;
-  }
-  created = (unsigned int *)malloc(count * sizeof(*created));
-  if (created == NULL) return 0;
-  for (mask = 0; mask < end; ++mask) {
-    if (popcount_u32(mask) == electron_count) created[cursor++] = mask;
-  }
-  *masks = created;
-  return count;
-}
-
-static int checked_multiply_size(size_t left, size_t right, size_t *value) {
-  if (value == NULL || (left != 0 && right > SIZE_MAX / left)) return 0;
-  *value = left * right;
-  return 1;
-}
-
-static int checked_add_size(size_t left, size_t right, size_t *value) {
-  if (value == NULL || right > SIZE_MAX - left) return 0;
-  *value = left + right;
-  return 1;
-}
-
-static int initialize_model(ProfileModel *fixture, int site_count) {
-  const int transfer_count = 4 * site_count + 1;
-  int cursor = 0;
-  int bond;
-  int spin;
-
-  if (fixture == NULL) return 0;
-  memset(fixture, 0, sizeof(*fixture));
-  fixture->transfers = (MVMCClassicKrylovTransfer *)calloc(
-      (size_t)transfer_count, sizeof(*fixture->transfers));
-  fixture->intra = (MVMCClassicKrylovSiteCoupling *)calloc(
-      (size_t)site_count, sizeof(*fixture->intra));
-  if (fixture->transfers == NULL || fixture->intra == NULL) return 0;
-
-  for (bond = 0; bond < site_count; ++bond) {
-    const int left = bond;
-    const int right = (bond + 1) % site_count;
-    const double hopping = 0.75 + 0.015625 * (double)(bond % 5);
-    for (spin = 0; spin < 2; ++spin) {
-      fixture->transfers[cursor++] =
-          (MVMCClassicKrylovTransfer){left, spin, right, spin, hopping};
-      fixture->transfers[cursor++] =
-          (MVMCClassicKrylovTransfer){right, spin, left, spin, hopping};
-    }
-  }
-  fixture->transfers[cursor++] =
-      (MVMCClassicKrylovTransfer){1, 0, 1, 0, 0.21875};
-  if (cursor != transfer_count) return 0;
-  for (bond = 0; bond < site_count; ++bond) {
-    const double coefficient =
-        (bond & 1) ? -0.0625 * (double)(1 + bond % 3)
-                   : 0.09375 * (double)(1 + bond % 3);
-    fixture->intra[bond] =
-        (MVMCClassicKrylovSiteCoupling){bond, coefficient};
-  }
-  fixture->inter[0] =
-      (MVMCClassicKrylovPairCoupling){0, site_count / 2, 0.078125};
-  fixture->inter[1] = (MVMCClassicKrylovPairCoupling){
-      1, (1 + site_count / 2) % site_count, -0.046875};
-  fixture->hund[0] =
-      (MVMCClassicKrylovPairCoupling){0, 1, 0.0546875};
-  fixture->hund[1] = (MVMCClassicKrylovPairCoupling){
-      site_count / 2, site_count / 2 + 1, -0.0390625};
-
-  fixture->raw.site_count = site_count;
-  fixture->raw.up_electron_count = site_count / 2;
-  fixture->raw.down_electron_count = site_count / 2;
-  fixture->raw.transfer_count = transfer_count;
-  fixture->raw.transfers = fixture->transfers;
-  fixture->raw.coulomb_intra_count = site_count;
-  fixture->raw.coulomb_intra = fixture->intra;
-  fixture->raw.coulomb_inter_count = 2;
-  fixture->raw.coulomb_inter = fixture->inter;
-  fixture->raw.hund_count = 2;
-  fixture->raw.hund = fixture->hund;
-  return 1;
-}
-
-static void destroy_model(ProfileModel *fixture) {
-  if (fixture == NULL) return;
-  free(fixture->intra);
-  free(fixture->transfers);
-  memset(fixture, 0, sizeof(*fixture));
-}
-
-static int initialize_slater(int site_count, int qp_total, double **slater,
-                             double complex **weights) {
-  const size_t dimension = (size_t)2 * (size_t)site_count;
-  const size_t matrix_count = dimension * dimension;
-  double *created_slater;
-  double complex *created_weights;
-  int qp;
-  int up;
-  int down;
-
-  if (slater == NULL || weights == NULL) return 0;
-  *slater = NULL;
-  *weights = NULL;
-  created_slater =
-      (double *)calloc((size_t)qp_total * matrix_count, sizeof(double));
-  created_weights =
-      (double complex *)calloc((size_t)qp_total, sizeof(double complex));
-  if (created_slater == NULL || created_weights == NULL) {
-    free(created_weights);
-    free(created_slater);
-    return 0;
-  }
-  for (qp = 0; qp < qp_total; ++qp) {
-    static const double weight_values[4] = {1.0, 0.5, -0.25, 0.125};
-    created_weights[qp] = weight_values[qp];
-    for (up = 0; up < site_count; ++up) {
-      for (down = 0; down < site_count; ++down) {
-        const size_t base = (size_t)qp * matrix_count;
-        const size_t up_orbital = (size_t)up;
-        const size_t down_orbital = (size_t)site_count + (size_t)down;
-        const double value =
-            sin(0.31 * (double)(qp + 1) * (double)(up + 1) +
-                0.17 * (double)(down + 1)) +
-            0.5 * cos(0.11 * (double)(qp + 2) * (double)(up + 1) *
-                      (double)(down + 1)) +
-            (up == down ? 0.25 : 0.0);
-        created_slater[base + down_orbital * dimension + up_orbital] =
-            -value;
-        created_slater[base + up_orbital * dimension + down_orbital] =
-            value;
-      }
-    }
-  }
-  *slater = created_slater;
-  *weights = created_weights;
   return 1;
 }
 

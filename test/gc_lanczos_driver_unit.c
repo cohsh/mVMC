@@ -6,6 +6,7 @@
  * reason-aware final bootstrap and its faults; zero H rejection; chain
  * topologies (serial, np2 with chain size 1 and 2, np3 with chains 2+1).
  */
+#include "krylov_world.h"
 #include "power_lanczos_stabilized.h"
 
 #include <complex.h>
@@ -30,22 +31,6 @@ static int failure_count = 0;
 
 #define NSITE 2
 #define ORB 4
-
-static int world_rank(void) {
-  int rank = 0;
-#ifdef _mpi_use
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-#endif
-  return rank;
-}
-
-static int world_size(void) {
-  int size = 1;
-#ifdef _mpi_use
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-#endif
-  return size;
-}
 
 typedef struct {
   MVMCClassicPfaffianCommunicator chain;
@@ -82,14 +67,6 @@ static void free_chain(Chain *chain) {
   if (chain->owns) MPI_Comm_free(&chain->chain);
 #else
   (void)chain;
-#endif
-}
-
-static MVMCClassicPfaffianCommunicator world(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
 #endif
 }
 
@@ -174,7 +151,7 @@ static void run_gc(const Chain *chain, int zero_h, int initial_n,
   memset(run, 0, sizeof(*run));
   memset(&input, 0, sizeof(input));
   input.gc_view = &fixture.view;
-  input.world_communicator = world();
+  input.world_communicator = world_communicator();
   input.chain_communicator = chain->chain;
   input.seed = UINT64_C(17);
   input.warm_up = warm_up;
@@ -443,7 +420,7 @@ static void test_faults_and_rejections(void) {
     MVMCPowerLanczosGCInput input;
     MVMCPowerLanczosStabilizedResult result;
     memset(&input, 0, sizeof(input));
-    input.world_communicator = world();
+    input.world_communicator = world_communicator();
     input.chain_communicator = chain.chain;
     input.seed = 1;
     input.sample_count = 16;

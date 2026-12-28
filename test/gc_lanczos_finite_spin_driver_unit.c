@@ -10,6 +10,7 @@
  * other errors, Psi = 0 starts with Phi != 0).  Topologies: serial, np2
  * (one chain of 2 or two of 1), np3 (2+1 with an empty QP rank), np4 (2x2).
  */
+#include "krylov_world.h"
 #include "gc_lanczos_task5_case.h"
 #include "krylov_final_state.h"
 #include "power_lanczos_stabilized.h"
@@ -33,30 +34,6 @@ static int failure_count = 0;
       ++failure_count;                                               \
     }                                                                \
   } while (0)
-
-static int world_rank(void) {
-  int rank = 0;
-#ifdef _mpi_use
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-#endif
-  return rank;
-}
-
-static int world_size(void) {
-  int size = 1;
-#ifdef _mpi_use
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-#endif
-  return size;
-}
-
-static MVMCClassicPfaffianCommunicator world(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
 
 typedef struct {
   MVMCClassicPfaffianCommunicator chain;
@@ -157,7 +134,7 @@ static void run_gc(const Chain *chain, const RunSpec *spec, Run *run) {
              &view);
   memset(&input, 0, sizeof(input));
   input.gc_view = &view;
-  input.world_communicator = world();
+  input.world_communicator = world_communicator();
   input.chain_communicator = chain->chain;
   input.seed = spec->seed;
   input.warm_up = spec->warm_up;
@@ -581,7 +558,7 @@ static void test_final_bootstrap(void) {
     MVMCKrylovFinalDiagnostic diagnostic;
     uint64_t words;
     CHECK(task5_build(&task5_r1_g2, &built), "R1_G2 build");
-    task5_layout(&built, world(), world_rank(), world_size(), &layout);
+    task5_layout(&built, world_communicator(), world_rank(), world_size(), &layout);
     CHECK(mvmc_gc_krylov_amplitude_workspace_create(
               &layout, built.slater, built.weight, &workspace) ==
               MVMC_KRYLOV_STATUS_OK,

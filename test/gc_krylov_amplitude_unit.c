@@ -10,6 +10,7 @@
  * private snapshot, ordinary/refined mask mutations on S2_G2, metadata
  * audit and hash coverage, support-helper failure agreement).
  */
+#include "krylov_world.h"
 #include "bounded_krylov_engine.h"
 #include "gc_krylov_amplitude.h"
 #include "gc_lanczos_task5_case.h"
@@ -41,30 +42,6 @@ static int failure_count = 0;
 #define L2 2
 #define ORB2 4
 #define MAX_ORB 8
-
-static int world_rank(void) {
-  int rank = 0;
-#ifdef _mpi_use
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-#endif
-  return rank;
-}
-
-static int world_size(void) {
-  int size = 1;
-#ifdef _mpi_use
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-#endif
-  return size;
-}
-
-static MVMCClassicPfaffianCommunicator world_comm(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
 
 static MVMCClassicPfaffianCommunicator self_comm(void) {
 #ifdef _mpi_use
@@ -257,7 +234,7 @@ static void test_single_qp_amplitudes(void) {
       }
       memcpy(slater_copy, slater, sizeof(slater));
       fixture_layout(&fixture, domains[d], 1, translation, 1,
-                     with_projection, world_comm(), 1);
+                     with_projection, world_communicator(), 1);
       fixture_copy = fixture;
       {
         const MVMCKrylovStatus created =
@@ -365,7 +342,7 @@ static void test_boundary_rule(void) {
     slater[ORB2 * ORB2 + index] = 2.0 * slater[index];
   }
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 2, exact, 2, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, exact, &workspace) ==
             MVMC_KRYLOV_STATUS_OK,
@@ -393,7 +370,7 @@ static void test_boundary_rule(void) {
       weights3[index] = tiny[index];
     }
     fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 3, tiny, 3, 0,
-                   world_comm(), 1);
+                   world_communicator(), 1);
     CHECK(mvmc_gc_krylov_amplitude_workspace_create(
               &fixture.layout, slater3, weights3, &workspace) ==
               MVMC_KRYLOV_STATUS_OK,
@@ -409,7 +386,7 @@ static void test_boundary_rule(void) {
   /* A nonfinite component is reported, never hidden by the boundary zero. */
   slater[ORB2 * ORB2 + 0 * ORB2 + 2] = NAN;
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 2, exact, 2, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, exact, &workspace) ==
             MVMC_KRYLOV_STATUS_OK,
@@ -443,7 +420,7 @@ static void test_spin_parity_rule(void) {
     a[6] = -a[3]; a[9] = -a[6];
   }
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 2, translation,
-                 1, 0, world_comm(), 1);
+                 1, 0, world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, weights, &raw) == MVMC_KRYLOV_STATUS_OK,
         "raw spin workspace");
@@ -519,7 +496,7 @@ static void test_node_and_vacuum(void) {
   uint64_t words = UINT64_C(0x9);
   antiparallel_slater(node, slater);
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 1, translation, 1,
-                 0, world_comm(), 1);
+                 0, world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, weight, &workspace) ==
             MVMC_KRYLOV_STATUS_OK,
@@ -583,14 +560,14 @@ static void test_invalid_layouts(void) {
   MVMCGCKrylovAmplitudeWorkspace *workspace = NULL;
   antiparallel_slater(kF2, slater);
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_FIXED, 1, translation, 1, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, weight, &workspace) ==
                 MVMC_KRYLOV_STATUS_INVALID_ARGUMENT &&
             workspace == NULL,
         "fixed domain rejected");
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_EVEN, 1, translation, 1, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, nan_weight, &workspace) ==
             MVMC_KRYLOV_STATUS_INVALID_ARGUMENT,
@@ -605,20 +582,20 @@ static void test_invalid_layouts(void) {
             MVMC_KRYLOV_STATUS_INVALID_ARGUMENT,
         "nonfinite translation weight rejected");
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_EVEN, 1, translation, 1, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   fixture.layout.projection.site_count = 3;
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, weight, &workspace) ==
             MVMC_KRYLOV_STATUS_INVALID_ARGUMENT,
         "projection site mismatch rejected");
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_EVEN, 0, translation, 1, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, weight, &workspace) ==
             MVMC_KRYLOV_STATUS_INVALID_ARGUMENT,
         "qp_total=0 rejected");
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_EVEN, 1, translation, 1, 0,
-                 world_comm(), 1);
+                 world_communicator(), 1);
   fixture.layout.site_count = -1;
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
             &fixture.layout, slater, weight, &workspace) ==
@@ -647,7 +624,7 @@ static void test_partition(void) {
     }
   }
   fixture_layout(&partitioned, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 3, translation,
-                 3, 1, world_comm(), 1);
+                 3, 1, world_communicator(), 1);
   fixture_layout(&serial, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 3, translation, 3,
                  1, self_comm(), 0);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
@@ -691,7 +668,7 @@ static void test_rank_faults(void) {
     /* Replicated-binding mismatch on rank 1. */
     if (world_rank() == 1) slater[ORB2 * ORB2 + 2] *= 2.0;
     fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 2, translation,
-                   2, 0, world_comm(), 1);
+                   2, 0, world_communicator(), 1);
     CHECK(mvmc_gc_krylov_amplitude_workspace_create(
               &fixture.layout, slater, translation, &workspace) ==
                   MVMC_KRYLOV_STATUS_INVALID_ARGUMENT &&
@@ -701,7 +678,7 @@ static void test_rank_faults(void) {
   }
 #if defined(MVMC_ENABLE_FAULT_INJECTION)
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 2, translation, 2,
-                 0, world_comm(), 1);
+                 0, world_communicator(), 1);
   mvmc_gc_krylov_amplitude_testing_set_fault(
       MVMC_GC_KRYLOV_AMPLITUDE_FAULT_ALLOCATION, target);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(
@@ -775,7 +752,7 @@ static void test_gc_bridge(void) {
   view.translation_count = 1;
   view.translation_weights = translation;
   view.spin_support = mvmc_gc_spin_support_inactive();
-  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(), world_comm(),
+  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(), world_communicator(),
                                             &bridge) ==
                 MVMC_KRYLOV_STATUS_OK &&
             bridge != NULL,
@@ -802,31 +779,31 @@ static void test_gc_bridge(void) {
     bridge = NULL;
   }
   view.data.up_electron_count = 1;
-  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(), world_comm(),
+  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(), world_communicator(),
                                             &bridge) ==
             MVMC_KRYLOV_STATUS_INVALID_ARGUMENT,
         "GC view rejects fixed counts");
   view.data.up_electron_count = 0;
   view.data.unsupported_amplitude_features = 4u;
-  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(), world_comm(),
+  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(), world_communicator(),
                                             &bridge) ==
             MVMC_KRYLOV_STATUS_UNSUPPORTED_MODEL,
         "GC view rejects the canonical general-orbital bit");
   view.data.unsupported_amplitude_features = 0u;
   view.data.exchange_count = 1;
-  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(), world_comm(),
+  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(), world_communicator(),
                                             &bridge) ==
             MVMC_KRYLOV_STATUS_UNSUPPORTED_MODEL,
         "GC view rejects Exchange");
   view.data.exchange_count = 0;
   view.data.arithmetic = MVMC_POWER_LANCZOS_CLASSIC_REAL;
-  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(), world_comm(),
+  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(), world_communicator(),
                                             &bridge) ==
             MVMC_KRYLOV_STATUS_INVALID_ARGUMENT,
         "GC view requires complex arithmetic");
   view.data.arithmetic = MVMC_POWER_LANCZOS_CLASSIC_COMPLEX;
   view.domain = MVMC_KRYLOV_DOMAIN_FIXED;
-  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(), world_comm(),
+  CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(), world_communicator(),
                                             &bridge) ==
                 MVMC_KRYLOV_STATUS_INVALID_ARGUMENT &&
             bridge == NULL,
@@ -844,7 +821,7 @@ static MVMCGCKrylovAmplitudeWorkspace *task5_workspace(
     const Task5Built *built, MVMCKrylovStatus *status) {
   MVMCGCKrylovAmplitudeLayout layout;
   MVMCGCKrylovAmplitudeWorkspace *workspace = NULL;
-  task5_layout(built, world_comm(), world_rank(), world_size(), &layout);
+  task5_layout(built, world_communicator(), world_rank(), world_size(), &layout);
   *status = mvmc_gc_krylov_amplitude_workspace_create(
       &layout, built->slater, built->weight, &workspace);
   return workspace;
@@ -1081,7 +1058,7 @@ static void test_task5_private_snapshot(void) {
   uint64_t hash;
   size_t k;
   CHECK(task5_build(&task5_s2_g2, &built), "S2_G2 build");
-  task5_layout(&built, world_comm(), world_rank(), world_size(), &layout);
+  task5_layout(&built, world_communicator(), world_rank(), world_size(), &layout);
   CHECK(mvmc_gc_krylov_amplitude_workspace_create(&layout, built.slater,
                                                   built.weight, &workspace) ==
             MVMC_KRYLOV_STATUS_OK,
@@ -1139,7 +1116,7 @@ static void test_task5_classification(void) {
     m[6] = -m[3]; m[9] = -m[6];
   }
   fixture_layout(&fixture, MVMC_KRYLOV_DOMAIN_GC_BALANCED, 2, translation, 1,
-                 0, world_comm(), 1);
+                 0, world_communicator(), 1);
   /* Real-F classification of an exact triplet (singlet 0) and of the zero
    * F (both 1) versus the production global path (singlet never read). */
   triplet = GCSpinPureTriplet(L2, 4, index, sign, F);
@@ -1216,16 +1193,16 @@ static void test_task5_classification(void) {
          sym += MVMC_GC_PAIR_ZERO - MVMC_GC_PAIR_SINGLET) {
       built.support.pair_symmetry = (MVMCGCPairSymmetry)sym;
       task5_view(&built, world_rank(), chain_rank, chain_size, &view);
-      CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(),
-                                                world_comm(), &bridge) ==
+      CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(),
+                                                world_communicator(), &bridge) ==
                     MVMC_KRYLOV_STATUS_AMPLITUDE_FAILURE &&
                 bridge == NULL,
             "S>0 singlet/zero bridge is an amplitude failure");
     }
     built.support.pair_symmetry = MVMC_GC_PAIR_TRIPLET;
     task5_view(&built, world_rank(), chain_rank, chain_size, &view);
-    CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(),
-                                              world_comm(), &bridge) ==
+    CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(),
+                                              world_communicator(), &bridge) ==
                   MVMC_KRYLOV_STATUS_OK &&
               bridge != NULL,
           "R1 triplet bridge");
@@ -1303,7 +1280,7 @@ static void test_task5_metadata(void) {
   {
     MVMCGCKrylovAmplitudeLayout layout;
     built.support = mvmc_gc_spin_support_inactive();
-    task5_layout(&built, world_comm(), world_rank(), world_size(), &layout);
+    task5_layout(&built, world_communicator(), world_rank(), world_size(), &layout);
     layout.site_count = INT_MAX / 2 + 1;
     layout.projection.site_count = (size_t)layout.site_count;
     workspace = NULL;
@@ -1350,14 +1327,14 @@ static void test_task5_metadata(void) {
             "one-rank descriptor mismatch rejected by the chain audit");
       mvmc_gc_krylov_amplitude_workspace_destroy(workspace);
       task5_view(&built, world_rank(), world_rank(), world_size(), &view);
-      CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(),
-                                                world_comm(), &bridge) ==
+      CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(),
+                                                world_communicator(), &bridge) ==
                     MVMC_KRYLOV_STATUS_INVALID_ARGUMENT &&
                 bridge == NULL,
             "one-rank descriptor mismatch rejected by the world audit");
       /* Separate chains still share the world audit. */
       task5_view(&built, world_rank(), 0, 1, &view);
-      CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_comm(),
+      CHECK(mvmc_power_lanczos_gc_bridge_create(&view, world_communicator(),
                                                 self_comm(), &bridge) ==
                     MVMC_KRYLOV_STATUS_INVALID_ARGUMENT &&
                 bridge == NULL,

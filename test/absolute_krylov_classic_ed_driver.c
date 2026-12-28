@@ -1,3 +1,4 @@
+#include "krylov_world.h"
 #include "classic_krylov_amplitude.h"
 #include "classic_krylov_model.h"
 #include "krylov_fock_reference.h"
@@ -22,34 +23,6 @@ typedef struct {
   MVMCClassicKrylovPairCoupling hund[4];
   MVMCClassicKrylovPairCoupling exchange[4];
 } FixtureModel;
-
-static int world_rank(void) {
-#ifdef _mpi_use
-  int rank = 0;
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-  return rank;
-#else
-  return 0;
-#endif
-}
-
-static int world_size(void) {
-#ifdef _mpi_use
-  int size = 1;
-  MPI_Comm_size(MPI_COMM_WORLD, &size);
-  return size;
-#else
-  return 1;
-#endif
-}
-
-static MVMCClassicPfaffianCommunicator world_communicator(void) {
-#ifdef _mpi_use
-  return MPI_COMM_WORLD;
-#else
-  return 0;
-#endif
-}
 
 static int bit_count(unsigned int value) {
   int count = 0;
