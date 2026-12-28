@@ -4,31 +4,41 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-validation/scripts"))
 import hubbard_dimer as dimer
 from mvmc_data import read_energy, read_table
-from regression import check_mpi_size
+from regression import check_mpi_size, sr_solvers
 
 
 SEED = 11
 DT, SHIFT = 0.01, 0.01
+ONE_ENTRY = (0, 0, 0, 1)
+ALL_ENTRIES = (1, 1, 1, 1)
 
 
-def check_update(work, pair, local):
-    # With only F[1,1] active, the derivative along its physical direction
-    # is the doublon indicator divided by |F[0,0]+F[1,1]|. The sampled
-    # variance of that indicator cancels from the scalar SR equation.
-    # For the singular inputs this derivative comes from a zero Pfaffian.
+def check_update(work, pair, local, *, optimize=ONE_ENTRY):
+    # Independent rank-one reference. With D = F00 + F11 and S = F01 + F10,
+    # the derivative difference between the doublon and separated states
+    # is d = (1/D, -1/S, -1/S, 1/D). The sampled indicator variance cancels.
+    # For k active real directions, solve for each d_i * update_i using
+    # the common denominator k + SHIFT. The scalar case also tests a global
+    # complex phase and derivatives contributed by a zero Pfaffian.
     rows = read_table(work / "output/zqp_opt.dat", 3 * (2 + pair.size)).reshape(-1, 3)
     if not local.min() < rows[0, 0] < local.max():
         raise AssertionError(f"{work.name}: SR did not visit both energy levels")
     updated = (rows[2:, 0] + 1j * rows[2:, 1]).reshape(pair.shape)
-    # Divide by a fixed entry to remove canonical rescaling after the step.
     expected = pair / pair[0, 1]
-    expected[1, 1] -= 2 * DT * (local[1] - local[0]) * expected.trace() / (1 + SHIFT)
+    doublon, separated = expected.trace(), expected[0, 1] + expected[1, 0]
+    inverse = np.array([[doublon, -separated], [-separated, doublon]])
+    inverse *= np.reshape(optimize, pair.shape)
+    active = sum(optimize)
+    expected -= 2 * DT * (local[1] - local[0]) * inverse / (active + SHIFT)
+    # Canonical rescaling also affects entries with zero update.
+    expected /= expected[0, 1]
     np.testing.assert_allclose(updated / updated[0, 1], expected, rtol=0,
                                atol=dimer.IDENTITY_TOLERANCE, equal_nan=False,
                                err_msg=work.name)
@@ -63,15 +73,16 @@ def check_observables(work, local, ratio=dimer.PAIR):
     return verified_measurement(work, local, SEED, ratio)[1]
 
 
-def run_case(solver, work, pair, procs, cg=None, path=0):
+def run_case(solver, work, pair, procs, cg=None, path=0, *,
+             samples=512, seed=SEED, optimize=ONE_ENTRY):
     # SR-CG supports independent chains only. Split a single
     # chain over all ranks for fixed-state and direct SR runs.
     settings = dict(NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
     if cg is not None:
         settings.update(NVMCCalMode=0, NSROptItrStep=1, NSROptItrSmp=1,
                         NSRCG=cg, DSROptStepDt=DT, DSROptStaDel=SHIFT)
-    dimer.prepare(work, 512, SEED, pair_matrix=pair, n_mp_trans=2,
-                  optimize=[0, 0, 0, 1], settings=settings)
+    dimer.prepare(work, samples, seed, pair_matrix=pair, n_mp_trans=2,
+                  optimize=optimize, settings=settings)
     try:
         dimer.run(solver, work, procs)
         if procs:
@@ -88,6 +99,17 @@ def exercise(build, directory):
         os.environ["MVMC_TEST_REPORT_SIZE"] = "1"
     local, _, _ = dimer.reference()
     cases = projected_pairs()
+    if not procs:
+        # Seed 14 visits both energy levels in two samples. Four active
+        # real entries put this exactly at the sample selection boundary.
+        with patch.dict(os.environ, MVMC_SR_SOLVER="auto-direct"):
+            for label, pair in cases.items():
+                work = directory / f"sample-{label}"
+                run_case(solver, work, pair, None, 0, samples=2, seed=14, optimize=ALL_ENTRIES)
+                if sr_solvers(work).get("counts") != {"sample": 1}:
+                    raise AssertionError(f"{work.name}: expected one sample-space solve")
+                check_update(work, pair, local, optimize=ALL_ENTRIES)
+
     for kind, phase in (("real", 1), ("complex", 1j)):
         reference = None
         for label, matrix in cases.items():

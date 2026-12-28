@@ -213,6 +213,9 @@ def stored_solvers(rootdir, refdir, workroot):
     fallback("unsupported", dict(stored, reweight=1), "auto-direct")
     fallback("dimensions", dict(stored, NVMCSample=96), "auto-direct")
     fallback("residual", dict(stored, DSROptCGTol=1e-30), "auto-direct")
+    # With a single sample every variance is exactly on the zero cutoff.
+    # Repeat selection from dense moments and preserve the failing pivot.
+    fallback("cutoff", dict(stored, NVMCSample=1), "auto-direct", singular=True)
     # With zero shift the centered covariance has rank at most M - 1.
     # The original direct solve must fail without writing a checkpoint.
     # A positive shift that disappears in 1 + shift has the same rank.
