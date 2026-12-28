@@ -50,7 +50,7 @@ python3 benchmarks/bench.py auto standard @settings.args \
 | Compare sample space against direct SR | Use [`--candidate-option sr-auto-direct`](../../benchmarks/README.md#stored-sr-columns) with the original direct inputs on `standard` and `large`. Use `bench.py solvers` to count accepted steps and dense retries. Compare full updates and acceptance histories before interpreting time and peak RSS. |
 | Test CPU kernels | Use [`small-skew` or `cg-panels`](../../benchmarks/README.md#isolate-an-experimental-algorithm) on eligible cases. For both direct SR and CG, run `trajectory` on the paired trial directories. For CG, compare active dimensions, iterations and termination on every step. Confirm panel widths in the run log. |
 | Diagnose repeated SR rebuilds | Follow [streaming diagnostics](../../benchmarks/README.md#streaming-diagnostics). Compare `stream` and `no-reuse` separately and together. Request `reuse` for buffered visit counts. Run `visits` on trial directories and verify the sampling trajectory before interpreting timer 40 or peak memory. |
-| Measure fixed-state storage | Compare `stream-fixed` with the buffered control. Check the visit counts in every bin, the peak RSS and the complete observable traces. |
+| Measure fixed-state storage | Compare `stream-fixed` and `checked-fixed` separately with the buffered control. Run `visits` for each bin series. Verify the full observable traces and counters. Check timer 40, wall time and peak RSS even when rebuild counts fall. |
 | Check slow mixing | Use [run mixing](../../benchmarks/README.md#charge-inversion-at-half-filling) for the half-filled v2 state. Report per-observable uncertainty and measured cost. Keep the altered sampling trajectory out of fixed-work ratios. |
 | Reanalyze | Use `report` on one campaign or `study` on several. Check costs, timers and target precision separately. The single-seed large run needs a separate [mixing check](../../benchmarks/README.md#fixed-state-mixing-check) for statistical claims. |
 | Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Verify scatter points against table medians and inspect generated files before publication. |
@@ -117,6 +117,11 @@ Keep test harness timings separate from solver benchmarks.
 - Changing rank count with fixed `NSplitSize` can change the number of chains.
   Record total proposals, warmup and samples. For strong scaling keep the
   global workload fixed. Check actual MPI execution before using the ratio.
+- For real stored SR-CG with one chain per rank, check [sample-space
+  selection](../../benchmarks/README.md#stored-sr-columns) using the
+  global sample count. Compare measured CG iterations from `solvers`
+  with the configured cap. Even a small residual can accompany a
+  different optimization trajectory. Keep the strict same-method check.
 - Compare direct and CG memory with the active parameter count and the
   retained derivative columns. Record solver residuals and failed steps.
   A smaller final SR matrix need not reduce the cost of forming moments.
