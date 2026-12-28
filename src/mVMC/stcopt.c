@@ -68,6 +68,11 @@ static inline double SRDirectMoment(size_t index) {
   return AllComplexFlag == 0 ? SROptOO_real[index] : creal(SROptOO[index]);
 }
 
+static inline double SRStoredVariance(int row) {
+  const double mean = SRDirectMoment(row);
+  return SRDirectMoment(SRRows() + (size_t)row) - mean * mean;
+}
+
 static inline double SRDirectCovariance(int pi, int pj) {
   const int i = SRDirectRow(pi), j = SRDirectRow(pj);
   if (i < 0 || j < 0) return 0.0;

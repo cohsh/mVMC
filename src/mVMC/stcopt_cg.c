@@ -54,11 +54,6 @@ static void SRCGRelease(const SRCGWorkspace *work) {
   else free(work->x);
 }
 
-static inline double SRStoredVariance(int row) {
-  const double mean = SRDirectMoment(row);
-  return SRDirectMoment(SRRows() + (size_t)row) - mean * mean;
-}
-
 static inline double SRDiagonalShift(double variance) {
   return variance * DSROptStaDel;
 }
@@ -92,15 +87,15 @@ static void SRInitMoments(const SRActiveSet *set, const SRCGWorkspace *work) {
 static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
                           const double *scale) {
   const int n = set->count;
-  const int rows = SRRows(), offset = work->imag ? 2 : 1;
+  const int rows = SRRows();
   const double invNorm = scale ? 1.0 / sqrt(creal(Wc)) : 0.0;
 #pragma omp parallel for
   for (int j = 0; j < NVMCSample; ++j) {
     const size_t dest = (size_t)j * n;
-    const size_t source = (size_t)j * rows + offset;
-    const double sqrtw = scale ? SROptO_Store_real[(size_t)j * rows] : 0.0;
+    const size_t source = (size_t)j * rows;
+    const double sqrtw = scale ? SROptO_Store_real[source] : 0.0;
     for (int i = 0; i < n; ++i) {
-      const size_t index = source + set->slots[i];
+      const size_t index = source + SRDirectRow(set->slots[i] * set->stride);
       if (work->imag) {
         work->real[dest + i] = creal(SROptO_Store[index]);
         work->imag[dest + i] = cimag(SROptO_Store[index]);
@@ -239,6 +234,23 @@ static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
   return isfinite(delta) && fabs(delta) < threshold;
 }
 
+/* Always restore the original columns for the residual and any CG retry.
+ * A rejected solution never leaves the workspace. */
+static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *work,
+                                 MPI_Comm comm, int sample) {
+  const int n = set->count, m = NVMCSample;
+  StartTimer(53);
+  const char *reason = SRSolveGram(set, sample, work);
+  SRPackColumns(set, work, NULL);
+  StopTimer(53);
+  if (reason) return reason;
+  double residual;
+  if (!SRCheckStoredSolve(n, work, comm, &residual)) return "residual";
+  fprintf(stderr, "SR solver: %s active=%d samples=%d order=%d residual=%.17g\n",
+          sample ? "sample" : "direct", n, m, sample ? m : n, residual);
+  return NULL;
+}
+
 /* Prepare the original operator once, whether used by the residual check,
  * by CG, or by both. Return one only for an accepted dense update. */
 static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
@@ -263,21 +275,11 @@ static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *wor
     reason = "shift";
   else if (!isfinite(creal(Wc)) || creal(Wc) <= 0.0 || cimag(Wc) != 0.0)
     reason = "weight";
-  const int attempt = !reason;
-  if (attempt) {
-    StartTimer(53);
-    reason = SRSolveGram(set, sample, work);
-  }
-  SRPackColumns(set, work, NULL);
-  if (attempt) {
-    StopTimer(53);
-    double residual;
-    if (!reason && !SRCheckStoredSolve(n, work, comm, &residual)) reason = "residual";
-    if (!reason) {
-      fprintf(stderr, "SR solver: %s active=%d samples=%d order=%d residual=%.17g\n",
-              sample ? "sample" : "direct", n, m, order, residual);
-      return 1;
-    }
+  if (!reason) {
+    reason = SRAttemptGram(set, work, comm, sample);
+    if (!reason) return 1;
+  } else {
+    SRPackColumns(set, work, NULL);
   }
   if (requested && rank == 0)
     fprintf(stderr, "SR solver: cg active=%d samples=%d reason=%s\n", n, m, reason);
