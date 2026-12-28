@@ -28,27 +28,83 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "global.h"
 #include "math.h"
 #include "projection.h"
+#include <fenv.h>
+#include <limits.h>
+#include <string.h>
+
+enum { projectionWordBits = CHAR_BIT * sizeof(unsigned) };
+
+static inline int projectionWords(void) {
+  return NProj / projectionWordBits + (NProj % projectionWordBits != 0);
+}
+
+/* One transfer touches at most two pairs per other site and Jastrow
+ * channel. Reserve the mask for large, weakly shared parameter tables.
+ * Shell factors require a full recount. Even an unchanged count must
+ * contribute 0 * Inf or 0 * NaN in the presence of nonfinite parameters. */
+static inline int projectionTransferWords(void) {
+  if (NDoublonHolon2siteIdx || NDoublonHolon4siteIdx ||
+      NProj <= 4LL * Nsite || fegetround() != FE_TONEAREST) return 0;
+  for (int p = 0; p < NProj; ++p)
+    if (!isfinite(creal(Proj[p]))) return 0;
+  return projectionWords();
+}
+
+/* Called only for nonzero words. */
+static inline int firstProjectionBit(unsigned word) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_ctz(word);
+#else
+  int index = 0;
+  while ((word & 1u) == 0) {
+    word >>= 1;
+    ++index;
+  }
+  return index;
+#endif
+}
 
 /* Projection coefficients enter the amplitude through their real parts. */
-static inline double projectionExponent(const int *counts, const int *previous) {
+static inline double addProjectionTerm(double value, int p, const int *counts,
+                                       const int *previous) {
+  const int delta = counts[p] - (previous ? previous[p] : 0);
+  return value + creal(Proj[p]) * (double)delta;
+}
+
+static inline double projectionExponent(const int *counts, const int *previous,
+                                        const unsigned *changed) {
   double value = 0.0;
-  for (int p = 0; p < NProj; ++p) {
-    const int delta = counts[p] - (previous ? previous[p] : 0);
-    value += creal(Proj[p]) * (double)delta;
+  if (!changed) {
+    for (int p = 0; p < NProj; ++p)
+      value = addProjectionTerm(value, p, counts, previous);
+  } else {
+    /* Shared indices contribute once, in exactly the dense summation order. */
+    const int words = projectionWords();
+    for (int w = 0; w < words; ++w) {
+      for (unsigned bits = changed[w]; bits; bits &= bits - 1) {
+        const int p = w * projectionWordBits + firstProjectionBit(bits);
+        value = addProjectionTerm(value, p, counts, previous);
+      }
+    }
   }
   return value;
 }
 
 inline double LogProjVal(const int *counts) {
-  return projectionExponent(counts, NULL);
+  return projectionExponent(counts, NULL, NULL);
 }
 
 inline double LogProjRatio(const int *counts, const int *previous) {
-  return projectionExponent(counts, previous);
+  return projectionExponent(counts, previous, NULL);
+}
+
+static inline double projectionRatio(const int *counts, const int *previous,
+                                     const unsigned *changed) {
+  return exp(projectionExponent(counts, previous, changed));
 }
 
 inline double ProjRatio(const int *counts, const int *previous) {
-  return exp(LogProjRatio(counts, previous));
+  return projectionRatio(counts, previous, NULL);
 }
 
 /* Each shell has two central occupations (holon, doublon) and z+1
@@ -114,46 +170,78 @@ static inline int pairIndex(int **index, int i, int k) {
   return i < k ? index[i][k] : index[k][i];
 }
 
+typedef struct {
+  int *counts;
+  const int *previous;
+  unsigned *changed;
+} ProjectionUpdate;
+
+/* A masked transfer uses private scratch. Only a first visit copies the
+ * original count. Later visits accumulate into the same integer bin. */
+static inline void addProjectionCount(ProjectionUpdate update, int p, int delta) {
+  if (update.changed) {
+    unsigned *word = update.changed + p / projectionWordBits;
+    const unsigned bit = 1u << (p % projectionWordBits);
+    if (!(*word & bit)) {
+      *word |= bit;
+      update.counts[p] = update.previous[p];
+    }
+  }
+  update.counts[p] += delta;
+}
+
 /* x denotes the charge or magnetization AFTER the hop, d its change.
  * The endpoint pair changes by x_i*d_j + d_i*x_j - d_i*d_j. For an
  * on-site flip there is only one endpoint and no diagonal pair. */
-static inline void updateJastrow(int *counts, int **index, const int *up,
+static inline void updateJastrow(ProjectionUpdate update, int offset,
+                                 int **index, const int *up,
                                  const int *down, int spin, int i, int j,
                                  int di, int dj) {
   if (i != j) {
-    counts[pairIndex(index, i, j)] += dj * jastrowValue(up, down, i, spin)
-                                    + di * jastrowValue(up, down, j, spin) - di * dj;
+    const int delta = dj * jastrowValue(up, down, i, spin)
+                    + di * jastrowValue(up, down, j, spin) - di * dj;
+    addProjectionCount(update, offset + pairIndex(index, i, j), delta);
   }
   for (int k = 0; k < Nsite; ++k) {
     const int x = jastrowValue(up, down, k, spin);
     if (!x || k == i || k == j) continue;
-    counts[pairIndex(index, i, k)] += di * x;
-    counts[pairIndex(index, j, k)] += dj * x;
+    addProjectionCount(update, offset + pairIndex(index, i, k), di * x);
+    addProjectionCount(update, offset + pairIndex(index, j, k), dj * x);
   }
 }
 
-/* One hop (i,s) -> (j,t). Successive hops may update counts in place. */
-void UpdateProjCnt_fsz(int i, int j, int s, int t, int *counts,
-                       const int *previous, const int *eleNum) {
+/* One hop (i,s) -> (j,t). Only a transfer ratio may consume a partial
+ * result. Successive hops use complete counts and may update in place. */
+static inline void updateProjection(int i, int j, int s, int t, int *counts,
+                                    const int *previous, const int *eleNum,
+                                    unsigned *changed) {
   if (!NProj) return;
+  const ProjectionUpdate update = {counts, previous, changed};
   const int *up = eleNum, *down = eleNum + Nsite;
   const int spinStart = NGutzwillerIdx + NJastrowIdx;
   const int copy = i == j ? NProj : spinStart + NSpinJastrowIdx;
-  if (counts != previous)
+  if (changed)
+    memset(changed, 0, projectionWords() * sizeof(*changed));
+  else if (counts != previous)
     for (int p = 0; p < copy; ++p) counts[p] = previous[p];
   if (i == j && s == t) return;
   if (NSpinJastrowIdx)
-    updateJastrow(counts + spinStart, SpinJastrowIdx, up, down, 1,
+    updateJastrow(update, spinStart, SpinJastrowIdx, up, down, 1,
                   i, j, 2*s - 1, 1 - 2*t);
   if (i == j) return;
   if (NGutzwillerIdx) {
-    counts[GutzwillerIdx[i]] -= up[i] + down[i];
-    counts[GutzwillerIdx[j]] += up[j] * down[j];
+    addProjectionCount(update, GutzwillerIdx[i], -(up[i] + down[i]));
+    addProjectionCount(update, GutzwillerIdx[j], up[j] * down[j]);
   }
   if (NJastrowIdx)
-    updateJastrow(counts + NGutzwillerIdx, JastrowIdx, up, down, 0, i, j, -1, 1);
+    updateJastrow(update, NGutzwillerIdx, JastrowIdx, up, down, 0, i, j, -1, 1);
   if (NDoublonHolon2siteIdx || NDoublonHolon4siteIdx)
     countDoublonHolon(counts, up, down);
+}
+
+void UpdateProjCnt_fsz(int i, int j, int s, int t, int *counts,
+                       const int *previous, const int *eleNum) {
+  updateProjection(i, j, s, t, counts, previous, eleNum, NULL);
 }
 
 void UpdateProjCnt(int i, int j, int s, int *counts, const int *previous,

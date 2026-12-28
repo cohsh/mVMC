@@ -125,7 +125,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       rj = CisAjsIdx[idx][2];
       s  = CisAjsIdx[idx][3];
       tmp = fixedSzGreenShort((FixedSzHop){ri,rj,s},NULL,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked);
+                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked,NULL);
       LocalCisAjs[idx] = tmp;
     }
     #pragma omp master
@@ -151,12 +151,12 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       if (exchange && rj == rk) {
         tmp = myEleNum[rj+t*Nsite] ? 0.0 :
             fixedSzGreenShort((FixedSzHop){ri,rl,s},NULL,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked);
+                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked,NULL);
       } else {
         tmp = fixedSzGreenShort((FixedSzHop){ri,exchange ? rl : rj,s},
                                 &(FixedSzHop){rk,exchange ? rj : rl,t},
                                ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                               myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked);
+                               myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked,NULL);
         if (exchange) tmp = -tmp;
       }
       LocalCisAjsCktAltDC[idx] = tmp;
@@ -230,7 +230,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       }
       tmp = fixedSzGreenTerm(nbody,myRsi,myRsj,ip,myEleIdx,eleCfg,myEleNum,
                              eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,
-                             realBuffer,myBuffer,myRWork,&checked);
+                             realBuffer,myBuffer,myRWork,&checked,NULL);
       PhysNBodyG[idx] += w*tmp;
       invalid |= !finite_complex(PhysNBodyG[idx]);
     }

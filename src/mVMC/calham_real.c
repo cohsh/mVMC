@@ -56,7 +56,11 @@ double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg
   const int nRBMCntWorkspace =
       rbmCnt != NULL ? (NRBM_PhysLayerIdx + Nneuron) : 0;
 
-  RequestWorkSpaceThreadInt(Nsize+Nsite2+NProj);
+  /* The parameters are fixed throughout this local energy. Check them
+   * once and give each worker a private mask for transfer ratios only. */
+  const int needed = NTransfer ? projectionTransferWords() : 0;
+  const int maskWords = needed <= INT_MAX - Nsize - Nsite2 - NProj ? needed : 0;
+  RequestWorkSpaceThreadInt(Nsize+Nsite2+NProj+maskWords);
   RequestWorkSpaceThreadDouble(NQPFull+2*Nsize);
   if (nRBMCntWorkspace > 0) {
     RequestWorkSpaceThreadComplex(nRBMCntWorkspace);
@@ -79,6 +83,7 @@ double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg
     myEleIdx = GetWorkSpaceThreadInt(Nsize);
     myEleNum = GetWorkSpaceThreadInt(Nsite2);
     myProjCntNew = GetWorkSpaceThreadInt(NProj);
+    unsigned *changed = maskWords ? (unsigned *)GetWorkSpaceThreadInt(maskWords) : NULL;
     myRBMCntNew = nRBMCntWorkspace > 0
                     ? GetWorkSpaceThreadComplex(nRBMCntWorkspace)
                     : NULL;
@@ -145,8 +150,9 @@ double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg
       s  = Transfer[idx][3];
       
       myEnergy -= creal(ParaTransfer[idx])
-        * GreenFunc1_real(ri,rj,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                          myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
+        * creal(fixedSzGreenShort((FixedSzHop){ri,rj,s},NULL,ip,myEleIdx,eleCfg,
+                                       myEleNum,eleProjCnt,myProjCntNew,rbmCnt,
+                                       myRBMCntNew,myBuffer,NULL,NULL,changed));
       /* Caution: negative sign */
     }
 

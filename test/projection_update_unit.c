@@ -5,7 +5,8 @@
 
 #include "../src/mVMC/projection.c"
 
-enum { sites = 5, orbitals = 2 * sites, counts = 2 + 3 + 2 + 2 * 6 + 10 };
+enum { sites = 5, orbitals = 2 * sites, counts = 2 + 3 + 2 + 2 * 6 + 10,
+       sparseCounts = 3 * projectionWordBits + 3 };
 
 static void configure_ring(void) {
   static int gutz[sites], charge[sites][sites], spin[sites][sites];
@@ -41,24 +42,67 @@ static void configure_ring(void) {
   }
 }
 
-static int check_move(int mask, int from, int to, const int *num, const int *before) {
+static int check_move(int mask, int from, int to, const int *num, const int *before,
+                      int sparse) {
   const int i = from % sites, j = to % sites;
   const int s = from / sites, t = to / sites;
-  int expected[counts], result[counts];
+  int expected[sparseCounts], result[sparseCounts];
   MakeProjCnt(expected, num);
+  if (sparse) {
+    unsigned changed[4];
+    memset(changed, 0xff, sizeof(changed));
+    memset(result, 0x55, sizeof(result));
+    updateProjection(i, j, s, t, result, before, num, changed);
+    for (int p = 0; p < NProj; ++p) {
+      const int touched = (changed[p / projectionWordBits] >> (p % projectionWordBits)) & 1u;
+      if ((touched ? result[p] : before[p]) != expected[p]) {
+        fprintf(stderr, "mask=%x move=%d->%d sparse count[%d] mismatch\n", mask, from, to, p);
+        return 1;
+      }
+    }
+    const double reference = LogProjRatio(expected, before);
+    const double actual = projectionExponent(result, before, changed);
+    if (memcmp(&actual, &reference, sizeof(actual)) != 0 ||
+        projectionRatio(result, before, changed) != ProjRatio(expected, before)) {
+      fprintf(stderr, "mask=%x move=%d->%d log ratio %a expected %a\n",
+              mask, from, to, actual, reference);
+      return 1;
+    }
+    return 0;
+  }
   for (int fsz = (s != t); fsz <= 1; ++fsz) {
     for (int inplace = 0; inplace <= 1; ++inplace) {
       const int *old = inplace ? result : before;
-      if (inplace) memcpy(result, before, sizeof(result));
+      if (inplace) memcpy(result, before, NProj * sizeof(*result));
       else memset(result, 0x55, sizeof(result));
       if (fsz) UpdateProjCnt_fsz(i, j, s, t, result, old, num);
       else UpdateProjCnt(i, j, s, result, old, num);
-      for (int k = 0; k < counts; ++k) {
+      for (int k = 0; k < NProj; ++k) {
         if (result[k] == expected[k]) continue;
         fprintf(stderr, "mask=%x move=%d->%d fsz=%d inplace=%d count[%d]=%d expected=%d\n",
                 mask, from, to, fsz, inplace, k, result[k], expected[k]);
         return 1;
       }
+    }
+  }
+  return 0;
+}
+
+static int check_ring(int sparse) {
+  int num[orbitals], before[sparseCounts];
+  for (int mask = 0; mask < (1 << orbitals); ++mask) {
+    for (int i = 0; i < orbitals; ++i) num[i] = (mask >> i) & 1;
+    MakeProjCnt(before, num);
+    for (int from = 0; from < orbitals; ++from) {
+      if (!num[from]) continue;
+      num[from] = 0;
+      for (int to = 0; to < orbitals; ++to) {
+        if (num[to] || (sparse && (from == to || from / sites != to / sites))) continue;
+        num[to] = 1;
+        if (check_move(mask, from, to, num, before, sparse)) return 1;
+        num[to] = 0;
+      }
+      num[from] = 1;
     }
   }
   return 0;
@@ -73,25 +117,37 @@ int main(void) {
   const int known[counts] = {1, 1, -2, 0, 0, 0, 0,
                              1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1,
                              0, 0, 0, 0, 2, 2, 0, 0, 0, 0};
-  int num[orbitals], before[counts];
+  int before[sparseCounts];
   MakeProjCnt(before, sample);
   if (memcmp(before, known, sizeof(known)) != 0) {
     fprintf(stderr, "Incorrect counts for the reference ring\n");
     return 1;
   }
-  for (int mask = 0; mask < (1 << orbitals); ++mask) {
-    for (int i = 0; i < orbitals; ++i) num[i] = (mask >> i) & 1;
-    MakeProjCnt(before, num);
-    for (int from = 0; from < orbitals; ++from) {
-      if (!num[from]) continue;
-      num[from] = 0;
-      for (int to = 0; to < orbitals; ++to) {
-        if (num[to]) continue;
-        num[to] = 1;
-        if (check_move(mask, from, to, num, before)) return 1;
-        num[to] = 0;
-      }
-      num[from] = 1;
+  if (projectionTransferWords() || check_ring(0)) return 1;
+
+  /* Nonmonotonic shared classes straddle a word boundary and leave a
+   * whole word untouched. Spin factors occupy the partial final word. */
+  static double complex coefficients[sparseCounts];
+  Proj = coefficients;
+  NDoublonHolon2siteIdx = NDoublonHolon4siteIdx = 0;
+  NProj = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
+  if (projectionTransferWords()) return 1;
+  NProj = sparseCounts;
+  NJastrowIdx = NProj - NGutzwillerIdx - NSpinJastrowIdx;
+  const int index[] = {projectionWordBits, projectionWordBits - 1, 2 * projectionWordBits - 1};
+  for (int i = 0; i < sites; ++i)
+    for (int j = i + 1; j < sites; ++j)
+      JastrowIdx[i][j] = index[JastrowIdx[i][j]] - NGutzwillerIdx;
+  for (int p = 0; p < NProj; ++p) Proj[p] = 0.1 * (p % 11 - 5);
+  if (projectionTransferWords() != 4 || check_ring(1)) return 1;
+
+  MakeProjCnt(before, sample);
+  const double invalid[] = {NAN, INFINITY, -INFINITY};
+  for (int k = 0; k < 3; ++k) {
+    Proj[2 * projectionWordBits] = invalid[k];
+    if (projectionTransferWords() || !isnan(ProjRatio(before, before))) {
+      fprintf(stderr, "An unchanged nonfinite coefficient was skipped\n");
+      return 1;
     }
   }
   return 0;

@@ -59,7 +59,7 @@ static double complex fixedSzGreenHops(
     int n, const int *to, const int *from, int *rows, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer, double *rwork) {
+    double *buffer, double complex *zbuffer, double *rwork, unsigned *changed) {
   for (int k = 0; k < n; ++k) {
     const int electron = cfg[from[k]];
     if (electron < 0 || electron >= Ne) return NAN;
@@ -71,6 +71,7 @@ static double complex fixedSzGreenHops(
   }
   const int useRBM = buffer ? rbm != NULL : FlagRBM;
   if (useRBM && (!rbm || !nextRbm)) return NAN;
+  if (n != 1) changed = NULL;
 
   /* Apply the rightmost operator first, retaining the incremental updates
    * for one and two hops. Longer products need only the final counts. */
@@ -80,7 +81,8 @@ static double complex fixedSzGreenHops(
     num[from[k]] = 0;
     num[to[k]] = 1;
     if (n <= 2) {
-      UpdateProjCnt(hop.destroy, hop.create, hop.spin, nextProj, k == n - 1 ? proj : nextProj, num);
+      updateProjection(hop.destroy, hop.create, hop.spin, hop.spin, nextProj,
+                       k == n - 1 ? proj : nextProj, num, changed);
       if (useRBM)
         UpdateRBMCnt(hop.destroy, hop.create, hop.spin, nextRbm, k == n - 1 ? rbm : nextRbm, num);
     }
@@ -99,7 +101,7 @@ static double complex fixedSzGreenHops(
       MakeProjCnt(nextProj, num);
       if (useRBM) MakeRBMCnt(nextRbm, num);
     }
-    const double projection = ProjRatio(nextProj, proj);
+    const double projection = projectionRatio(nextProj, proj, changed);
     if (buffer) {
       double ratio = projection;
       if (useRBM) ratio *= creal(RBMRatio(nextRbm, rbm));
@@ -140,7 +142,7 @@ static double complex fixedSzGreenTerm(
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
     double *buffer, double complex *zbuffer, double *rwork,
-    NBodyOccupationCheck *checked) {
+    NBodyOccupationCheck *checked, unsigned *changed) {
   enum { inlineOrder = 8 };
   int local[3 * inlineOrder];
   if (n < 1 || !rsi || !rsj || !num || !cfg || !idx || (!buffer && !zbuffer) ||
@@ -159,7 +161,7 @@ static double complex fixedSzGreenTerm(
     for (int k = 0; k < n; ++k)
       if (num[rsi[k]] || !num[rsj[k]]) return 0.0;
     return fixedSzGreenHops(n, rsi, rsj, local, ip, idx, cfg, num, proj, nextProj,
-                            rbm, nextRbm, buffer, zbuffer, rwork);
+                            rbm, nextRbm, buffer, zbuffer, rwork, changed);
   }
   int *to = n <= inlineOrder ? local : malloc(3 * sizeof(int) * (size_t)n);
   if (!to) return NAN;
@@ -173,18 +175,18 @@ static double complex fixedSzGreenTerm(
     if (reduced.kind == NBODY_REDUCED_HOPS)
       value = reduced.sign * fixedSzGreenHops(
           reduced.order, to, from, rows, ip, idx, cfg, num, proj, nextProj,
-          rbm, nextRbm, buffer, zbuffer, rwork);
+          rbm, nextRbm, buffer, zbuffer, rwork, NULL);
   }
   if (to != local) free(to);
   return value;
 }
 
-/* Both local energies and direct measurements use this conversion. */
-static double complex fixedSzGreenShort(
+static inline double complex fixedSzGreenShort(
     FixedSzHop first, const FixedSzHop *second, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer, NBodyOccupationCheck *checked) {
+    double *buffer, double complex *zbuffer, NBodyOccupationCheck *checked,
+    unsigned *changed) {
   int to[2] = {first.create + first.spin * Nsite};
   int from[2] = {first.destroy + first.spin * Nsite};
   if (second) {
@@ -192,7 +194,7 @@ static double complex fixedSzGreenShort(
     from[1] = second->destroy + second->spin * Nsite;
   }
   return fixedSzGreenTerm(second ? 2 : 1, to, from, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, buffer, zbuffer, NULL, checked);
+                              rbm, nextRbm, buffer, zbuffer, NULL, checked, changed);
 }
 
 /* Keep the four public signatures and a single conversion to orbital
@@ -206,7 +208,7 @@ static double complex fixedSzGreenShort(
             type *work) { \
     return (type)fixedSzGreenShort((FixedSzHop){ri, rj, s}, second, ip, \
                                    idx, cfg, num, proj, nextProj, rbm, nextRbm, \
-                                   realWork, complexWork, NULL); \
+                                   realWork, complexWork, NULL, NULL); \
   }
 
 MVMC_GREEN_SHORT(GreenFunc1, double complex, MVMC_ONE_HOP, NULL, NULL, work)
@@ -223,5 +225,5 @@ double complex GreenFuncN(int n, int *rsi, int *rsj, double complex ip,
                           const double complex *rbm, double complex *nextRbm,
                           double complex *buffer, int *nextProj, double *rwork) {
   return fixedSzGreenTerm(n, rsi, rsj, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, NULL, buffer, rwork, NULL);
+                          rbm, nextRbm, NULL, buffer, rwork, NULL, NULL);
 }

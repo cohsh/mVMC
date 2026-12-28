@@ -36,7 +36,7 @@ double GreenFuncN_real(int n, int *rsi, int *rsj, double ip,
                        int *idx, const int *cfg, int *num, const int *proj,
                        double *buffer, int *nextProj) {
   return creal(fixedSzGreenTerm(n, rsi, rsj, ip, idx, cfg, num, proj, nextProj,
-                                NULL, NULL, buffer, NULL, NULL, NULL));
+                                NULL, NULL, buffer, NULL, NULL, NULL, NULL));
 }
 
 #endif
