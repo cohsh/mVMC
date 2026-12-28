@@ -12,6 +12,7 @@ extern int omp_get_thread_num(void);
 extern int omp_get_max_threads(void);
 
 #include "global.h"
+#include "canonical_config.h"
 #include "SFMT.h"
 
 #include "../src/mVMC/initial_sample.c"
@@ -267,7 +268,48 @@ static void test_no_fit(void) {
         "2Sz > NLocalSpin with the full conduction band is accepted (FSZ)");
 }
 
+/* Exhaust all 400 pairs of three-particle spin sectors. Assign the two
+ * spins opposite label orders to detect unintended relabeling. */
+static void test_charge_inversion(void) {
+  setup(6, 0, 3, 0);
+  int visited = 0;
+  for (unsigned mask = 0; mask < 1u << 12; ++mask) {
+    int idx[6], cfg[12], num[12], sites[6], count[2] = {0, 0};
+    for (int k = 0; k < Nsite2; ++k) {
+      num[k] = (mask >> k) & 1u;
+      count[k / Nsite] += num[k];
+    }
+    if (count[0] != Ne || count[1] != Ne) continue;
+    ++visited;
+    for (int k = 0; k < Nsite2; ++k) {
+      const int spin = k / Nsite;
+      cfg[k] = -1;
+      if (!num[k]) continue;
+      const int m = --count[spin];
+      cfg[k] = spin ? m : Ne - 1 - m;
+      idx[cfg[k] + spin*Ne] = k % Nsite;
+    }
+    int before[6];
+    memcpy(before, idx, sizeof idx);
+    for (int pass = 0; pass < 2; ++pass) {
+      const int pairs = chargePairs(sites, num);
+      transferPairs(pairs, sites, sites + Ne, idx, cfg, num);
+      for (int k = 0; k < Nsite2; ++k) {
+        const int other = (k + Nsite) % Nsite2;
+        const int expected = pass ? (mask >> k) & 1u : 1 - ((mask >> other) & 1u);
+        CHECK(num[k] == expected, "charge mismatch for mask %u", mask);
+        CHECK(expected ? cfg[k] >= 0 && cfg[k] < Ne &&
+              idx[cfg[k] + (k / Nsite)*Ne] == k % Nsite : cfg[k] == -1,
+              "label mismatch for mask %u", mask);
+      }
+    }
+    CHECK(!memcmp(before, idx, sizeof idx), "non-involutive move for mask %u", mask);
+  }
+  CHECK(visited == 400, "incomplete charge enumeration");
+}
+
 int main(void) {
+  test_charge_inversion();
   test_unchanged();
   test_above_half_filling();
   test_restricted_draw();

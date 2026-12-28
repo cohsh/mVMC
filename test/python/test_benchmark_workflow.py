@@ -32,10 +32,14 @@ class Workflow(BenchmarkCase):
         log.write_text(line * 2)
         self.assertEqual(sr_visits(work), dict(mode="MVMC_STREAM_SR", samples=16, steps=2,
                                                reused=2, shared=6, rebuilt=8))
+        (work / "modpara.def").write_text("NVMCSample 8\nNSROptItrStep 2\nNDataQtySmp 3\n")
+        fixed = line.replace("STREAM_SR", "STREAM_FIXED")
+        log.write_text(fixed * 3)
+        self.assertEqual(sr_visits(work)["steps"], 3)
         reuse = "MVMC_REUSE_MEASUREMENT samples=8 reused=1 rebuilt=7\n"
         log.write_text(reuse * 2)
         self.assertEqual(sr_visits(work)["shared"], 0)
-        for invalid in (line, line * 3, line + reuse, line.replace(" shared=3", "") * 2,
+        for invalid in (line, fixed * 2, line + fixed, line * 3, line + reuse, line.replace(" shared=3", "") * 2,
                         line.replace("rebuilt=4", "rebuilt=5") * 2,
                         line.replace("8", "9").replace("1", "2") * 2):
             log.write_text(invalid)

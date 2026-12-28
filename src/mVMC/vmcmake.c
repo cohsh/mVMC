@@ -561,17 +561,6 @@ void makeCandidate_pairhopping(int *mi_, int *mj_, int *ri_, int *rj_, int *reje
   return;
 }
 
-/* The mi-th electron with spin s hops to site rj */
-void updateEleConfig(int mi, int ri, int rj, int s,
-                     int *eleIdx, int *eleCfg, int *eleNum) {
-  eleIdx[mi+s*Ne] = rj;
-  eleCfg[ri+s*Nsite] = -1;
-  eleCfg[rj+s*Nsite] = mi;
-  eleNum[ri+s*Nsite] = 0;
-  eleNum[rj+s*Nsite] = 1;
-  return;
-}
-
 void revertEleConfig(int mi, int ri, int rj, int s,
                      int *eleIdx, int *eleCfg, int *eleNum) {
   updateEleConfig(mi, rj, ri, s, eleIdx, eleCfg, eleNum);

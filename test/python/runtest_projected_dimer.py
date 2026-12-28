@@ -1,5 +1,6 @@
 """Test equivalent regular and partially singular canonical pair states."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-validation/scripts"))
 import hubbard_dimer as dimer
+from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
 from regression import check_mpi_size, sr_solvers
 
@@ -94,6 +96,37 @@ def run_case(solver, work, pair, procs, cg=None, path=0, *,
         raise
 
 
+def charge_inversion(solver, directory):
+    # Only the two doublons have support. Local hops cannot change the
+    # configuration. With a half-probability proposal the two-state chain
+    # has probabilities (1, 4)/5 and subleading eigenvalue 3/8.
+    work = directory / "asymmetric"
+    dimer.prepare(work, 8192, SEED, pair_matrix=np.diag([1., 2.]))
+    dimer.run(solver, work)
+    counts = re.findall(r"MVMC_CHARGE_INVERSION attempts=(\d+) accepted=(\d+)",
+                        (work / "run.log").read_text())
+    if len(counts) != 1 or not 0 < int(counts[0][1]) < int(counts[0][0]):
+        raise AssertionError(counts)
+    hops, occupations = dimer.read_correlators(work, SEED)
+    np.testing.assert_allclose(occupations, [0.2, 0.8], atol=0.05, rtol=0)
+    np.testing.assert_array_equal(hops, np.zeros_like(hops))
+
+    # Local hops now have support. The bare orbitals have equal
+    # amplitudes. A site-dependent Gutzwiller factor alone sets the
+    # weights to 1 and 4 for doublons and 1 for each separated state.
+    work = directory / "correlated"
+    pair = np.ones((2, 2))
+    dimer.prepare(work, 16384, SEED, pair_matrix=pair)
+    dimer.write_def(work, "gutzwilleridx.def", "NGutzwillerIdx", 2,
+                    ["0 0", "1 1", "0 0", "1 0"], 0)
+    with (work / "namelist.def").open("a") as stream:
+        stream.write("Gutzwiller gutzwilleridx.def\n")
+    write_initial(work, [0., np.log(2.), *pair.flat])
+    dimer.run(solver, work)
+    _, occupations = dimer.read_correlators(work, SEED)
+    np.testing.assert_allclose(occupations, np.array([1., 4.])/7, atol=0.03, rtol=0)
+
+
 def exercise(build, directory):
     solver = build / "src/mVMC/vmc.out"
     procs = os.environ.get("MVMC_MPI_PROCS")
@@ -102,6 +135,8 @@ def exercise(build, directory):
     local, _, _ = dimer.reference()
     cases = projected_pairs()
     if not procs:
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHARGE_INVERSION="1"):
+            charge_inversion(solver, directory)
         # Seed 14 visits both energy levels in two samples. Four active
         # real entries put this exactly at the sample selection boundary.
         with patch.dict(os.environ, MVMC_SR_SOLVER="auto-direct"):

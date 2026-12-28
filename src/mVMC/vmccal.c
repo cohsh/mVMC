@@ -186,7 +186,7 @@ static int measurementHistory(const MeasurementBatch *batch) {
 #endif
   /* Dynamic OpenMP reductions can give a different local energy on each
    * visit. Keep this path restricted to serial, ordinary real SR. */
-  if (!batch->require_complete || !ordinarySerialSR(batch->parentSize)) return 0;
+  if (!batch->require_complete || !ordinarySerialCanonical(batch->parentSize, 0)) return 0;
   if (!mvmcOptionOrDefault("MVMC_REUSE_MEASUREMENT", 1)) return 0;
   /* Streaming retains only the previous configuration. Without stored
    * columns only the preceding derivative is available. */
@@ -295,7 +295,7 @@ static size_t realInverseEntries(void) {
 
 static int useRealSRInverse(void) {
   /* Optimized translations also read the complex Pfaffian array. */
-  return ordinaryRealSR() && !FlagOptTrans;
+  return ordinaryRealCanonical(0) && !FlagOptTrans;
 }
 
 static void publishRealInverse(void) {
@@ -787,7 +787,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   const int rank = batch.rank;
   const int history = measurementHistory(&batch);
   SRVisit visits[SR_HISTORY];
-  int reused = 0, shared = 0;
+  int reused = 0, shared = 0, previousScratch = 0;
   CanonicalChain chain;
   double *const sampler = InvM_real;
   double *scratch = NULL;
@@ -907,14 +907,26 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         if (chain.state.fresh) {
           s.current = 1;
           ++shared;
+          previousScratch = 0;
         } else {
           if (!scratch)
             scratch = GCCheckedMalloc(GCCheckedMulSize(realInverseEntries(), sizeof(double)),
-                                      "SR measurement inverse");
+                                      "measurement inverse");
           bindRealInverse(scratch, matrixEntries);
+          /* The sampler never writes this buffer. Repeated fixed-state
+           * visits still contribute separately to every Green function. */
+          if (previousScratch && sample == batch.next) {
+            const MeasurementSample previous = measurementSample(sample - 1);
+            if (sameFixedSzState(&previous, &s)) {
+              s.current = 1;
+              ++reused;
+            }
+          }
+          previousScratch = 0;
         }
       }
       if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
+      previousScratch = NVMCCalMode == 1 && scratch && InvM_real == scratch;
     }
 
 #ifdef _DEBUG_VMCCAL
@@ -1237,7 +1249,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   finishMeasurement(&batch, comm_parent);
   const int count = batch.end - batch.start;
   if (sampleStorage.stream) {
-    printf("MVMC_STREAM_SR samples=%d reused=%d shared=%d rebuilt=%d\n",
+    printf("%s samples=%d reused=%d shared=%d rebuilt=%d\n",
+           NVMCCalMode == 0 ? "MVMC_STREAM_SR" : "MVMC_STREAM_FIXED",
            count, reused, shared, count - reused - shared);
   } else if (history && mvmcOptionEnabled("MVMC_REUSE_MEASUREMENT")) {
     printf("MVMC_REUSE_MEASUREMENT samples=%d reused=%d rebuilt=%d\n",

@@ -26,6 +26,7 @@ SOLVER_OPTIONS = {
     "reuse": ("MVMC_REUSE_MEASUREMENT", "1"),
     "no-reuse": ("MVMC_REUSE_MEASUREMENT", "0"),
     "stream": ("MVMC_STREAM_SR", "1"),
+    "stream-fixed": ("MVMC_STREAM_FIXED", "1"),
     "small-skew": ("MVMC_SMALL_SKEW", "1"),
     "cg-panels": ("MVMC_CG_PANELS", "1"),
     "pair": ("MVMC_PAIR_DETERMINANT", "1"),

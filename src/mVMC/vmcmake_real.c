@@ -310,32 +310,73 @@ static void AttemptCanonicalMove(CanonicalProposal *p, UpdateType type,
 typedef struct {
   CanonicalProposal state;
   int warmup, accepted;
+  int *sites, attempts, inversions;
 } CanonicalChain;
 
+static void refreshCanonicalChain(CanonicalChain *chain, int out, int in) {
+  CanonicalProposal *p = &chain->state;
+  const double before = creal(p->log_ip);
+  if (RebuildCanonicalMatrices(p)) CanonicalFailure("chain rebuild");
+  p->log_ip = CanonicalLog(p, 0);
+  if (Sr.enabled) {
+    SamplerRepairCurrent(out, in, 0, before, creal(p->log_ip), "check-after-full-recompute");
+    SamplerRepairRequireCurrent(creal(p->log_ip), 0, "abort-full-recompute");
+    SamplerRepairRecompute();
+  }
+  if (!finite_complex(p->log_ip)) CanonicalFailure("chain projection");
+  chain->accepted = 0;
+}
+
+/* Evaluate both ends by the same direct factorization. A rejected
+ * proposal must leave the sampler's inverse and pending updates intact. */
+static double complex directChargeLog(CanonicalProposal *p) {
+  for (int q = p->start; q < p->end; ++q)
+    p->pf_real[q - p->start] = creal(ClassicProposalPfaffian(TmpEleIdx, NULL, q, 1));
+  return CanonicalLog(p, 1);
+}
+
+static void attemptChargeInversion(CanonicalChain *chain, int out) {
+  CanonicalProposal *p = &chain->state;
+  int *doubles = chain->sites, *holes = doubles + Ne;
+  const int count = chargePairs(doubles, TmpEleNum);
+  if (!count) return;
+  const double complex old = directChargeLog(p);
+  transferPairs(count, doubles, holes, TmpEleIdx, TmpEleCfg, TmpEleNum);
+  ++chain->attempts;
+  MakeProjCnt(p->projection, TmpEleNum);
+  const double complex next = directChargeLog(p);
+  const MVMCMetropolisDecision decision = MetropolisLogDecision(
+      old, next, LogProjRatio(p->projection, TmpEleProjCnt), 1.0, genrand_real2());
+  if (!decision.valid) CanonicalFailure("charge inversion");
+  if (decision.accepted) {
+    commitProjection(TmpEleProjCnt, p->projection, NULL);
+    refreshCanonicalChain(chain, out, -1);
+    ++chain->inversions;
+  } else {
+    transferPairs(count, holes, doubles, TmpEleIdx, TmpEleCfg, TmpEleNum);
+  }
+}
+
 static void advanceCanonicalChain(CanonicalChain *chain, int out) {
-  CanonicalProposal *state = &chain->state;
   FOR_EACH_PROPOSAL(in) {
-    AttemptCanonicalMove(state, getUpdateType(NExUpdatePath), out, in, &chain->accepted);
+    AttemptCanonicalMove(&chain->state, getUpdateType(NExUpdatePath), out, in, &chain->accepted);
     if (chain->accepted > Nsite) {
       StartTimer(34);
-      const double before = creal(state->log_ip);
-      if (RebuildCanonicalMatrices(state)) CanonicalFailure("periodic rebuild");
-      state->log_ip = CanonicalLog(state, 0);
-      if (Sr.enabled) {
-        SamplerRepairCurrent(out, in, 0, before, creal(state->log_ip), "check-after-full-recompute");
-        SamplerRepairRequireCurrent(creal(state->log_ip), 0, "abort-full-recompute");
-        SamplerRepairRecompute();
-      }
-      if (!finite_complex(state->log_ip)) CanonicalFailure("periodic projection");
+      refreshCanonicalChain(chain, out, in);
       StopTimer(34);
-      chain->accepted = 0;
     }
   }
+  /* A state-independent mixture with the identity avoids forcing
+   * alternation when both configurations have identical weight. */
+  if (chain->sites && genrand_real2() < 0.5) attemptChargeInversion(chain, out);
 }
 
 static void beginCanonicalChain(CanonicalChain *chain, MPI_Comm comm, int real_mode) {
   CanonicalProposal *p = &chain->state;
   *p = PartitionProjections(comm, real_mode);
+  chain->attempts = chain->inversions = 0;
+  chain->sites = sampleStorage.invert
+      ? GCCheckedMalloc(GCCheckedMulSize(Nsite, sizeof(int)), "charge inversion") : NULL;
   const int count = p->end - p->start;
   if (real_mode)
     p->pf_real = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(*p->pf_real)), "real proposal");
@@ -371,6 +412,10 @@ static void finishCanonicalChain(CanonicalChain *chain) {
   free(chain->state.projection);
   free(chain->state.changed);
   free(chain->state.rbm);
+  if (chain->sites) {
+    printf("MVMC_CHARGE_INVERSION attempts=%d accepted=%d\n", chain->attempts, chain->inversions);
+    free(chain->sites);
+  }
 }
 
 static void MakeCanonicalSample(MPI_Comm comm, int real_mode) {

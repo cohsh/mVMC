@@ -132,27 +132,28 @@ def sr_solvers(work):
 
 
 def sr_visits(work):
-    """Audit the partition of SR visits in one solver invocation."""
+    """Audit the partition of SR or fixed-state visits in one invocation."""
     mode = None
     totals = dict(steps=0, samples=0, reused=0, shared=0, rebuilt=0)
     with (work / "run.log").open() as stream:
         for line in stream:
-            if not line.startswith(("MVMC_STREAM_SR", "MVMC_REUSE_MEASUREMENT")):
+            if not line.startswith(("MVMC_STREAM_", "MVMC_REUSE_MEASUREMENT")):
                 continue
             match = re.fullmatch(
-                r"(MVMC_STREAM_SR|MVMC_REUSE_MEASUREMENT) samples=(\d+) reused=(\d+)"
+                r"(MVMC_STREAM_SR|MVMC_STREAM_FIXED|MVMC_REUSE_MEASUREMENT) samples=(\d+) reused=(\d+)"
                 r"(?: shared=(\d+))? rebuilt=(\d+)", line.rstrip())
             if not match or (mode and mode != match[1]):
-                raise ValueError("Malformed or mixed SR visit reports")
+                raise ValueError("Malformed or mixed visit reports")
             mode = match[1]
-            if (mode == "MVMC_STREAM_SR") != (match[4] is not None):
-                raise ValueError("Unexpected SR sharing field")
+            if mode.startswith("MVMC_STREAM_") != (match[4] is not None):
+                raise ValueError("Unexpected sharing field")
             if not totals["steps"]:
                 fields = modpara_values(work / "modpara.def")
-                samples, steps = (int(fields[key]) for key in ("NVMCSample", "NSROptItrStep"))
+                steps_key = "NDataQtySmp" if mode == "MVMC_STREAM_FIXED" else "NSROptItrStep"
+                samples, steps = (int(fields[key]) for key in ("NVMCSample", steps_key))
             count, reused, shared, rebuilt = map(int, match.groups("0")[1:])
             if count < 1 or count != samples or reused + shared + rebuilt != count:
-                raise ValueError("Inconsistent SR visit counts")
+                raise ValueError("Inconsistent visit counts")
             totals["steps"] += 1
             totals["samples"] += count
             totals["reused"] += reused
@@ -161,7 +162,7 @@ def sr_visits(work):
     if not mode:
         return {"mode": "unreported"}
     if totals["steps"] != steps:
-        raise ValueError("Incomplete or repeated SR step reports")
+        raise ValueError("Incomplete or repeated visit reports")
     return dict(mode=mode, **totals)
 
 

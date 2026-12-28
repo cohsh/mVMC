@@ -1,4 +1,4 @@
-"""Repeated projected dimer visits must contribute once per sample to SR."""
+"""Count every projected dimer visit in SR and fixed-state measurement."""
 import os
 from pathlib import Path
 import sys
@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from regression import read_time, sr_visits
-from runtest_projected_dimer import check_update, dimer, projected_pairs, run_case
+from runtest_projected_dimer import check_observables, check_update, dimer, projected_pairs, run_case
 
 
 def check_counts(work, reuse, stream):
@@ -21,9 +21,41 @@ def check_counts(work, reuse, stream):
         return totals
 
 
+def check_records(outputs, filenames):
+    for filename in filenames:
+        records = [(output / filename).read_bytes() for output in outputs]
+        if not records[0] or len(set(records)) != 1:
+            raise AssertionError(f"Empty or different {filename}")
+    counts = [read_time(output / "zvo_time_001.dat") for output in outputs]
+    if not counts[0] or any(row != counts[0] for row in counts[1:]):
+        raise AssertionError(f"Sampling counters changed in {outputs}")
+
+
+def fixed_visits(solver, directory, blocked, pairs, local):
+    for name in ("regular", "mixed"):
+        for invert in (0, 1):
+            outputs = []
+            for stream in (0, 1):
+                work = directory / f"fixed-{name}-{invert}-{stream}"
+                with patch.dict(os.environ, MVMC_STREAM_FIXED=str(stream),
+                                MVMC_CHARGE_INVERSION=str(invert)):
+                    run_case(solver, work, pairs[name], None, path=1)
+                check_observables(work, local)
+                visits = sr_visits(work)
+                if stream and not blocked:
+                    if (visits["mode"] != "MVMC_STREAM_FIXED" or not visits["shared"]
+                            or (name == "regular" and not (visits["rebuilt"] and visits["reused"]))):
+                        raise AssertionError((work.name, visits))
+                elif visits["mode"] != "unreported":
+                    raise AssertionError((work.name, visits))
+                outputs.append(work / "output")
+            check_records(outputs, ("zvo_out_001.dat", "zvo_cisajs_001.dat", "zvo_NBodyG_001.dat"))
+
+
 def exercise(solver, directory, blocked):
     local = dimer.reference()[0]
     pairs = projected_pairs()
+    fixed_visits(solver, directory, blocked, pairs, local)
     buffered = {}
     for name, pair, cg in (("direct", pairs["regular"], 0),
                            ("accumulate", pairs["regular"], 0),
@@ -57,13 +89,7 @@ def exercise(solver, directory, blocked):
                 raise AssertionError("No returns beyond the preceding configuration")
             if visits[None, 1] != visits[1, 1]:
                 raise AssertionError("Automatic reuse changed the streaming counts")
-        for filename in ("zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"):
-            records = [(output / filename).read_bytes() for output in outputs]
-            if not records[0] or len(set(records)) != 1:
-                raise AssertionError(f"{name}: empty or different {filename}")
-        counts = [read_time(output / "zvo_time_001.dat") for output in outputs]
-        if not counts[0] or any(row != counts[0] for row in counts[1:]):
-            raise AssertionError(f"{name}: sampling counters changed")
+        check_records(outputs, ("zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"))
     if buffered["direct"] <= buffered["accumulate"]:
         raise AssertionError("Stored columns did not reuse any nonconsecutive states")
 

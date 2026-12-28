@@ -35,6 +35,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "global.h"
 #include "physcal_lanczos2.h"
 #include "setmemory.h"
+#include "canonical_config.h"
 #include "mvmc_options.h"
 #include "splitloop.h"
 
@@ -459,7 +460,7 @@ void FreeMemoryDef() {
  * Only the saved arrays use local slots. Replay and Lanczos paths can
  * inspect other samples and keep their existing full-chain storage. */
 static struct {
-  int start, end, offset, count, stream;
+  int start, end, offset, count, stream, invert;
 } sampleStorage;
 
 static size_t sampleSlot(int sample) {
@@ -472,28 +473,18 @@ static size_t configurationSlot(int sample) {
   return sampleStorage.stream ? (size_t)sample % 2 : sampleSlot(sample);
 }
 
-static int ordinaryRealSR(void) {
-  return NVMCCalMode == 0 &&
-         !AllComplexFlag && !FlagGrandCanonical && !iFlgOrbitalGeneral &&
-         !NProjBF && !FlagRBM && !NLanczosMode && !FlagLanczosGuide && !reweight;
-}
-
-static int ordinarySerialSR(int parentSize) {
-  return parentSize == 1 && NThread == 1 && ordinaryRealSR();
-}
-
-static int streamCanonicalSR(MPI_Comm parent) {
+static int streamCanonical(int parentSize) {
   /* Delayed updates may still own a pending inverse. */
 #ifdef _pf_block_update
-  (void)parent;
+  (void)parentSize;
   return 0;
 #else
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (getenv("MVMC_MEASUREMENT_FAULT")) return 0;
 #endif
-  int size;
-  MPI_Comm_size(parent, &size);
-  return ordinarySerialSR(size) && mvmcOptionEnabled("MVMC_STREAM_SR");
+  if (NVMCCalMode == 0)
+    return ordinarySerialCanonical(parentSize, 0) && mvmcOptionEnabled("MVMC_STREAM_SR");
+  return ordinarySerialCanonical(parentSize, 1) && mvmcOptionEnabled("MVMC_STREAM_FIXED");
 #endif
 }
 
@@ -544,7 +535,18 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
     printf("MVMC_SAMPLE_STORAGE %d %d %d %d\n", rank, sampleStorage.start,
            sampleStorage.end, sampleStorage.count);
 #endif
-  sampleStorage.stream = size == 1 && streamCanonicalSR(comm);
+  int parentSize;
+  MPI_Comm_size(comm, &parentSize);
+  sampleStorage.invert = mvmcOptionEnabled("MVMC_CHARGE_INVERSION");
+  if (sampleStorage.invert) {
+    if (!ordinarySerialCanonical(parentSize, 1) || size != 1 ||
+        Nsize != Nsite || NLocSpn || (NExUpdatePath != 0 && NExUpdatePath != 1)) {
+      fprintf(stderr, "Error: MVMC_CHARGE_INVERSION requires serial, real, half-filled "
+              "fixed-Sz measurements without local spins, with update path 0 or 1.\n");
+      MPI_Abort(comm, EXIT_FAILURE);
+    }
+  }
+  sampleStorage.stream = size == 1 && streamCanonical(parentSize);
   const size_t configurations = sampleStorage.stream && nsample > 2 ? 2 : nsample;
   sampleActiveCount = GCCheckedMulSize(configurations, nsizeMax);
   sampleSiteCount = GCCheckedMulSize(configurations, nsite2);

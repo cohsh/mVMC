@@ -30,14 +30,14 @@ typedef struct {
   int distributed, width, automatic;
 } SRCGProduct;
 
-static int ordinarySerialSR(int parentSize);
+#include "canonical_config.h"
 
 static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
   int size;
   MPI_Comm_size(comm, &size);
   SRCGProduct plan = {comm, size > 1, NVMCSample, 0};
   if (!allowPanels || size != 1 || n <= 0) return plan;
-  const int eligible = SRCGLargeProduct(n, NVMCSample) && ordinarySerialSR(size)
+  const int eligible = SRCGLargeProduct(n, NVMCSample) && ordinarySerialCanonical(size, 0)
       && NSplitSize == 1 && !RescaleSmat && !useDiagScale && SRPositiveShift();
   if (mvmcOptionOrDefault("MVMC_CG_PANELS", eligible)) {
     /* Target 256 KiB of columns with at least one group of eight.

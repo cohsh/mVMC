@@ -26,6 +26,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  * by Satoshi Morita
  *-------------------------------------------------------------*/
 #include "calgrn.h"
+#include "canonical_config.h"
 #include "finite_complex.h"
 #ifndef _CALGRN_SRC
 #define _CALGRN_SRC
@@ -54,9 +55,7 @@ static int DirectGreenAllowed(const int *row, int pairs) {
 /* A real wave function may still use complex projection weights. Only
  * bypass the complex inverse when every consumer uses real proposals. */
 static int useRealDirectGreen(void) {
-  if (NVMCCalMode != 1 || AllComplexFlag || FlagGrandCanonical ||
-      iFlgOrbitalGeneral || NProjBF || FlagRBM || NLanczosMode ||
-      FlagLanczosGuide || reweight) return 0;
+  if (!ordinaryRealCanonical(1)) return 0;
   for (int q = 0; q < NQPFull; ++q)
     if (cimag(QPFullWeight[q]) != 0.0) return 0;
   return 1;

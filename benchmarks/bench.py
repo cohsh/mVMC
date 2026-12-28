@@ -76,8 +76,8 @@ def main():
     trace.add_argument("base", type=Path)
     trace.add_argument("candidate", type=Path)
     trace.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
-    for name, detail in (("visits", "rebuild counts"), ("solvers", "solver choices and residuals")):
-        audit = actions.add_parser(name, help=f"Check SR {detail} in solver trial directories")
+    for name, detail in (("visits", "measurement rebuild counts"), ("solvers", "SR solver choices and residuals")):
+        audit = actions.add_parser(name, help=f"Check {detail} in solver trial directories")
         audit.add_argument("directories", nargs="+", type=Path)
     replay = actions.add_parser("report", aliases=["compare"], help="Rebuild the paired report")
     replay.add_argument("out", type=Path)
