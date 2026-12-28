@@ -1,6 +1,6 @@
 # mVMC
 
-[**Latest benchmark results**](BENCHMARKS.md) · [**Key changes from upstream**](HIGHLIGHTS.md) · [Research tools](skills/README.md) · [Changelog](CHANGELOG.md)
+[**Benchmark tables online**](https://cohsh.github.io/mVMC/) · [**Latest benchmark results**](BENCHMARKS.md) · [**Key changes from upstream**](HIGHLIGHTS.md) · [Research tools](skills/README.md) · [Changelog](CHANGELOG.md)
 
 A numerical solver package for a wide range of quantum lattice models based on many-variable Variational Monte Carlo method
 
