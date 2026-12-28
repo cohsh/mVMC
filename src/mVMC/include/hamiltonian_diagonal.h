@@ -12,6 +12,9 @@ version.
 
 #include "global.h"
 #include "workspace.h"
+#include "work_loop.h"
+
+#define MVMC_HAMILTONIAN_TERMS(threaded, ...) MVMC_WORK_LOOP(threaded, idx, __VA_ARGS__)
 #include "backflow_nbody.h"
 
 /* Hops mutate the worker's private configuration. Spin and inverse site
@@ -158,17 +161,6 @@ static inline HamiltonianNBodyWork hamiltonianNBodyWork(int maxOrder, int needRe
         energy += ParaInterAll[idx] * spinPair(r[0],r[2],r[4],r[6],r[1],r[3],r[5],r[7],__VA_ARGS__); \
       }                                                                \
     }                                                                  \
-  } while (0)
-
-/* A serialized OpenMP region still dispatches work. Share each term
- * definition between a plain loop and a loop within an existing team. */
-#define MVMC_HAMILTONIAN_TERMS(threaded, count, directive, ...) do { \
-    if (threaded) {                                                  \
-      _Pragma(directive)                                             \
-      for (int idx = 0; idx < (count); ++idx) { __VA_ARGS__ }        \
-    } else {                                                         \
-      for (int idx = 0; idx < (count); ++idx) { __VA_ARGS__ }        \
-    }                                                                \
   } while (0)
 
 typedef enum {

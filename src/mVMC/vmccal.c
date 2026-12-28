@@ -52,6 +52,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "lslocgrn_fsz.h"
 #include "rbm.h"
 #include "slater.h"
+#include "work_loop.h"
 
 //#define _DEBUG_VMCCAL
 //#define _DEBUG_VMCCAL_DETAIL
@@ -417,8 +418,7 @@ static void accumulateMeasurement(MeasurementBatch *batch, int sample,
     const size_t offset = sampleSlot(sample) * rows;
     const double sqrtw = sqrt(w);
     const double complex we = w * e;
-#pragma omp parallel for
-    for (int i = 0; i < rows; ++i) {
+    MVMC_WORK_LOOP(NThread > 1, i, rows, "omp parallel for",
       if (real) {
         SROptO_Store_real[offset+i] = sqrtw * SROptO_real[i];
         SROptHO_real[i] += creal(we) * SROptO_real[i];
@@ -426,7 +426,7 @@ static void accumulateMeasurement(MeasurementBatch *batch, int sample,
         SROptO_Store[offset+i] = sqrtw * SROptO[i];
         SROptHO[i] += we * SROptO[i];
       }
-    }
+    );
   }
   StopTimer(43);
   ++batch->next;

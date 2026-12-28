@@ -28,6 +28,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <complex.h>
 #include "./include/global.h"
 #include "./include/slater.h"
+#include "./include/work_loop.h"
 #include "./include/gc_spin_support.h"
 #include "./include/gc_component.h"
 #include "./include/gc_size.h"
@@ -206,15 +207,14 @@ static void contractProjectedSlater(double complex *srOptO, double complex ip,
   for (int i = 0; i < bufferCount; ++i) buffer[i] = 0.0;
 
   if (!grandCanonical) {
-#pragma omp parallel for
-    for (int q = 0; q < NQPFull; ++q) {
+    MVMC_WORK_LOOP(NThread > 1 && NQPFull > 1, q, NQPFull, "omp parallel for",
       const double complex pf = slaterDerivativePf(q, realInverse);
       if (pf == 0.0) continue;
       const size_t offset = (size_t)q * count * count;
       contractSlaterComponent(q, count, stride, general, spin, mapped, sign,
                               realInverse ? NULL : InvM + offset, -pf, buffer,
                               realInverse ? realInverse + offset : NULL);
-    }
+    );
   }
   if (needGradient) {
     /* One matrix suffices. The cofactor expansion parallelizes over minors. */
