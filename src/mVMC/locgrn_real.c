@@ -39,7 +39,7 @@ double GreenFunc1_real(int ri, int rj, int s, double ip,
                        double complex *nextRbm, double *buffer) {
   const int to = ri + s * Nsite, from = rj + s * Nsite;
   return creal(fixedSzGreenTerm(1, &to, &from, ip, idx, cfg, num, proj, nextProj,
-                                rbm, nextRbm, buffer, NULL, NULL));
+                                rbm, nextRbm, buffer, NULL, NULL, NULL));
 }
 
 double GreenFunc2_real(int ri, int rj, int rk, int rl, int s, int t,
@@ -47,14 +47,14 @@ double GreenFunc2_real(int ri, int rj, int rk, int rl, int s, int t,
                        const int *proj, int *nextProj, const double complex *rbm,
                        double complex *nextRbm, double *buffer) {
   return creal(fixedSzGreenPair(ri, rj, rk, rl, s, t, ip, idx, cfg, num, proj,
-                                nextProj, rbm, nextRbm, buffer, NULL));
+                                nextProj, rbm, nextRbm, buffer, NULL, NULL));
 }
 
 double GreenFuncN_real(int n, int *rsi, int *rsj, double ip,
                        int *idx, const int *cfg, int *num, const int *proj,
                        double *buffer, int *nextProj) {
   return creal(fixedSzGreenTerm(n, rsi, rsj, ip, idx, cfg, num, proj, nextProj,
-                                NULL, NULL, buffer, NULL, NULL));
+                                NULL, NULL, buffer, NULL, NULL, NULL));
 }
 
 #endif

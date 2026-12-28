@@ -646,13 +646,20 @@ def write_general_orbital(workdir, slater_elm):
     return values
 
 
-def complex_n3_case(workdir):
-    nsite = 6
-    terms = [
-        (3, (0, 0, 2, 0, 1, 0, 3, 0, 5, 1, 1, 1)),
-        (3, (0, 0, 3, 0, 1, 0, 2, 0, 5, 1, 1, 1)),
-        (3, (2, 0, 0, 0, 3, 0, 1, 0, 1, 1, 5, 1)),
-    ]
+N3_HOPS = (
+    (3, (0, 0, 2, 0, 1, 0, 3, 0, 5, 1, 1, 1)),
+    (3, (0, 0, 3, 0, 1, 0, 2, 0, 5, 1, 1, 1)),
+    (3, (2, 0, 0, 0, 3, 0, 1, 0, 1, 1, 5, 1)),
+)
+N3_SPIN_FLIPS = (
+    (3, (0, 0, 2, 1, 3, 1, 1, 0, 1, 1, 4, 1)),
+    (3, (0, 0, 4, 1, 3, 1, 1, 0, 1, 1, 2, 1)),
+    (3, (1, 0, 3, 1, 2, 1, 0, 0, 4, 1, 1, 1)),
+)
+N3_DENSITY = (3, (0, 0, 0, 0, 1, 0, 1, 0, 2, 1, 2, 1))
+
+
+def complex_pair_matrix(nsite):
     f_matrix = np.zeros((nsite, nsite), dtype=complex)
     for i in range(nsite):
         for j in range(nsite):
@@ -661,6 +668,17 @@ def complex_n3_case(workdir):
             imag = math.cos(1.1 * (i + 1) * (j + 1))
             imag -= 0.3 * math.sin((i + 3) * (j + 1))
             f_matrix[i, j] = real + 1j * imag
+    return f_matrix
+
+
+def complex_n3_case(workdir):
+    nsite = 6
+    terms = [
+        *N3_HOPS,
+        # A density product in the same sample as the off-diagonal terms.
+        N3_DENSITY,
+    ]
+    f_matrix = complex_pair_matrix(nsite)
 
     slater_elm = np.zeros((2 * nsite, 2 * nsite), dtype=complex)
     for i in range(nsite):
@@ -685,9 +703,7 @@ def complex_n3_case(workdir):
 def fsz_n3_case(workdir):
     nsite = 6
     terms = [
-        (3, (0, 0, 2, 1, 3, 1, 1, 0, 1, 1, 4, 1)),
-        (3, (0, 0, 4, 1, 3, 1, 1, 0, 1, 1, 2, 1)),
-        (3, (1, 0, 3, 1, 2, 1, 0, 0, 4, 1, 1, 1)),
+        *N3_SPIN_FLIPS,
     ]
     slater_elm = np.zeros((2 * nsite, 2 * nsite), dtype=complex)
     for i in range(2 * nsite):
@@ -716,19 +732,10 @@ def fsz_n3_case(workdir):
 def projector_n3_multiterm_case(workdir):
     nsite = 6
     terms = [
-        (3, (0, 0, 2, 0, 1, 0, 3, 0, 5, 1, 1, 1)),
-        (3, (0, 0, 3, 0, 1, 0, 2, 0, 5, 1, 1, 1)),
-        (3, (2, 0, 0, 0, 3, 0, 1, 0, 1, 1, 5, 1)),
+        *N3_HOPS,
         (3, (0, 0, 2, 0, 1, 0, 5, 0, 5, 1, 1, 1)),
     ]
-    f_matrix = np.zeros((nsite, nsite), dtype=complex)
-    for i in range(nsite):
-        for j in range(nsite):
-            real = math.sin(1.7 * (i + 1) * (j + 2))
-            real += 0.4 * math.cos(0.2 * (i + 2) * (j + 1))
-            imag = math.cos(1.1 * (i + 1) * (j + 1))
-            imag -= 0.3 * math.sin((i + 3) * (j + 1))
-            f_matrix[i, j] = real + 1j * imag
+    f_matrix = complex_pair_matrix(nsite)
 
     write_common_defs(
         workdir,
@@ -750,7 +757,7 @@ def multibin_case(workdir):
     terms = [
         (1, (0, 0, 0, 0)),
         (2, (0, 0, 0, 0, 1, 0, 1, 0)),
-        (3, (0, 0, 2, 0, 1, 0, 3, 0, 5, 1, 1, 1)),
+        N3_HOPS[0],
     ]
     f_matrix = np.zeros((nsite, nsite), dtype=complex)
     for i in range(nsite):
@@ -779,18 +786,9 @@ def multibin_case(workdir):
 def backflow_nonidentity_n3_output_case(workdir):
     nsite = 6
     terms = [
-        (3, (0, 0, 2, 0, 1, 0, 3, 0, 5, 1, 1, 1)),
-        (3, (0, 0, 3, 0, 1, 0, 2, 0, 5, 1, 1, 1)),
-        (3, (2, 0, 0, 0, 3, 0, 1, 0, 1, 1, 5, 1)),
+        *N3_HOPS,
     ]
-    f_matrix = np.zeros((nsite, nsite), dtype=complex)
-    for i in range(nsite):
-        for j in range(nsite):
-            real = math.sin(1.7 * (i + 1) * (j + 2))
-            real += 0.4 * math.cos(0.2 * (i + 2) * (j + 1))
-            imag = math.cos(1.1 * (i + 1) * (j + 1))
-            imag -= 0.3 * math.sin((i + 3) * (j + 1))
-            f_matrix[i, j] = real + 1j * imag
+    f_matrix = complex_pair_matrix(nsite)
 
     write_common_defs(workdir, nsite, 400, 54321, "Orbital", "orbitalidx.def")
     write_nbodyg_def(workdir, terms)
@@ -802,9 +800,7 @@ def backflow_nonidentity_n3_output_case(workdir):
 def backflow_fsz_spin_changing_n3_output_case(workdir):
     nsite = 6
     terms = [
-        (3, (0, 0, 2, 1, 3, 1, 1, 0, 1, 1, 4, 1)),
-        (3, (0, 0, 4, 1, 3, 1, 1, 0, 1, 1, 2, 1)),
-        (3, (1, 0, 3, 1, 2, 1, 0, 0, 4, 1, 1, 1)),
+        *N3_SPIN_FLIPS,
     ]
     unused_f_matrix, slater_elm = invalid_backflow_state(nsite)
     write_common_defs(
@@ -920,11 +916,11 @@ def backflow_n3_config_oracle_case(workdir):
         (1, (0, 0, 2, 0)),
         (2, (0, 0, 2, 0, 5, 1, 1, 1)),
         # Genuine N=3 must precede both contracted terms (T6R-H-1 regression).
-        (3, (0, 0, 2, 0, 1, 0, 3, 0, 5, 1, 1, 1)),
+        N3_HOPS[0],
         (3, (5, 0, 2, 0, 2, 0, 1, 0, 4, 1, 0, 1)),
         (3, (2, 0, 1, 0, 4, 0, 2, 0, 5, 0, 5, 0)),
         # Complete scalar contraction and repeated-annihilation zero.
-        (3, (0, 0, 0, 0, 1, 0, 1, 0, 2, 1, 2, 1)),
+        N3_DENSITY,
         (3, (3, 0, 0, 0, 4, 0, 0, 0, 5, 1, 1, 1)),
     ]
     categories = [

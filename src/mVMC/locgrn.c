@@ -120,7 +120,8 @@ static double complex fixedSzGreenTerm(
     int n, const int *rsi, const int *rsj, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer, double *rwork) {
+    double *buffer, double complex *zbuffer, double *rwork,
+    NBodyOccupationCheck *checked) {
   enum { inlineOrder = 8 };
   int local[3 * inlineOrder];
   if (n < 1 || !rsi || !rsj || !num || !cfg || !idx || (!buffer && !zbuffer) ||
@@ -147,7 +148,7 @@ static double complex fixedSzGreenTerm(
   int *rows = from + n;
   NBodyReduction reduced;
   double complex value = NAN;
-  if (ReduceNBodyTerm(n, rsi, rsj, num, Nsite2, to, from, n, &reduced) == 0) {
+  if (ReduceNBodyTermImpl(n, rsi, rsj, num, Nsite2, to, from, n, &reduced, checked) == 0) {
     if (reduced.kind == NBODY_REDUCED_ZERO) value = 0.0;
     if (reduced.kind == NBODY_REDUCED_SCALAR) value = reduced.sign;
     if (reduced.kind == NBODY_REDUCED_HOPS)
@@ -163,11 +164,11 @@ static double complex fixedSzGreenPair(
     int ri, int rj, int rk, int rl, int s, int t, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer) {
+    double *buffer, double complex *zbuffer, NBodyOccupationCheck *checked) {
   const int to[] = {ri + s * Nsite, rk + t * Nsite};
   const int from[] = {rj + s * Nsite, rl + t * Nsite};
   return fixedSzGreenTerm(2, to, from, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, buffer, zbuffer, NULL);
+                          rbm, nextRbm, buffer, zbuffer, NULL, checked);
 }
 
 double complex GreenFunc1(int ri, int rj, int s, double complex ip,
@@ -176,7 +177,7 @@ double complex GreenFunc1(int ri, int rj, int s, double complex ip,
                           double complex *nextRbm, double complex *buffer) {
   const int to = ri + s * Nsite, from = rj + s * Nsite;
   return fixedSzGreenTerm(1, &to, &from, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, NULL, buffer, NULL);
+                          rbm, nextRbm, NULL, buffer, NULL, NULL);
 }
 
 double complex GreenFunc2(int ri, int rj, int rk, int rl, int s, int t,
@@ -185,7 +186,7 @@ double complex GreenFunc2(int ri, int rj, int rk, int rl, int s, int t,
                           const double complex *rbm, double complex *nextRbm,
                           double complex *buffer) {
   return fixedSzGreenPair(ri, rj, rk, rl, s, t, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, NULL, buffer);
+                          rbm, nextRbm, NULL, buffer, NULL);
 }
 
 double complex GreenFuncN(int n, int *rsi, int *rsj, double complex ip,
@@ -193,5 +194,5 @@ double complex GreenFuncN(int n, int *rsi, int *rsj, double complex ip,
                           const double complex *rbm, double complex *nextRbm,
                           double complex *buffer, int *nextProj, double *rwork) {
   return fixedSzGreenTerm(n, rsi, rsj, ip, idx, cfg, num, proj, nextProj,
-                          rbm, nextRbm, NULL, buffer, rwork);
+                          rbm, nextRbm, NULL, buffer, rwork, NULL);
 }

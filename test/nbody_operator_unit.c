@@ -209,6 +209,18 @@ static void TestInvalidArguments(void) {
   CHECK(ReduceNBodyTerm(2, rsi, rsj, badOccupation, 3,
                         rsiWork, rsjWork, 2, &reduction) != 0,
         "non-binary occupation was accepted");
+  /* A standalone call can reuse storage for a different sample. The
+   * invalid orbital below occurs in neither of the two density factors. */
+  CHECK(ReduceNBodyTerm(2, rsj, rsj, occupation, 3,
+                        rsiWork, rsjWork, 2, &reduction) == 0 &&
+            reduction.kind == NBODY_REDUCED_SCALAR,
+        "occupied density product failed");
+  occupation[2] = -1;
+  CHECK(ReduceNBodyTerm(2, rsj, rsj, occupation, 3,
+                        rsiWork, rsjWork, 2, &reduction) != 0 &&
+            reduction.kind == NBODY_REDUCED_INVALID,
+        "an unreferenced non-binary occupation was accepted");
+  occupation[2] = 0;
   CHECK(ReduceNBodyTerm(2, rsi, rsj, occupation, 3,
                         sharedWork, sharedWork, 2, &reduction) != 0,
         "aliased work arrays were accepted");

@@ -23,10 +23,17 @@ static void RemoveFactor(int index, int order, int *rsiWork, int *rsjWork) {
   }
 }
 
-int ReduceNBodyTerm(int n, const int *rsi, const int *rsj,
-                    const int *occupation, int nOrbitals,
-                    int *rsiWork, int *rsjWork, int workCapacity,
-                    NBodyReduction *reduction) {
+/* Private to one worker and one sample. Only callers that preserve binary
+ * occupations between reductions may retain a successful check. */
+typedef struct {
+  const int *occupation;
+  int nOrbitals;
+} NBodyOccupationCheck;
+
+static int ReduceNBodyTermImpl(int n, const int *rsi, const int *rsj,
+                              const int *occupation, int nOrbitals,
+                              int *rsiWork, int *rsjWork, int workCapacity,
+                              NBodyReduction *reduction, NBodyOccupationCheck *checked) {
   int k;
   int order;
   int sign = 1;
@@ -50,8 +57,11 @@ int ReduceNBodyTerm(int n, const int *rsi, const int *rsj,
     return -1;
   }
 
-  for (k = 0; k < nOrbitals; k++) {
-    if (occupation[k] != 0 && occupation[k] != 1) return -1;
+  if (!checked || checked->occupation != occupation || checked->nOrbitals != nOrbitals) {
+    for (k = 0; k < nOrbitals; k++) {
+      if (occupation[k] != 0 && occupation[k] != 1) return -1;
+    }
+    if (checked) *checked = (NBodyOccupationCheck){occupation, nOrbitals};
   }
   for (k = 0; k < n; k++) {
     if (rsi[k] < 0 || rsi[k] >= nOrbitals ||
@@ -130,4 +140,12 @@ int ReduceNBodyTerm(int n, const int *rsi, const int *rsj,
     SetReduction(reduction, NBODY_REDUCED_HOPS, order, sign);
   }
   return 0;
+}
+
+int ReduceNBodyTerm(int n, const int *rsi, const int *rsj,
+                    const int *occupation, int nOrbitals,
+                    int *rsiWork, int *rsjWork, int workCapacity,
+                    NBodyReduction *reduction) {
+  return ReduceNBodyTermImpl(n, rsi, rsj, occupation, nOrbitals,
+                             rsiWork, rsjWork, workCapacity, reduction, NULL);
 }

@@ -82,6 +82,9 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
 #pragma omp parallel default(shared) reduction(|:invalid) \
   private(myRBMCntNew, myEleIdx,myEleNum,myProjCntNew,myRsi,myRsj,myBuffer,myRWork,idx)
   {
+    /* A fresh copy per worker and sample. Only fixedSzGreenHops writes to
+     * myEleNum after the copy, using 0 and 1 for both moves and restores. */
+    NBodyOccupationCheck checked = {0};
     myEleIdx = GetWorkSpaceThreadInt(Nsize);
     myEleNum = GetWorkSpaceThreadInt(Nsite2);
     myProjCntNew = GetWorkSpaceThreadInt(NProj);
@@ -137,9 +140,9 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
             GreenFunc1(ri,rl,s,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
                        myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
       } else {
-        tmp = GreenFunc2(ri,exchange ? rl : rj,rk,exchange ? rj : rl,s,t,
-                         ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                         myProjCntNew,rbmCnt,myRBMCntNew,myBuffer);
+        tmp = fixedSzGreenPair(ri,exchange ? rl : rj,rk,exchange ? rj : rl,s,t,
+                               ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
+                               myProjCntNew,rbmCnt,myRBMCntNew,NULL,myBuffer,&checked);
         if (exchange) tmp = -tmp;
       }
       LocalCisAjsCktAltDC[idx] = tmp;
@@ -211,9 +214,9 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
         myRsi[k] = NBodyGIdx[offset+k][0] + NBodyGIdx[offset+k][1]*Nsite;
         myRsj[k] = NBodyGIdx[offset+k][2] + NBodyGIdx[offset+k][3]*Nsite;
       }
-      tmp = GreenFuncN(nbody,myRsi,myRsj,ip,myEleIdx,eleCfg,myEleNum,
-                       eleProjCnt,rbmCnt,myRBMCntNew,myBuffer,
-                       myProjCntNew,myRWork);
+      tmp = fixedSzGreenTerm(nbody,myRsi,myRsj,ip,myEleIdx,eleCfg,myEleNum,
+                             eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,
+                             NULL,myBuffer,myRWork,&checked);
       PhysNBodyG[idx] += w*tmp;
       invalid |= !finite_complex(PhysNBodyG[idx]);
     }
