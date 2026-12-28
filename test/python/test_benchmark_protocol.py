@@ -107,6 +107,29 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["holds"], ["precision"])
         self.assertIsNone(result["precision"]["candidate"]["energy"]["measured_seconds"])
 
+    def test_stored_control_has_no_paired_rounds(self):
+        # Alternating costs produce a clear time regression and equal memory
+        # within each pair. Neither decision survives arbitrary round matching.
+        for pair in self.pairs:
+            factor = 1 + pair["round"] % 2
+            for arm, seconds in (("base", 10), ("candidate", 12)):
+                pair[arm]["cost"].update(wall_seconds=seconds * factor,
+                                         max_rss_bytes=4096 * factor)
+        direct = self.evaluate()
+        self.assertEqual(direct["time_check"]["status"], "regression")
+        self.assertEqual(direct["memory_check"]["status"], "within_budget")
+        self.plan["reused"] = {"plan": digest("direct")}
+        for pair in self.pairs:
+            pair["order"] = ["candidate"]
+        stored = self.evaluate()
+        for metric in ("time_check", "memory_check"):
+            repeats = self.plan["policy"]["repeats"]
+            self.assertEqual(len(direct[metric]["candidate_over_base"]), repeats)
+            self.assertEqual(len(stored[metric]["candidate_over_base"]), repeats**2)
+            self.assertEqual(stored[metric]["status"], "inconclusive")
+        for key in ("wall_ratio", "memory_reduction", "precision", "arms"):
+            self.assertEqual(stored[key], direct[key])
+
     def test_slowdown_and_noise(self):
         for pair in self.pairs:
             pair["candidate"]["cost"]["wall_seconds"] = 3

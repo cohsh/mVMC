@@ -20,7 +20,8 @@ class Study(BenchmarkCase):
         self.fixed = self.fixture.block["name"]
         self.record("default")
 
-    def record(self, name, options=(), seconds=1, rss=4096, *, change="", stored=False):
+    def record(self, name, options=(), seconds=1, rss=4096, *, change="", stored=False,
+               control="default"):
         folder = self.root / name
         folder.mkdir()
         plan = recipe("v1", "standard")
@@ -44,7 +45,7 @@ class Study(BenchmarkCase):
         if options:
             plan["candidate_options"] = sorted(options)
         if stored:
-            origin = digest(load_unique(self.root / "default/plan.json"))
+            origin = digest(load_unique(self.root / control / "plan.json"))
             plan["reused"] = dict(plan=digest("other") if change == "control" else origin)
         trials = []
         seen = set()
@@ -82,6 +83,10 @@ class Study(BenchmarkCase):
                             entry.update(sr={"convergence": "converged"}, means={"final_energy": 1.0})
                     pair["candidate"]["options"] = sorted(options)
                     pair["candidate"]["cost"].update(wall_seconds=seconds, max_rss_bytes=rss)
+                    if change == "spread" and step % 2:
+                        for arm in ("base", "candidate"):
+                            for metric in ("wall_seconds", "max_rss_bytes"):
+                                pair[arm]["cost"][metric] *= 2
                     if change == "numerics":
                         pair["errors"]["moments"]["tolerance_fraction"] = 2
                     if change == "cost":
@@ -118,6 +123,20 @@ class Study(BenchmarkCase):
                 self.assertEqual(row["status"], "invalid")
                 self.assertTrue(row["reasons"])
                 self.assertNotIn("wall_ratio", row)
+
+    def test_stored_and_between_run_budgets_use_all_pairings(self):
+        direct = self.record("paired", seconds=2.4, change="spread")
+        stored = self.record("stored", ["spin"], seconds=2.4, change="spread",
+                             stored=True, control="paired")
+        result = summarize([direct, stored], self.out)
+        rows = {(r["from_run"], r["run"]): r for r in result["comparisons"] if r["name"] == self.fixed}
+        self.assertEqual(rows[None, 1]["time_check"], "regression")
+        self.assertEqual(rows[None, 1]["memory_check"], "within_budget")
+        for key in ((None, 2), (1, 2)):
+            self.assertEqual(rows[key]["time_check"], "inconclusive")
+            self.assertEqual(rows[key]["memory_check"], "inconclusive")
+        self.assertEqual(rows[None, 1]["wall_ratio"], rows[None, 2]["wall_ratio"])
+        self.assertEqual(rows[1, 2]["wall_ratio"], 1)
 
     def test_unknown_parallel_layout(self):
         default = self.record("one", change="unknown")

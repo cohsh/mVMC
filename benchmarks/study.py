@@ -1,5 +1,4 @@
 """Compare completed benchmark campaigns without modifying the trial records."""
-from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -131,13 +130,11 @@ def comparison(run, name, previous=None):
             return dict(data, status="invalid", reasons=[reason])
         old = previous["rows"][name]
         row = dict(row, base=old["candidate"])
-        # Separate runs have no paired repetition order. Bound the budget
-        # decision over every possible matching without inventing new samples.
         checks = {}
         for key, metric in (("time", "wall_seconds"), ("memory", "peak_rss_bytes")):
-            pairs = list(product(row["base"][metric], row["candidate"][metric]))
             limit = run["policy"]["relative_" + key + "_budget"]
-            checks[key + "_check"] = budget(pairs, limit)["status"]
+            checks[key + "_check"] = budget(row["base"][metric], row["candidate"][metric],
+                                            limit, paired=False)["status"]
         holds = (set(old["holds"]) | set(row["holds"])) - {"noise"}
         if "unknown" in (data["ranks_observed"], data["threads_observed"]):
             holds.add("unconfirmed worker count")
@@ -184,7 +181,7 @@ def markdown(summary):
     lines += ["", "## Fixed work", "",
               "Control rows compare the two builds. Numbered comparisons isolate requested options "
               "across separate runs of the same build. A request does not establish activation. "
-              "Separate runs must meet the budget across every pairing of rounds. "
+              "Separate runs, including stored controls, use every pairing of rounds for budget checks. "
               "Mixed outcomes remain inconclusive. Ratios are descriptive when a check is on hold.",
               "", "Times are medians ± median absolute deviations in seconds. RSS is the median peak "
               "in MiB per process or largest rank. MPI and OpenMP counts are requested values. "

@@ -1,5 +1,6 @@
 """Replay complete matched rounds without rerunning a solver."""
 from collections import defaultdict
+from itertools import product
 import math
 from statistics import median
 
@@ -19,9 +20,12 @@ def dispersion(values):
     return dict(median=centre, mad=median(abs(x - centre) for x in values), values=values)
 
 
-def budget(pairs, limit):
-    """A repeatability rule, not a significance test on noisy timing data."""
-    require(all(a > 0 and b > 0 for a, b in pairs), "Nonpositive measurement")
+def budget(base, candidate, limit, *, paired):
+    """Only contemporaneous rounds have a matching order. Across runs,
+    bound the decision over every pairing without adding any samples."""
+    require(len(base) == len(candidate) > 0, "Different repetition counts")
+    require(all(v > 0 for series in (base, candidate) for v in series), "Nonpositive measurement")
+    pairs = zip(base, candidate) if paired else product(base, candidate)
     ratios = [b / a for a, b in pairs]
     status = ("regression" if min(ratios) > limit else
               "within_budget" if max(ratios) <= limit else "inconclusive")
@@ -128,10 +132,11 @@ def evaluate(plan, block, trials):
     arms = {key: summarize_arm(block, groups, key) for key in ARMS}
     base, candidate = arms.values()
     ratio, saving = ratios(base, candidate)
-    timing = budget(list(zip(base["wall"]["values"], candidate["wall"]["values"])),
-                    policy["relative_time_budget"])
-    memory = budget(list(zip(base["peak_rss"]["values"], candidate["peak_rss"]["values"])),
-                    policy["relative_memory_budget"])
+    paired = "reused" not in plan
+    timing = budget(base["wall"]["values"], candidate["wall"]["values"],
+                    policy["relative_time_budget"], paired=paired)
+    memory = budget(base["peak_rss"]["values"], candidate["peak_rss"]["values"],
+                    policy["relative_memory_budget"], paired=paired)
     row = dict(name=block["name"], stage=block["stage"], arms=arms, max_abs=maxima,
                wall_ratio=ratio, memory_reduction=saving,
                time_check=timing, memory_check=memory, reasons=[], holds=[], precision={})
@@ -255,7 +260,8 @@ def markdown(result):
     role = ("Direct comparison with upstream" if result["reference"] == "upstream"
             else "Supplementary comparison with the " + result["reference"] + " control")
     if "reused" in result:
-        role = "Stored upstream measurements from " + result["reused"]["finished"]
+        role = ("Stored upstream measurements from " + result["reused"]["finished"]
+                + ". Time and memory checks consider every combination of recorded rounds")
     lines = [f"# mVMC {result['suite']} {result['version']}", "",
              f"{role}. Base \x60{result['base']}\x60, candidate \x60{result['candidate']}\x60.",
              "", "Times are medians in seconds. Peak RSS is in MiB. A ratio above one means a shorter run.",
