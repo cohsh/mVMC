@@ -33,6 +33,9 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #define _SRC_MATRIX
 #include <complex.h>
 #include <stdint.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
@@ -275,6 +278,56 @@ static int tryPairDeterminant(const int *idx, int qp, double *f, int *pivots,
   return 1;
 }
 
+/* Assign each projection to one worker. Return at the first failure
+ * in its increasing subsequence, keeping the original local index. */
+static int rebuildProjectionWorker(const int *idx, const int *spin, int start, int end,
+                                   int real, enum RebuildMode mode, int try_pair,
+                                   int worker, int workers, int *failed) {
+  const int square = Nsize * Nsize;
+  int *pivots = GetWorkSpaceThreadInt(Nsize);
+  double *matrix = real ? GetWorkSpaceThreadDouble(square) : NULL;
+  double *work = GetWorkSpaceThreadDouble(LapackLWork);
+  double complex *zmatrix = real ? NULL : GetWorkSpaceThreadComplex(square);
+  double complex *zwork = real ? NULL : GetWorkSpaceThreadComplex(LapackLWork);
+  int local_error = 0;
+  for (size_t index = worker; index < (size_t)(end - start); index += workers) {
+    const int q = (int)index;
+    if (try_pair && tryPairDeterminant(idx, start + q, matrix, pivots, work,
+                                      PfM_real + q, InvM_real + (size_t)q * square))
+      continue;
+    if (mode == BACKFLOW_FSZ)
+      local_error = calculateMAll_BF_fsz_child(idx, spin, start, end, q,
+                       zmatrix, pivots, zwork, LapackLWork, work, PfM, InvM);
+    else
+      local_error = rebuildProjection(idx, spin, start, q, pivots, work, matrix,
+                        real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
+    if (mode == ALLOW_SINGULAR && local_error >= 0 &&
+        (local_error || (real ? PfM_real[q] : PfM[q]) == 0)) {
+      /* A successful inverse and a zero product imply underflow.
+       * Only a failed inverse can represent a singular component. */
+      if (local_error && componentValue(idx, spin, start + q, matrix, zmatrix) == 0) {
+        /* An accepted zero has no inverse. Clear the stale factorization. */
+        const size_t base = (size_t)q * square;
+        if (real) {
+          PfM_real[q] = 0;
+          memset(InvM_real + base, 0, square * sizeof(*InvM_real));
+        } else {
+          PfM[q] = 0;
+          memset(InvM + base, 0, square * sizeof(*InvM));
+        }
+        local_error = 0;
+      } else if (!local_error) {
+        local_error = q + 1;
+      }
+    }
+    if (local_error) {
+      *failed = q;
+      return local_error;
+    }
+  }
+  return 0;
+}
+
 /* Rebuild independent projections in parallel. No worker inspects another
  * worker's failure flag. Report the same first failing index as an ordered
  * serial pass, including negative LAPACK argument errors. */
@@ -293,51 +346,24 @@ static int rebuildProjectionRange(const int *idx, const int *spin,
   RequestWorkSpaceThreadDouble(LapackLWork + (real ? square : 0));
   if (!real) RequestWorkSpaceThreadComplex(square + LapackLWork);
 
+  if (NThread == 1 || count == 1) {
+    status = rebuildProjectionWorker(idx, spin, start, end, real, mode, try_pair, 0, 1, &first);
+  } else {
 #pragma omp parallel
-  {
-    int *pivots = GetWorkSpaceThreadInt(Nsize);
-    double *matrix = real ? GetWorkSpaceThreadDouble(square) : NULL;
-    double *work = GetWorkSpaceThreadDouble(LapackLWork);
-    double complex *zmatrix = real ? NULL : GetWorkSpaceThreadComplex(square);
-    double complex *zwork = real ? NULL : GetWorkSpaceThreadComplex(LapackLWork);
-    int local_error = 0;
-#pragma omp for schedule(static)
-    for (int q = 0; q < count; ++q) {
-      if (local_error) continue;
-      if (try_pair && tryPairDeterminant(idx, start + q, matrix, pivots, work,
-                                        PfM_real + q, InvM_real + (size_t)q * square))
-        continue;
-      if (mode == BACKFLOW_FSZ)
-        local_error = calculateMAll_BF_fsz_child(idx, spin, start, end, q,
-                         zmatrix, pivots, zwork, LapackLWork, work, PfM, InvM);
-      else
-        local_error = rebuildProjection(idx, spin, start, q, pivots, work, matrix,
-                          real ? PfM_real : NULL, real ? InvM_real : NULL, zwork, zmatrix);
-      if (mode == ALLOW_SINGULAR && local_error >= 0 &&
-          (local_error || (real ? PfM_real[q] : PfM[q]) == 0)) {
-        /* A successful inverse and a zero product imply underflow.
-         * Only a failed inverse can represent a singular component. */
-        if (local_error && componentValue(idx, spin, start + q, matrix, zmatrix) == 0) {
-          /* An accepted zero has no inverse. Clear the stale factorization. */
-          const size_t base = (size_t)q * square;
-          if (real) {
-            PfM_real[q] = 0;
-            memset(InvM_real + base, 0, square * sizeof(*InvM_real));
-          } else {
-            PfM[q] = 0;
-            memset(InvM + base, 0, square * sizeof(*InvM));
-          }
-          local_error = 0;
-        } else if (!local_error) {
-          local_error = q + 1;
-        }
-      }
-      if (local_error) {
+    {
+      int q, worker = 0, workers = 1;
+#ifdef _OPENMP
+      worker = omp_get_thread_num();
+      workers = omp_get_num_threads();
+#endif
+      const int error = rebuildProjectionWorker(idx, spin, start, end, real, mode, try_pair,
+                                                worker, workers, &q);
+      if (error) {
 #pragma omp critical(mvmc_first_projection_failure)
         {
           if (q < first) {
             first = q;
-            status = local_error;
+            status = error;
           }
         }
       }
