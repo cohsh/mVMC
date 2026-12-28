@@ -22,10 +22,11 @@ class Workflow(BenchmarkCase):
             self.assertIn("scaling", workflow.focus(repo)["suites"])
 
     def test_solver_alternatives(self):
-        choices = ["spin", "reuse", "sr-cg", "sr-sample"]
+        choices = ["spin", "reuse", "stream", "sr-cg", "sr-sample"]
         groups = workflow.variants(choices, True)
         self.assertEqual(groups[0], [])
-        self.assertEqual(len({tuple(g) for g in groups}), 12)
+        self.assertEqual(len({tuple(g) for g in groups}), 24)
+        self.assertEqual(candidate_settings(["stream"]), {"MVMC_STREAM_SR": "1"})
         for group in groups:
             self.assertEqual(len(candidate_settings(group)), len(group))
         with self.assertRaises(ValueError):

@@ -211,7 +211,7 @@ python3 benchmarks/bench.py run standard --reuse-upstream paired-standard \
   --candidate-option spin
 ~~~
 
-The harness rejects ambient settings for these four switches. It records
+The harness rejects ambient settings for these switches. It records
 the requests in the plan, candidate trials and report. Input generation
 and the control run use the defaults. Fresh paired records with options have a separate schema and table.
 They never count toward default coverage. Inspect solver diagnostics for
@@ -222,7 +222,27 @@ actual use and fallbacks before attributing a speedup.
 | `spin` | `MVMC_COMPRESS_SPIN=1` | Balanced fixed-spin antiparallel pairs with at least two retained angles. Excludes block updates, BackFlow, Lanczos and reweighting. |
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Consecutive identical ordered states within an ordinary serial real SR step. Each visit still contributes its own sample. Check the reuse count. |
+| `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
 | `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Select one method for stored SR columns (`NSRCG=1` or `2`). Conventional direct SR (`NSRCG=0`) remains an independent control. |
+
+### Streaming diagnostics
+
+Use `--sweep --candidate-option stream --candidate-option reuse` to separate
+the effects of immediate measurement and consecutive duplicate visits.
+The `MVMC_STREAM_SR` line partitions visits into reused contributions,
+shared full factorizations and measurement rebuilds. A missing line means
+the path was inactive. Check that the counts sum to `NVMCSample` at every
+step. Compare the sampling counters and the full SR trajectory with the
+buffered control. The dimer regression `SR_ReuseMeasurement` also checks
+the parameter update independently.
+
+The streaming path requires one rank, one OpenMP thread, fixed spin
+populations and no BackFlow, RBM, Lanczos or reweighting. Only two
+configurations are retained. Every stored derivative column remains
+distinct. After a low-rank update the measurement rebuilds into a
+separate buffer so the chain keeps its original rounding history.
+That buffer can offset the storage savings for small sample counts
+or many projections. Compare peak RSS as well as timer 40 and wall time.
 
 ### Discrete spin projection
 
@@ -248,13 +268,19 @@ With $P$ active real directions and $M$ samples, let $A$ contain centered
 derivatives weighted by $\sqrt{w_j/\sum w_j}$. For a positive diagonal
 shift $D$, write $B=D^{-1/2}A$. The Woodbury solve factors
 $I+B^T B$ of order $M$ in place of $I+BB^T$ of order $P$. Beyond the
-stored columns, the dense factor needs $O(\min(P,M)^2)$ space. The
-sample solve costs $O(PM^2+M^3)$ and can lose accuracy by subtraction.
+stored columns, the factor needs $O(\min(P,M)^2)$ space. The solver
+forms its upper triangle and borrows idle CG vectors if the factor fits
+($M^2 \leq 3P$ in sample space or $P^2 \leq 3P+M$ in parameter space).
+The sample solve costs $O(PM^2+M^3)$ and can lose accuracy by subtraction.
 
 On a single rank, automatic selection tries the smaller dense system when
 its order is at most half the larger dimension and below twice the CG
-iteration limit. This is a cost heuristic. Check the reported order and
-residual against the measured time. The original matrix-free operator
+iteration limit. A further [work estimate](../src/mVMC/stcopt_cg_layout.h)
+includes the triangular product, Cholesky solve, column scaling, Woodbury
+products when applicable, and verification against the original equation.
+It must fit within the work of the configured CG iteration budget. CG may
+converge much earlier. Check the reported order and residual against the
+measured time. The original matrix-free operator
 checks the result. Unsupported cases, a failed factorization or an
 excessive residual retain CG from its original starting point. Compare
 the first update with streaming direct SR under the same shift and cutoff.
