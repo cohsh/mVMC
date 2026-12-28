@@ -281,6 +281,16 @@ static double complex measuredOverlap(int real, int start, int end) {
               : CalculateIP_fcmp(PfM, start, end, MPI_COMM_SELF);
 }
 
+static size_t realInverseEntries(void) {
+  return (size_t)NQPFull * ((size_t)Nsize * Nsize + 1);
+}
+
+static void publishRealInverse(void) {
+  const size_t count = realInverseEntries();
+#pragma omp parallel for
+  for (size_t i = 0; i < count; ++i) InvM[i] = InvM_real[i];
+}
+
 /* Rebuild every projection of a canonical sample before publishing the
  * real inverse to callers of the complex derivative and Green routines. */
 static int measuredAmplitude(MeasurementBatch *batch, int sample,
@@ -300,11 +310,7 @@ static int measuredAmplitude(MeasurementBatch *batch, int sample,
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (measurementFault(batch, sample, "rebuild")) info = 1;
 #endif
-  if (info == 0 && real && !useRealDirectGreen()) {
-    const size_t count = (size_t)NQPFull * ((size_t)Nsize * Nsize + 1);
-#pragma omp parallel for
-    for (size_t i = 0; i < count; ++i) InvM[i] = InvM_real[i];
-  }
+  if (info == 0 && real && !useRealDirectGreen()) publishRealInverse();
   StopTimer(40);
   if (info != 0) {
     if (batch->require_complete && sample == batch->next)

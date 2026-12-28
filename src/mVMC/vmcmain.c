@@ -1215,12 +1215,73 @@ int main(int argc, char* argv[])
   return worldRank == 0 ? info : EXIT_SUCCESS;
 }
 
+static void updateTrialOrbitals(void) {
+  if (iFlgOrbitalGeneral) UpdateSlaterElm_fsz();
+  else UpdateSlaterElm_fcmp();
+}
+
+static void prepareRealOrbitals(void) {
+  const size_t count = (size_t)NQPFull * Nsite2 * Nsite2;
+#pragma omp parallel for
+  for (size_t i = 0; i < count; ++i) SlaterElm_real[i] = creal(SlaterElm[i]);
+}
+
+/* Both optimization steps and observation bins use the same pairing
+ * of sampler and estimator. Stabilized power Lanczos owns its own loop. */
+static void sampleAndMeasure(MPI_Comm parent, MPI_Comm child, int rank, int step) {
+  const int real = !FlagGrandCanonical && !AllComplexFlag &&
+                   !(NProjBF && iFlgOrbitalGeneral);
+  const int report = NVMCCalMode == 1 && rank == 0;
+  StartTimer(3);
+#ifdef _DEBUG_DETAIL
+  printf("Debug: step %d, MakeSample.\n", step);
+#else
+  (void)step;
+#endif
+  if (real) {
+    StartTimer(69);
+    prepareRealOrbitals();
+    const size_t count = realInverseEntries();
+#pragma omp parallel for
+    for (size_t i = 0; i < count; ++i) InvM_real[i] = creal(InvM[i]);
+    StopTimer(69);
+  }
+  if (FlagGrandCanonical) VMCMakeSampleGC(child);
+  else if (NProjBF) {
+    if (iFlgOrbitalGeneral) VMC_BF_MakeSample_fsz(child);
+    else if (real) VMC_BF_MakeSample_real(child);
+    else VMC_BF_MakeSample(child);
+  } else if (iFlgOrbitalGeneral) {
+    if (real) VMCMakeSample_fsz_real(child);
+    else VMCMakeSample_fsz(child);
+  } else if (real) VMCMakeSample_real(child);
+  else VMCMakeSample(child);
+  if (real) {
+    StartTimer(69);
+    publishRealInverse();
+    StopTimer(69);
+  }
+  StopTimer(3);
+  StartTimer(4);
+  if (report) fprintf(stdout, "End  : Sampling.\nStart: Main calculation.\n");
+#ifdef _DEBUG_DETAIL
+  printf("Debug: step %d, MainCal.\n", step);
+#endif
+  if (FlagGrandCanonical) VMCMainCalGC(parent, child);
+  else if (NProjBF) {
+    if (iFlgOrbitalGeneral) VMC_BF_MainCal_fsz(parent, child);
+    else VMC_BF_MainCal(parent, child);
+  } else if (iFlgOrbitalGeneral) VMCMainCal_fsz(parent, child);
+  else VMCMainCal(parent, child);
+  if (report) fprintf(stdout, "End  : Main calculation.\n");
+  StopTimer(4);
+}
+
 /*-- VMC Parameter Optimization --*/
 int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2) {
   int step;
   int info;
   int rank;
-  int tmp_i;//DEBUG
   int iprogress;
   MPI_Comm_rank(comm_parent, &rank);
 
@@ -1239,83 +1300,10 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
     }
 
     StartTimer(20);
-    //printf("1 DUBUG make:step=%d \n",step);
-    if(iFlgOrbitalGeneral==0){//sz is conserved
-      UpdateSlaterElm_fcmp();
-    }else{
-      UpdateSlaterElm_fsz();
-    }
-    //printf("2 DUBUG make:step=%d \n",step);
+    updateTrialOrbitals();
     UpdateQPWeight();
     StopTimer(20);
-    StartTimer(3);
-#ifdef _DEBUG_DETAIL
-    printf("Debug: step %d, MakeSample.\n", step);
-#endif
-    if(FlagGrandCanonical != 0) {
-      VMCMakeSampleGC(comm_child1);
-    } else if(NProjBF ==0) {
-      if(AllComplexFlag==0){ // real
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(2*Nsite)*(2*Nsite);tmp_i++) SlaterElm_real[tmp_i]= creal(SlaterElm[tmp_i]);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM_real[tmp_i]= creal(InvM[tmp_i]);
-        StopTimer(69);
-        if(iFlgOrbitalGeneral==0){
-          VMCMakeSample_real(comm_child1);
-        }else{
-          VMCMakeSample_fsz_real(comm_child1);
-        }
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM[tmp_i]      = InvM_real[tmp_i]+0.0*I;
-        StopTimer(69);
-      }else{// complex
-        if(iFlgOrbitalGeneral==0){// sz =0 & complex
-          VMCMakeSample(comm_child1);//VMCMakeSample(comm_child1);
-        }else{
-          VMCMakeSample_fsz(comm_child1);//VMCMakeSample(comm_child1);
-        }
-      }
-    } else if(iFlgOrbitalGeneral==0) {
-      if(AllComplexFlag==0){
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(2*Nsite)*(2*Nsite);tmp_i++) SlaterElm_real[tmp_i]= creal(SlaterElm[tmp_i]);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM_real[tmp_i]= creal(InvM[tmp_i]);
-        StopTimer(69);
-        VMC_BF_MakeSample_real(comm_child1);
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM[tmp_i]      = InvM_real[tmp_i]+0.0*I;
-        StopTimer(69);
-      }else{
-        VMC_BF_MakeSample(comm_child1);
-      }
-    } else {
-      VMC_BF_MakeSample_fsz(comm_child1);
-    }
-    StopTimer(3);
-    StartTimer(4);
-#ifdef _DEBUG_DETAIL
-    printf("Debug: step %d, MainCal.\n", step);
-#endif
-    if(FlagGrandCanonical != 0) {
-      VMCMainCalGC(comm_parent, comm_child1);
-    } else if(NProjBF ==0) {
-      if(iFlgOrbitalGeneral==0){//sz is conserved
-        VMCMainCal(comm_parent, comm_child1);
-      }else{//fsz
-        VMCMainCal_fsz(comm_parent, comm_child1);
-      }
-    }else if(iFlgOrbitalGeneral==0){
-      VMC_BF_MainCal(comm_parent, comm_child1);
-    }else{
-      VMC_BF_MainCal_fsz(comm_parent, comm_child1);
-    }
-    StopTimer(4);
+    sampleAndMeasure(comm_parent, comm_child1, rank, step);
     StartTimer(21);
 #ifdef _DEBUG_DETAIL
     printf("Debug: step %d, AverageWE.\n", step);
@@ -1425,28 +1413,20 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
 
 /*-- VMC Physical Quantity Calculation --*/
 int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2) {
-  int ismp, tmp_i;
+  int ismp;
   int correctedInfo;
   int rank;
   MPI_Comm_rank(comm_parent, &rank);
 
   if(rank==0) fprintf(stdout, "Start: UpdateSlaterElm.\n");
   StartTimer(20);
-  if(iFlgOrbitalGeneral==0){//sz is conserved
-    UpdateSlaterElm_fcmp();
-  }else{
-    UpdateSlaterElm_fsz();
-  }
+  updateTrialOrbitals();
   StopTimer(20);
   if(rank==0) fprintf(stdout, "End  : UpdateSlaterElm.\n");
 
   if (NLanczosMode == 1 && NLanczosEstimatorMode == 1 &&
       AllComplexFlag == 0) {
-#pragma omp parallel for default(shared) private(tmp_i)
-    for (tmp_i = 0;
-         tmp_i < NQPFull * (2 * Nsite) * (2 * Nsite); ++tmp_i) {
-      SlaterElm_real[tmp_i] = creal(SlaterElm[tmp_i]);
-    }
+    prepareRealOrbitals();
   }
 
   SamplerRepairInit(comm_parent);
@@ -1463,78 +1443,7 @@ int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
       if (correctedInfo != 0) return correctedInfo;
       continue;
     }
-    StartTimer(3);
-    if(FlagGrandCanonical != 0) {
-      VMCMakeSampleGC(comm_child1);
-    } else if(NProjBF ==0) {
-      //if(AllComplexFlag==0 && iFlgOrbitalGeneral==0){//real & sz=0
-      if(AllComplexFlag==0){//real
-        // only for real TBC
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(2*Nsite)*(2*Nsite);tmp_i++) SlaterElm_real[tmp_i]= creal(SlaterElm[tmp_i]);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM_real[tmp_i]= creal(InvM[tmp_i]);
-        StopTimer(69);
-        // SlaterElm_real will be used in CalculateMAll, note that SlaterElm will not change before SR
-        if(iFlgOrbitalGeneral==0){
-          VMCMakeSample_real(comm_child1);
-        }else{
-          VMCMakeSample_fsz_real(comm_child1);
-        }
-        // only for real TBC
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM[tmp_i]      = InvM_real[tmp_i]+0.0*I;
-        StopTimer(69);
-        // only for real TBC
-      }else{
-        if(iFlgOrbitalGeneral==0){
-          VMCMakeSample(comm_child1);
-        }else{
-          VMCMakeSample_fsz(comm_child1);
-        }
-      }
-    }else if(iFlgOrbitalGeneral==0){ // NProjBF != 0
-      if(AllComplexFlag==0){
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(2*Nsite)*(2*Nsite);tmp_i++) SlaterElm_real[tmp_i]= creal(SlaterElm[tmp_i]);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM_real[tmp_i]= creal(InvM[tmp_i]);
-        StopTimer(69);
-        VMC_BF_MakeSample_real(comm_child1);
-        StartTimer(69);
-#pragma omp parallel for default(shared) private(tmp_i)
-        for(tmp_i=0;tmp_i<NQPFull*(Nsize*Nsize+1);tmp_i++)     InvM[tmp_i]      = InvM_real[tmp_i]+0.0*I;
-        StopTimer(69);
-      }else{
-        VMC_BF_MakeSample(comm_child1);
-      }
-    }else{
-      VMC_BF_MakeSample_fsz(comm_child1);
-    }
-
-    StopTimer(3);
-    StartTimer(4);
-    if(rank==0) fprintf(stdout, "End  : Sampling.\n");
-
-    if(rank==0) fprintf(stdout, "Start: Main calculation.\n");
-    if(FlagGrandCanonical != 0) {
-      VMCMainCalGC(comm_parent, comm_child1);
-    } else if(NProjBF ==0) {
-      if(iFlgOrbitalGeneral==0){
-        VMCMainCal(comm_parent, comm_child1);
-      }else{
-        VMCMainCal_fsz(comm_parent, comm_child1);
-      }
-    }else if(iFlgOrbitalGeneral==0){
-      VMC_BF_MainCal(comm_parent, comm_child1);
-    }else{
-      VMC_BF_MainCal_fsz(comm_parent, comm_child1);
-    }
-    if(rank==0) fprintf(stdout, "End  : Main calculation.\n");
-    StopTimer(4);
+    sampleAndMeasure(comm_parent, comm_child1, rank, ismp);
     StartTimer(21);
 
     WeightAverageWE(comm_parent);
