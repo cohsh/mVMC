@@ -61,6 +61,15 @@ supplement clean builds. They cannot certify an arbitrary prebuilt executable.
 To reproduce an old experiment, check out the harness version containing
 its recipe and public record, and use the exact source and dependency pins.
 
+The [first standard 2.0.0 comparison](../docs/data/2026-12-28-standard-4849868cee778aa4.json)
+has a [matching harness snapshot](https://github.com/cohsh/mVMC/tree/53d39bd4a26df10ae7df867f0f39e89dc87ac3ba).
+Use that snapshot for the Python commands. In separate solver checkouts,
+select the record's `base.revision` and `candidate.revision` respectively.
+For historical runs, set `CANDIDATE_ID` from the checked-out candidate
+`HEAD` and pass `--version v2`. Compare the input identifiers and the
+[environment](../docs/data/environments/env-92016029d9dda7ad48437d99.json)
+before interpreting a timing difference.
+
 For archive builds, run the following once in each corresponding clean
 source checkout with its submodules present, using the same harness.
 Transfer only the exported pin and the required source files. Supply

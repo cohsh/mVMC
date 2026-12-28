@@ -1,9 +1,9 @@
 """Build the repository and Pages views from a single verified history."""
 import re
 
-from history import HISTORY, load_history
+from history import HISTORY, catalog, load_history
 from provenance import ROOT, commit_id, output, protocol, require
-from results import ARMS, dispersion, ratios
+from results import ARMS, combine, dispersion, ratios
 
 REPO = "https://github.com/cohsh/mVMC"
 BLOB = REPO + "/blob/develop/"
@@ -14,10 +14,8 @@ OBS = {"energy": "Total energy", "green": "One-body Green function",
        "double_occupancy": "Double occupancy", "final_energy": "Final optimization energy"}
 
 
-def label(row):
-    if row["stage"] == "generation":
-        return "Input " + row["name"].split("-")[1][:8]
-    text = re.sub(r"(?<=\d)x(?=\d)", "×", row["name"])
+def case_title(name):
+    text = re.sub(r"(?<=\d)x(?=\d)", "×", name)
     text = re.sub(r"-r(\d+)-t(\d+)$", r" · \1 × \2", text)
     return (text.replace("hubbard", "Hubbard").replace("heisenberg", "Heisenberg")
             .replace("kondo", "Kondo").replace("-cg", " SR-CG").replace("-direct", " direct SR")
@@ -25,6 +23,15 @@ def label(row):
             .replace("Hubbard-", "Hubbard ").replace("-complex", " complex").replace("-singular", " singular")
             .replace("-regular", " regular").replace("backflow", "BackFlow")
             .replace("lanczos", "Lanczos"))
+
+
+def labels(record):
+    _, _, _, generators = catalog(record["suite"], record["version"])
+    titles = {r["name"]: case_title(r["name"]) for r in record["rows"]}
+    for key, workload in generators.items():
+        model = re.sub(r"-(?:opt|direct|cg|fixed)$", "", workload)
+        titles[key] = case_title(model) + " input"
+    return titles
 
 
 def stats(row):
@@ -93,17 +100,19 @@ def select_results(records, target, policy):
 def compare_table(record, env, filename):
     a, b = [record[k]["revision"] for k in ARMS]
     cc = env["compilers"]["C"]
+    titles = labels(record)
+    control = "Upstream 1.5.0" if record["reference"] == "upstream" else record["reference"].title()
     lines = [f"**{record['suite'].title()} {record['version']}** · {record['date']} UTC · "
-             f"{record['reference'].title()} [{a[:10]}]({REPO}/commit/{a}) → "
+             f"{control} [{a[:10]}]({REPO}/commit/{a}) → "
              f"fork [{b[:10]}]({REPO}/commit/{b}) · {env['cpu']} · {cc['kind']} {cc['version']} · "
              f"Block update build {env['blocked']} · [Environment](docs/data/environments/{record['environment']}.json) · "
              f"[Data](docs/data/{filename})", "",
              "| Case | Speedup | Base s | Fork s | Base MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
              "|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
-    for row in record["rows"]:
-        if row["stage"] == "generation":
-            continue
+    for row in sorted(record["rows"], key=lambda item: item["stage"] == "generation"):
         work = layout = "—"
+        if row["stage"] == "generation":
+            work, layout = "1 input", "1 × 1"
         if row["input"]:
             c = row["input"]
             work = (f"{c['steps']} × {c['samples']}" if c["steps"] else
@@ -113,20 +122,28 @@ def compare_table(record, env, filename):
         if row["status"] != "invalid":
             x, y, speed, saved = stats(row)
             maximum = max((d["maximum"] for d in row["differences"]), default=None)
+            difference = "Identical" if row["stage"] == "generation" else fmt(maximum)
             cells = (f"{speed:.3f}× | {fmt(x['wall_seconds'])} | {fmt(y['wall_seconds'])} | "
-                     f"{x['mib']:.2f} | {y['mib']:.2f} | {saved:+.1%} | {fmt(maximum)}")
+                     f"{x['mib']:.2f} | {y['mib']:.2f} | {saved:+.1%} | {difference}")
         decision = STATUS[row["status"]]
         if row["status"] == "regression":
             failed = [title for key, title in (("time_check", "time"), ("memory_check", "RSS"))
                       if row[key] == "regression"]
             decision += " (" + ", ".join(failed) + ")"
-        lines.append(f"| {label(row)} | {cells} | {work} | {layout} | {decision} |")
+        elif (row["status"] == "inconclusive" and
+              row["time_check"] == row["memory_check"] == "within_budget"):
+            if row["holds"] == ["convergence"]:
+                decision = "Convergence open"
+            elif row["holds"] == ["precision"]:
+                decision = "Precision open"
+        lines.append(f"| {titles[row['name']]} | {cells} | {work} | {layout} | {decision} |")
     return "\n".join(lines)
 
 
 def detailed(records, active, environments):
     costs, precision, scaling, exact, history = [], [], [], [], []
     for filename, record in active:
+        titles = labels(record)
         env_id = record["environment"]
         env = environments[env_id]
         costs += [f"**{record['suite'].title()} · [{record['reference']}](docs/data/{filename})** "
@@ -136,7 +153,7 @@ def detailed(records, active, environments):
                   "| Case | Base s ± MAD | Fork s ± MAD | RSS saved | Time check | Memory check |",
                   "|:---|---:|---:|---:|:---|:---|"]
         for row in record["rows"]:
-            title = f"[{label(row)}](docs/data/{filename}) · {record['reference']} · {env_id[4:12]}"
+            title = f"[{titles[row['name']]}](docs/data/{filename}) · {record['reference']} · {env_id[4:12]}"
             if row["status"] == "invalid":
                 costs.append(f"| {title} | — | — | — | Not comparable | Not comparable |")
                 continue
@@ -159,8 +176,9 @@ def detailed(records, active, environments):
                                  f"{fmt(b['tau_int_bins'])} | {fmt(b['effective_bins'])} |")
         costs.append("")
     for file, d in reversed(records):
-        history.append(f"- [{d['date']} · {d['suite']} · {d['reference']} · "
-                       f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file})")
+        decision = STATUS[combine([r["status"] for r in d["rows"]])]
+        history.append(f"- [{d['finished_utc']} · {d['suite']} {d['version']} · {d['reference']} · "
+                       f"{d['base']['revision'][:10]} → {d['candidate']['revision'][:10]}](docs/data/{file}) — {decision}")
     lines = ["## Timing variability and memory", "",
              "The table includes input generation. MAD is the median absolute deviation. "
              "Negative memory savings indicate higher usage. The two budget checks describe "
@@ -236,10 +254,10 @@ def render(candidate_id, repo, extra_revisions=()):
         tables.append("Upstream coverage for this revision — " +
                       ", ".join(f"{s} ({coverage[s]})" for s in missing) + ".")
     tables.append("Work is steps × samples for SR, or seeds × bins × samples for measurements. "
-                  "Times are medians. Speedup is base time divided by fork time. RSS is the peak per "
+                  "Both binaries ran in alternating order. Times are medians. Speedup is base time divided by fork time. RSS is the peak per "
                   "process or the largest rank peak. A reported Δ means the paired outputs met "
                   "the numerical tolerances. Fixed SR steps do not establish convergence. "
-                  "Unresolved precision, convergence or timing can leave the decision open.")
+                  "See [time to precision](BENCHMARKS.md#time-to-precision) for independent replicas.")
     summary = "\n\n".join(tables)
     details = detailed(records, primary + supplementary, environments)
     if supplementary:

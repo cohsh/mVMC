@@ -16,12 +16,13 @@ def catalog(suite, version):
     require(version in names_by_version, "Unknown protocol version")
     plan = recipe(names_by_version[version], suite)
     names = {c["name"] for c in plan["cases"]}
-    standard = {}
+    standard, generators = {}, {}
     for case in plan["cases"]:
         if "input" in case:
             name, identity = generator_id(standard_input(case))
             standard[name] = identity
-    return plan, names | standard.keys(), standard
+            generators.setdefault(name, case["workload"])
+    return plan, names | standard.keys(), standard, generators
 
 
 def archived(history=HISTORY):
@@ -96,7 +97,7 @@ def public_row(row, block, standard):
 
 
 def check_record(data, revisions, dependencies):
-    plan, names, standard = catalog(data["suite"], data["version"])
+    plan, names, standard, _ = catalog(data["suite"], data["version"])
     validate(data, record_schema(names, revisions, dependencies))
     end = datetime.strptime(data["finished_utc"], "%Y-%m-%dT%H:%M:%SZ")
     require(date.fromisoformat(data["date"]) <= end.date(), "Inconsistent measurement dates")
@@ -135,7 +136,7 @@ def archive(directory, approved_base, approved_candidate, history=HISTORY):
     require([result[k] for k in ARMS] == revisions, "Unapproved benchmark revisions")
     policy = plan["policy"]
     dependencies = read(ROOT / "benchmarks/v1/dependencies.json")
-    _, _, standard = catalog(plan["suite"], policy["version"])
+    _, _, standard, _ = catalog(plan["suite"], policy["version"])
     cases = {c["name"]: c for c in plan["cases"]}
     env_id = result["environment_id"]
     environment = validate(plan["environments"][env_id], ENVIRONMENT)
