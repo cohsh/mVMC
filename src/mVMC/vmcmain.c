@@ -1241,9 +1241,11 @@ static void sampleAndMeasure(MPI_Comm parent, MPI_Comm child, int rank, int step
   if (real) {
     StartTimer(69);
     prepareRealOrbitals();
-    const size_t count = realInverseEntries();
+    if (iFlgOrbitalGeneral || NProjBF) {
+      const size_t count = realInverseEntries();
 #pragma omp parallel for
-    for (size_t i = 0; i < count; ++i) InvM_real[i] = creal(InvM[i]);
+      for (size_t i = 0; i < count; ++i) InvM_real[i] = creal(InvM[i]);
+    }
     StopTimer(69);
   }
   if (FlagGrandCanonical) VMCMakeSampleGC(child);
@@ -1254,9 +1256,10 @@ static void sampleAndMeasure(MPI_Comm parent, MPI_Comm child, int rank, int step
   } else if (iFlgOrbitalGeneral) {
     if (real) VMCMakeSample_fsz_real(child);
     else VMCMakeSample_fsz(child);
-  } else if (real) VMCMakeSample_real(child);
-  else VMCMakeSample(child);
-  if (real) {
+  } else if (!real) VMCMakeSample(child);
+  else if (!sampleStorage.stream) VMCMakeSample_real(child);
+  /* In streaming mode VMCMainCal advances the same chain per visit. */
+  if (real && !sampleStorage.stream) {
     StartTimer(69);
     publishRealInverse();
     StopTimer(69);

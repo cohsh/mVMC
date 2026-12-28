@@ -160,7 +160,7 @@ static int BeginCanonicalIntervals(void) {
 static void saveCanonicalSample(int sample, double complex logIp) {
   if (sample < sampleStorage.offset ||
       sample - sampleStorage.offset >= sampleStorage.count) return;
-  const size_t slot = sampleSlot(sample);
+  const size_t slot = configurationSlot(sample);
   StartTimer(35);
   memcpy(EleIdx + slot*Nsize, TmpEleIdx, (size_t)Nsize*sizeof(*EleIdx));
   memcpy(EleCfg + slot*Nsite2, TmpEleCfg, (size_t)Nsite2*sizeof(*EleCfg));

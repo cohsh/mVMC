@@ -2801,7 +2801,7 @@ foreach(ranks 1 2 4)
 endforeach()
 
 add_test(NAME SR_ReuseMeasurement COMMAND ${PYTHON_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/runtest_reuse_measurement.py ${CMAKE_BINARY_DIR})
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtest_reuse_measurement.py ${CMAKE_BINARY_DIR} $<BOOL:${PFAFFIAN_BLOCKED}>)
 set_tests_properties(SR_ReuseMeasurement PROPERTIES ENVIRONMENT
     "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1;VECLIB_MAXIMUM_THREADS=1")
 

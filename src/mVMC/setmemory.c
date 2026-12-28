@@ -35,6 +35,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "global.h"
 #include "physcal_lanczos2.h"
 #include "setmemory.h"
+#include "mvmc_options.h"
 #include "splitloop.h"
 
 #ifndef _SRC_SETMEMORY
@@ -458,11 +459,43 @@ void FreeMemoryDef() {
  * Only the saved arrays use local slots. Replay and Lanczos paths can
  * inspect other samples and keep their existing full-chain storage. */
 static struct {
-  int start, end, offset, count;
+  int start, end, offset, count, stream;
 } sampleStorage;
 
 static size_t sampleSlot(int sample) {
   return (size_t)(sample - sampleStorage.offset);
+}
+
+/* Streaming only rotates configurations. Stored derivatives, statistics
+ * and diagnostics retain one column or contribution per global visit. */
+static size_t configurationSlot(int sample) {
+  return sampleStorage.stream ? (size_t)sample % 2 : sampleSlot(sample);
+}
+
+static int ordinarySerialSR(int parentSize) {
+  return parentSize == 1 && NThread == 1 && NVMCCalMode == 0 &&
+         !AllComplexFlag && !FlagGrandCanonical && !iFlgOrbitalGeneral &&
+         !NProjBF && !FlagRBM && !NLanczosMode && !FlagLanczosGuide && !reweight;
+}
+
+static int streamCanonicalSR(MPI_Comm parent) {
+  /* Delayed updates may still own a pending inverse. */
+#ifdef _pf_block_update
+  (void)parent;
+  return 0;
+#else
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (getenv("MVMC_MEASUREMENT_FAULT")) return 0;
+#endif
+  int size;
+  MPI_Comm_size(parent, &size);
+  return ordinarySerialSR(size) && mvmcOptionEnabled("MVMC_STREAM_SR");
+#endif
+}
+
+static void bindRealInverse(double *matrix, size_t entries) {
+  InvM_real = matrix;
+  PfM_real = matrix + entries;
 }
 
 void SetMemory(MPI_Comm comm, int rank, int size) {
@@ -507,10 +540,11 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
     printf("MVMC_SAMPLE_STORAGE %d %d %d %d\n", rank, sampleStorage.start,
            sampleStorage.end, sampleStorage.count);
 #endif
-  sampleActiveCount = GCCheckedMulSize(nsample, nsizeMax);
-  sampleSiteCount = GCCheckedMulSize(nsample, nsite2);
-  sampleProjCount = GCCheckedMulSize(nsample, nproj);
-
+  sampleStorage.stream = size == 1 && streamCanonicalSR(comm);
+  const size_t configurations = sampleStorage.stream && nsample > 2 ? 2 : nsample;
+  sampleActiveCount = GCCheckedMulSize(configurations, nsizeMax);
+  sampleSiteCount = GCCheckedMulSize(configurations, nsite2);
+  sampleProjCount = GCCheckedMulSize(configurations, nproj);
   /***** Electron Configuration ******/
   EleIdx = (int *)GCCheckedMalloc(
       GCCheckedMulSize(sizeof(int), sampleActiveCount), "EleIdx");
@@ -531,7 +565,7 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
       GCCheckedMulSize(sizeof(*EleSpn), sampleActiveCount), "EleSpn") : NULL;
 //[e] MERGE BY TM
   logSqPfFullSlater = (double *)GCCheckedMalloc(
-      GCCheckedMulSize(sizeof(double), nsample), "logSqPfFullSlater");
+      GCCheckedMulSize(sizeof(double), configurations), "logSqPfFullSlater");
   BFAllocRuntime(comm);
   bfWorkIntCount = BFWorkIntCount();
   nbfwork = GCNonnegativeSize(bfWorkIntCount, "BF workspace count");
@@ -583,9 +617,8 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
   if (AllComplexFlag == 0){
     SlaterElm_real = (double *)GCCheckedMalloc(
         GCCheckedMulSize(sizeof(double), slaterCount), "SlaterElm_real");
-    InvM_real = (double *)GCCheckedMalloc(
-        GCCheckedMulSize(sizeof(double), invCount), "InvM/PfM_real");
-    PfM_real = InvM_real + invMatrixCount;
+    bindRealInverse(GCCheckedMalloc(GCCheckedMulSize(sizeof(double), invCount),
+                                    "InvM/PfM_real"), invMatrixCount);
   }
 
   /***** Quantum Projection *****/

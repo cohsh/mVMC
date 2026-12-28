@@ -148,11 +148,11 @@ static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
 typedef struct {
   int *idx, *cfg, *num, *proj, *spin, *bf;
   double complex *rbm;
-  int reuse;
+  int reuse, current;
 } MeasurementSample;
 
 static MeasurementSample measurementSample(int index) {
-  const size_t sample = sampleSlot(index);
+  const size_t sample = configurationSlot(index);
   MeasurementSample s = {0};
   s.idx = EleIdx + sample * NsizeMax;
   s.cfg = EleCfg + sample * Nsite2;
@@ -179,10 +179,8 @@ static int canReuseMeasurement(const MeasurementBatch *batch) {
 #endif
   /* Dynamic OpenMP reductions can give a different local energy on each
    * visit. Keep this path restricted to serial, ordinary real SR. */
-  return batch->require_complete && batch->parentSize == 1 && NThread == 1 &&
-         NVMCCalMode == 0 && !AllComplexFlag && !FlagGrandCanonical &&
-         !iFlgOrbitalGeneral && !NProjBF && !FlagRBM && !NLanczosMode &&
-         !FlagLanczosGuide && !reweight && mvmcOptionEnabled("MVMC_REUSE_MEASUREMENT");
+  return batch->require_complete && ordinarySerialSR(batch->parentSize) &&
+         mvmcOptionEnabled("MVMC_REUSE_MEASUREMENT");
 }
 
 #ifdef MVMC_ENABLE_FAULT_INJECTION
@@ -197,7 +195,7 @@ static double measurementWeight(int sample, double complex ip, double projection
   if (reweight != 1) return 1.0;
   double logWeight = 2.0 * (log(cabs(ip)) + projection);
   if (rbm) logWeight += 2.0 * creal(LogWeightRBM(rbm));
-  return exp(logWeight - logSqPfFullSlater[sampleSlot(sample)]);
+  return exp(logWeight - logSqPfFullSlater[configurationSlot(sample)]);
 }
 
 static void accumulateLocalVector(double weight) {
@@ -297,7 +295,9 @@ static int measuredAmplitude(MeasurementBatch *batch, int sample,
                              const MeasurementSample *s, double complex *ip) {
   const int real = AllComplexFlag == 0 && !(s->spin && s->bf);
   int info;
-  if (s->bf && s->spin) {
+  if (s->current) {
+    info = 0;
+  } else if (s->bf && s->spin) {
     info = CalculateMAll_BF_fsz(s->idx, s->spin, 0, NQPFull);
   } else if (s->bf) {
     info = rebuildBackFlow(s->idx, 0, NQPFull);
@@ -769,7 +769,11 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   MeasurementBatch batch = beginMeasurement(comm_parent, comm, NULL);
   const int rank = batch.rank;
   const int reuseEnabled = canReuseMeasurement(&batch);
-  int reused = 0;
+  int reused = 0, shared = 0;
+  CanonicalChain chain;
+  double *const sampler = InvM_real;
+  double *scratch = NULL;
+  const size_t matrixEntries = sampleStorage.stream ? (size_t)(PfM_real - sampler) : 0;
 
   memset(&lanczos2StateSnapshot, 0, sizeof(lanczos2StateSnapshot));
   memset(&lanczos2HeisenbergScratch, 0, sizeof(lanczos2HeisenbergScratch));
@@ -848,6 +852,15 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
                                         "lanczos_oracle_nonfsz.dat");
 
   for (sample = batch.start; sample < batch.end; ++sample) {
+    if (sampleStorage.stream) {
+      StopTimer(4);
+      StartTimer(3);
+      bindRealInverse(sampler, matrixEntries);
+      if (sample == batch.start) beginCanonicalChain(&chain, comm, 1);
+      nextCanonicalSample(&chain, sample);
+      StopTimer(3);
+      StartTimer(4);
+    }
     MeasurementSample s = measurementSample(sample);
     if(FlagLanczosGuide) NearZeroGuideStat[NZG_SAMPLES] += 1.0;
 
@@ -862,6 +875,20 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
       ++reused;
     } else {
       StartTimer(40);
+      if (sampleStorage.stream) {
+        /* Low-rank updates change rounding. Only borrow a full rebuild.
+         * A separate buffer preserves the sampler through a measurement
+         * rebuild, including a skipped or invalid contribution. */
+        if (chain.state.fresh) {
+          s.current = 1;
+          ++shared;
+        } else {
+          if (!scratch)
+            scratch = GCCheckedMalloc(GCCheckedMulSize(realInverseEntries(), sizeof(double)),
+                                      "SR measurement inverse");
+          bindRealInverse(scratch, matrixEntries);
+        }
+      }
       if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
     }
 
@@ -870,7 +897,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #endif
     x = LogProjVal(s.proj);
     if (Sr.logging)
-      SamplerRepairMeasure(log(cabs(ip)), x, logSqPfFullSlater[sampleSlot(sample)]);
+      SamplerRepairMeasure(log(cabs(ip)), x, logSqPfFullSlater[configurationSlot(sample)]);
     /* calculate reweight */
     if(FlagLanczosGuide) {
       NearZeroGuide guide;
@@ -888,7 +915,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         continue;
       }
       w = NearZeroGuideWeight(guide.log_abs_ip, x,
-                              logSqPfFullSlater[sampleSlot(sample)]);
+                              logSqPfFullSlater[configurationSlot(sample)]);
       guideRatio = guide.abs_sum / guide.abs_ip;
       guideFloored = guide.floored;
     } else {
@@ -1171,9 +1198,21 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   Lanczos2StateSnapshotFree(&lanczos2StateSnapshot);
   Lanczos2HeisenbergScratchFree(&lanczos2HeisenbergScratch);
 
+  if (sampleStorage.stream) {
+    StopTimer(4);
+    StartTimer(3);
+    bindRealInverse(sampler, matrixEntries);
+    finishCanonicalChain(&chain);
+    free(scratch);
+    StopTimer(3);
+    StartTimer(4);
+  }
   finishMeasurement(&batch, comm_parent);
-  if (reuseEnabled) {
-    const int count = batch.end - batch.start;
+  const int count = batch.end - batch.start;
+  if (sampleStorage.stream) {
+    printf("MVMC_STREAM_SR samples=%d reused=%d shared=%d rebuilt=%d\n",
+           count, reused, shared, count - reused - shared);
+  } else if (reuseEnabled) {
     printf("MVMC_REUSE_MEASUREMENT samples=%d reused=%d rebuilt=%d\n",
            count, reused, count - reused);
   }
