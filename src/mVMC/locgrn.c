@@ -40,6 +40,18 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "qp.h"
 #include "sector_projection.h"
 
+typedef struct {
+  int create, destroy, spin;
+} FixedSzHop;
+
+/* Valid orbital labels occupy exactly two spin-major runs. Contractions
+ * between spin-preserving hops leave the two ends in the same run. */
+static inline FixedSzHop fixedSzUnpack(int to, int from) {
+  const int spin = from >= Nsite;
+  const int offset = spin ? Nsite : 0;
+  return (FixedSzHop){to - offset, from - offset, spin};
+}
+
 /* Reduce the ordered operator before constructing any proposed matrix.
  * A surviving product visits each source and destination at most once.
  * Both arithmetic modes use the original electron order for the Pfaffian. */
@@ -51,25 +63,26 @@ static double complex fixedSzGreenHops(
   for (int k = 0; k < n; ++k) {
     const int electron = cfg[from[k]];
     if (electron < 0 || electron >= Ne) return NAN;
-    rows[k] = electron + (from[k] / Nsite) * Ne;
-    if (idx[rows[k]] != from[k] % Nsite) return NAN;
+    const FixedSzHop hop = fixedSzUnpack(to[k], from[k]);
+    rows[k] = electron + hop.spin * Ne;
+    if (idx[rows[k]] != hop.destroy) return NAN;
+    if (n == 1 && !IsSectorPreserved_1hopPre(hop.create, hop.destroy, hop.spin, num))
+      return 0.0;
   }
-  if (n == 1 && !IsSectorPreserved_1hopPre(
-          to[0] % Nsite, from[0] % Nsite, to[0] / Nsite, num)) return 0.0;
   const int useRBM = buffer ? rbm != NULL : FlagRBM;
   if (useRBM && (!rbm || !nextRbm)) return NAN;
 
   /* Apply the rightmost operator first, retaining the incremental updates
    * for one and two hops. Longer products need only the final counts. */
   for (int k = n - 1; k >= 0; --k) {
-    idx[rows[k]] = to[k] % Nsite;
+    const FixedSzHop hop = fixedSzUnpack(to[k], from[k]);
+    idx[rows[k]] = hop.create;
     num[from[k]] = 0;
     num[to[k]] = 1;
     if (n <= 2) {
-      const int src = from[k] % Nsite, dst = to[k] % Nsite, spin = to[k] / Nsite;
-      UpdateProjCnt(src, dst, spin, nextProj, k == n - 1 ? proj : nextProj, num);
+      UpdateProjCnt(hop.destroy, hop.create, hop.spin, nextProj, k == n - 1 ? proj : nextProj, num);
       if (useRBM)
-        UpdateRBMCnt(src, dst, spin, nextRbm, k == n - 1 ? rbm : nextRbm, num);
+        UpdateRBMCnt(hop.destroy, hop.create, hop.spin, nextRbm, k == n - 1 ? rbm : nextRbm, num);
     }
   }
 
@@ -90,9 +103,15 @@ static double complex fixedSzGreenHops(
     if (buffer) {
       double ratio = projection;
       if (useRBM) ratio *= creal(RBMRatio(nextRbm, rbm));
-      for (int q = 0; q < NQPFull; ++q)
-        buffer[q] = ClassicProposalComponent_real(
-            q, q, idx, n, order, buffer + NQPFull, NULL);
+      if (n == 1) {
+        /* Select the serial rank-one kernel once per transfer. The
+         * Hamiltonian already distributes operators across workers. */
+        ProposeRows_real(order[0], -1, idx, NULL, 0, NQPFull, buffer, NULL, 0);
+      } else {
+        for (int q = 0; q < NQPFull; ++q)
+          buffer[q] = ClassicProposalComponent_real(
+              q, q, idx, n, order, buffer + NQPFull, NULL);
+      }
       CheckClassicTransition(idx, 0, NQPFull, buffer, NULL);
       value = ratio * CalculateIP_real(buffer, 0, NQPFull, MPI_COMM_SELF) / creal(ip);
     } else {
@@ -107,7 +126,7 @@ static double complex fixedSzGreenHops(
   }
   /* Also restore on a forbidden final sector or a failed factorization. */
   for (int k = 0; k < n; ++k) {
-    idx[rows[k]] = from[k] % Nsite;
+    idx[rows[k]] = fixedSzUnpack(to[k], from[k]).destroy;
     num[from[k]] = 1;
     num[to[k]] = 0;
   }
@@ -129,7 +148,7 @@ static double complex fixedSzGreenTerm(
   for (int k = 0; k < n; ++k) {
     if (rsi[k] < 0 || rsi[k] >= Nsite2 || rsj[k] < 0 || rsj[k] >= Nsite2)
       return NAN;
-    if (rsi[k] / Nsite != rsj[k] / Nsite) return 0.0;
+    if ((rsi[k] >= Nsite) != (rsj[k] >= Nsite)) return 0.0;
   }
   /* One-body and disjoint two-body estimators are hot paths. No operator
    * crosses an equal orbital here, so no anticommutator is needed. */
@@ -159,10 +178,6 @@ static double complex fixedSzGreenTerm(
   if (to != local) free(to);
   return value;
 }
-
-typedef struct {
-  int create, destroy, spin;
-} FixedSzHop;
 
 /* Both local energies and direct measurements use this conversion. */
 static double complex fixedSzGreenShort(
