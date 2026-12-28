@@ -87,6 +87,16 @@ class Builds(BenchmarkCase):
         save(args.out / "retained.json", dict(plan=digest(plan)))
         builds.remember(args, args.out)
 
+    def test_cpu_suite_build_identity(self):
+        cache = self.root / "CMakeCache.txt"
+        cache.write_text("Testing:BOOL=ON\n")
+        control = builds.build_fields(self.root)
+        cache.write_text("Testing:BOOL=ON\nMVMC_CUDA:BOOL=OFF\n")
+        self.assertEqual(builds.build_fields(self.root), control)
+        cache.write_text("Testing:BOOL=ON\nMVMC_CUDA:BOOL=ON\n")
+        with self.assertRaisesRegex(ValueError, "CUDA"):
+            builds.build_fields(self.root)
+
     def test_import_existing_control(self):
         args = self.args
         original = builds.prepare(args)

@@ -210,6 +210,7 @@ def start(args, out):
 
 
 def run(args, out, resume):
+    require("MVMC_CUDA_BATCH" not in os.environ, "Unset MVMC_CUDA_BATCH for CPU benchmarks")
     require(not any(name in os.environ for name, _ in SOLVER_OPTIONS.values()),
             "Unset experimental solver variables and use --candidate-option")
     candidate_settings(args.candidate_option)

@@ -237,6 +237,12 @@ class Resume(BenchmarkCase):
             campaign.start(self.args, self.out)
         self.assertFalse(self.calls)
 
+    def test_ambient_cuda_does_not_change_a_cpu_comparison(self):
+        with patch.dict(campaign.os.environ, MVMC_CUDA_BATCH="1"):
+            with self.assertRaisesRegex(ValueError, "MVMC_CUDA_BATCH"):
+                campaign.start(self.args, self.out)
+        self.assertFalse(self.calls)
+
     def test_changed_conditions_fail_before_timing(self):
         self.interrupt()
         for obj, name, change in ((self, "binary", "other"), (self, "machine", {"threads": 2}),

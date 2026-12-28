@@ -102,6 +102,7 @@ def build_fields(build):
     """Read only the CMake entries used in the comparison."""
     selected = {"CMAKE_HOME_DIRECTORY", "CMAKE_BUILD_TYPE", "Testing", "USE_SCALAPACK",
                 "USE_GEMMT", "PFAFFIAN_BLOCKED", "MVMC_GC_REFINEMENT", "BLAS_LIBRARIES",
+                "MVMC_CUDA",
                 "LAPACK_LIBRARIES", "SCALAPACK_LIBRARIES"}
     selected.update("CMAKE_CACHE_" + part + "_VERSION" for part in ("MAJOR", "MINOR", "PATCH"))
     selected.update("CMAKE_" + lang + "_FLAGS" + suffix
@@ -112,6 +113,10 @@ def build_fields(build):
             name = line.partition(":")[0]
             if name in selected:
                 cache[name] = line.partition("=")[2].strip()
+    # Existing suites describe CPU execution only. Keep the same identity
+    # for older builds without this option and new builds with it disabled.
+    require(cache.pop("MVMC_CUDA", "OFF").upper() in ("OFF", "NO", "FALSE", "0"),
+            "CPU benchmarks require a build without CUDA support")
     return cache
 
 

@@ -10,6 +10,10 @@ affinity, MPI ranks, OpenMP team size and BLAS threads. Freeze the Hamiltonian,
 trial parameters, output list and projection grid. Keep input generation, SR
 optimization and frozen-state measurements in separate directories.
 
+Use a CPU build for the fixed suites. Leave `MVMC_CUDA_BATCH` unset and
+`MVMC_CUDA` off. A device experiment needs separate evidence for device
+assignment, actual offload, fallback counts, transfers and device memory.
+
 ## Run the workflow
 
 Use [bench.py](../../benchmarks/bench.py) from the repository root.
