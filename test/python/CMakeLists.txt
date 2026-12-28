@@ -2796,6 +2796,11 @@ foreach(ranks 1 2 4)
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" PROCESSORS ${cores})
 endforeach()
 
+add_test(NAME SR_ReuseMeasurement COMMAND ${PYTHON_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtest_reuse_measurement.py ${CMAKE_BINARY_DIR})
+set_tests_properties(SR_ReuseMeasurement PROPERTIES ENVIRONMENT
+    "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1;VECLIB_MAXIMUM_THREADS=1")
+
 add_test(NAME SamplingDiagnostics_CLI COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/test_mvmc_diagnose.py
          ${CMAKE_SOURCE_DIR}/skills/mvmc-sampling/scripts/diagnose.py

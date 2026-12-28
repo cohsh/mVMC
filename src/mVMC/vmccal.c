@@ -37,6 +37,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <string.h>
 
 #include "vmccal.h"
+#include "mvmc_options.h"
 #include "matrix.h"
 #include "calham_real.h"
 #include "calham.h"
@@ -147,6 +148,7 @@ static MeasurementBatch beginMeasurement(MPI_Comm parent, MPI_Comm child,
 typedef struct {
   int *idx, *cfg, *num, *proj, *spin, *bf;
   double complex *rbm;
+  int reuse;
 } MeasurementSample;
 
 static MeasurementSample measurementSample(int index) {
@@ -160,6 +162,27 @@ static MeasurementSample measurementSample(int index) {
   if (NProjBF) s.bf = EleProjBFCnt + sample * 16 * Nsite * Nrange;
   if (FlagRBM) s.rbm = RBMCnt + sample * (NRBM_PhysLayerIdx + Nneuron);
   return s;
+}
+
+/* Preserve particle order as well as occupations. A permutation can change
+ * the Pfaffian sign and the order of floating-point operations. */
+static int sameFixedSzState(const MeasurementSample *a, const MeasurementSample *b) {
+  return memcmp(a->idx, b->idx, (size_t)Nsize * sizeof(int)) == 0 &&
+         memcmp(a->cfg, b->cfg, (size_t)Nsite2 * sizeof(int)) == 0 &&
+         memcmp(a->num, b->num, (size_t)Nsite2 * sizeof(int)) == 0 &&
+         (NProj == 0 || memcmp(a->proj, b->proj, (size_t)NProj * sizeof(int)) == 0);
+}
+
+static int canReuseMeasurement(const MeasurementBatch *batch) {
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (batch->fault[0]) return 0;
+#endif
+  /* Dynamic OpenMP reductions can give a different local energy on each
+   * visit. Keep this path restricted to serial, ordinary real SR. */
+  return batch->require_complete && batch->parentSize == 1 && NThread == 1 &&
+         NVMCCalMode == 0 && !AllComplexFlag && !FlagGrandCanonical &&
+         !iFlgOrbitalGeneral && !NProjBF && !FlagRBM && !NLanczosMode &&
+         !FlagLanczosGuide && !reweight && mvmcOptionEnabled("MVMC_REUSE_MEASUREMENT");
 }
 
 #ifdef MVMC_ENABLE_FAULT_INJECTION
@@ -356,7 +379,8 @@ static void accumulateMeasurement(MeasurementBatch *batch, int sample,
   }
   const int real = AllComplexFlag == 0;
   const int rows = SRRows();
-  measureDerivatives(s, ip, FlagGrandCanonical ? EleNumSample[sample] : Nsize);
+  if (!s->reuse)
+    measureDerivatives(s, ip, FlagGrandCanonical ? EleNumSample[sample] : Nsize);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (measurementFault(batch, sample, "skip")) return;
   if (measurementFault(batch, sample, "derivative")) SROptO[0] = NAN;
@@ -695,21 +719,14 @@ static void Lanczos2StateSnapshotCapture(
 }
 
 static int Lanczos2StateSnapshotMatches(
-    const Lanczos2StateSnapshot *snapshot, const int *eleIdx,
-    const int *eleCfg, const int *eleNum, const int *eleProjCnt) {
-  const int *source;
+    const Lanczos2StateSnapshot *snapshot, const MeasurementSample *sample) {
   if (!snapshot->enabled) return 1;
-  source = snapshot->discrete;
-  if (memcmp(source, eleIdx, (size_t)Nsize * sizeof(*source)) != 0) return 0;
-  source += Nsize;
-  if (memcmp(source, eleCfg, (size_t)Nsite2 * sizeof(*source)) != 0) return 0;
-  source += Nsite2;
-  if (memcmp(source, eleNum, (size_t)Nsite2 * sizeof(*source)) != 0) return 0;
-  source += Nsite2;
-  if (NProj > 0 &&
-      memcmp(source, eleProjCnt, (size_t)NProj * sizeof(*source)) != 0) {
-    return 0;
-  }
+  MeasurementSample saved = {0};
+  saved.idx = snapshot->discrete;
+  saved.cfg = saved.idx + Nsize;
+  saved.num = saved.cfg + Nsite2;
+  saved.proj = saved.num + Nsite2;
+  if (!sameFixedSzState(&saved, sample)) return 0;
   if (AllComplexFlag == 0) {
     return memcmp(snapshot->matrixReal, InvM_real,
                   snapshot->matrixCount *
@@ -728,7 +745,7 @@ static void Lanczos2StateSnapshotFree(Lanczos2StateSnapshot *snapshot) {
 }
 
 void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
-  double complex e,ip;
+  double complex e = NAN, ip = NAN;
   double x,w;
   double guideRatio = 0.0;
   int guideFloored = 0;
@@ -745,6 +762,8 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #endif
   MeasurementBatch batch = beginMeasurement(comm_parent, comm, NULL);
   const int rank = batch.rank;
+  const int reuseEnabled = canReuseMeasurement(&batch);
+  int reused = 0;
 
   memset(&lanczos2StateSnapshot, 0, sizeof(lanczos2StateSnapshot));
   memset(&lanczos2HeisenbergScratch, 0, sizeof(lanczos2HeisenbergScratch));
@@ -826,8 +845,19 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     MeasurementSample s = measurementSample(sample);
     if(FlagLanczosGuide) NearZeroGuideStat[NZG_SAMPLES] += 1.0;
 
-    StartTimer(40);
-    if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
+    /* Within one SR step ip, e and SROptO still hold the last contribution.
+     * A gap disables reuse. Each visit keeps its own weight, checks and
+     * accumulation, including a separate column when storing derivatives. */
+    if (reuseEnabled && sample > batch.start && sample == batch.next) {
+      const MeasurementSample previous = measurementSample(sample - 1);
+      s.reuse = sameFixedSzState(&previous, &s);
+    }
+    if (s.reuse) {
+      ++reused;
+    } else {
+      StartTimer(40);
+      if (!measuredAmplitude(&batch, sample, &s, &ip)) continue;
+    }
 
 #ifdef _DEBUG_VMCCAL
     printf("  Debug: sample=%d: LogProjVal \n",sample);
@@ -880,24 +910,24 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         NearZeroGuideStat[NZG_MAX_RATIO] = guideRatio;
     }
 
-    StartTimer(41);
-    /* calculate energy */
+    if (!s.reuse) {
+      StartTimer(41);
 #ifdef _DEBUG_VMCCAL
-    printf("  Debug: sample=%d: calculateHam \n",sample);
+      printf("  Debug: sample=%d: calculateHam \n",sample);
 #endif
-    if(AllComplexFlag==0){
+      if(AllComplexFlag==0){
 #ifdef _DEBUG_VMCCAL
-      printf("  Debug: sample=%d: calculateHam_real \n",sample);
+        printf("  Debug: sample=%d: calculateHam_real \n",sample);
 #endif
-      e = CalculateHamiltonian_real(creal(ip),s.idx,s.cfg,s.num,s.proj,s.rbm);
-    }else{
+        e = CalculateHamiltonian_real(creal(ip),s.idx,s.cfg,s.num,s.proj,s.rbm);
+      }else{
 #ifdef _DEBUG_VMCCAL
-      printf("  Debug: sample=%d: calculateHam_cmp \n",sample);
+        printf("  Debug: sample=%d: calculateHam_cmp \n",sample);
 #endif
-      e = CalculateHamiltonian(ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
+        e = CalculateHamiltonian(ip,s.idx,s.cfg,s.num,s.proj,s.rbm);
+      }
+      StopTimer(41);
     }
-    //printf("MDEBUG: %lf %lf \n",creal(e),cimag(e));
-    StopTimer(41);
 
 #ifdef _DEBUG_VMCCAL
     printf("  Debug: sample=%d: e = %lf %lf \n",sample, creal(e), cimag(e));
@@ -1018,8 +1048,7 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
               memcpy(LS2SamplePower + offset, LS2LocalPower,
                      LANCZOS2_POWER_COUNT * sizeof(double complex));
           }
-          if(!Lanczos2StateSnapshotMatches(
-                 &lanczos2StateSnapshot,s.idx,s.cfg,s.num,s.proj)) {
+          if(!Lanczos2StateSnapshotMatches(&lanczos2StateSnapshot, &s)) {
             fprintf(stderr,
                     "Error: Lanczos2 state restoration failure on rank %d, "
                     "sample %d.\n",
@@ -1137,6 +1166,11 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   Lanczos2HeisenbergScratchFree(&lanczos2HeisenbergScratch);
 
   finishMeasurement(&batch, comm_parent);
+  if (reuseEnabled) {
+    const int count = batch.end - batch.start;
+    printf("MVMC_REUSE_MEASUREMENT samples=%d reused=%d rebuilt=%d\n",
+           count, reused, count - reused);
+  }
   return;
 }
 
