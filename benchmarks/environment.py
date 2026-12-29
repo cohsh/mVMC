@@ -98,8 +98,8 @@ def hardware():
                 python=version(platform.python_version()), numpy=version(np.__version__))
 
 
-def build_fields(build):
-    """Read only the CMake entries used in the comparison."""
+def build_fields(build, *, cuda=False):
+    """Read the selected CMake fields for CPU runs or a separate CUDA diagnostic."""
     selected = {"CMAKE_HOME_DIRECTORY", "CMAKE_BUILD_TYPE", "Testing", "USE_SCALAPACK",
                 "USE_GEMMT", "PFAFFIAN_BLOCKED", "MVMC_GC_REFINEMENT", "BLAS_LIBRARIES",
                 "MVMC_CUDA",
@@ -115,8 +115,12 @@ def build_fields(build):
                 cache[name] = line.partition("=")[2].strip()
     # Existing suites describe CPU execution only. Keep the same identity
     # for older builds without this option and new builds with it disabled.
-    require(cache.pop("MVMC_CUDA", "OFF").upper() in ("OFF", "NO", "FALSE", "0"),
-            "CPU benchmarks require a build without CUDA support")
+    option = cache.pop("MVMC_CUDA", "OFF").upper()
+    if cuda:
+        require(option in ("ON", "YES", "TRUE", "1"), "CUDA diagnostics require a CUDA build")
+    else:
+        require(option in ("OFF", "NO", "FALSE", "0"),
+                "CPU benchmarks require a build without CUDA support")
     return cache
 
 

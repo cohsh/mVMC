@@ -20,7 +20,7 @@ from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, ex
 from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
 from observables import agree, observe
-from regression import charge_inversions, mpi_command, sha256_file, sr_visits
+from regression import charge_inversions, mpi_command, require_cuda_unset, sha256_file, sr_visits
 
 MEASURE = ROOT / "skills/mvmc-performance/scripts/measure.py"
 
@@ -288,6 +288,7 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
 
 
 def start(args, out):
+    require_cuda_unset()
     resume = getattr(args, "resume", False)
     with exclusive(out, resume):
         run(args, out, resume)
@@ -296,7 +297,6 @@ def start(args, out):
 def run(args, out, resume):
     require("MVMC_CHARGE_INVERSION" not in os.environ,
             "Unset MVMC_CHARGE_INVERSION for matched-trajectory benchmarks")
-    require("MVMC_CUDA_BATCH" not in os.environ, "Unset MVMC_CUDA_BATCH for CPU benchmarks")
     require(not any(name in os.environ for name, _ in SOLVER_OPTIONS.values()),
             "Unset experimental solver variables and use --candidate-option")
     candidate_settings(args.candidate_option)

@@ -21,25 +21,35 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 */
 
 #ifdef MVMC_SRCG_REAL
+#ifdef MVMC_CUDA
+#include "cuda_sr.h"
+static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
+                              double *residual);
+#endif
+
 /* Both scalar types use the real part of the covariance. A complex
  * derivative supplies two real matrices, accumulated in that order. */
 typedef struct {
   MPI_Comm comm;
   int distributed, width;
+#ifdef MVMC_CUDA
+  CudaSR *device;
+#endif
 } SRCGProduct;
 
 static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
   int size;
   MPI_Comm_size(comm, &size);
-  SRCGProduct plan = {comm, size > 1, SRCGProductWidth(n, NVMCSample, size, allowPanels)};
+  SRCGProduct plan = {.comm = comm, .distributed = size > 1,
+                      .width = SRCGProductWidth(n, NVMCSample, size, allowPanels)};
   if (plan.width < NVMCSample)
     fprintf(stderr, "MVMC_CG_PANELS active=%d samples=%d width=%d\n",
             n, NVMCSample, plan.width);
   return plan;
 }
 
-static void SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *work,
-                             SRCGProduct plan) {
+static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *work,
+                            SRCGProduct plan) {
   const int inc = 1;
   const double one = 1.0, zero = 0.0, invW = 1.0 / Wc;
   double *local = plan.distributed ? work->partialSum : z;
@@ -50,6 +60,15 @@ static void SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *w
    * an empty matrix, so only an empty product needs explicit zeros. */
   if (NVMCSample == 0) memset(local, 0, (size_t)n * sizeof(*local));
   for (int part = 0; part < (work->imag ? 2 : 1); ++part) {
+#ifdef MVMC_CUDA
+    if (plan.device) {
+      if (!cudaSRComponent(plan.device, part, x, local)) {
+        StopTimer(53);
+        return 0;
+      }
+      continue;
+    }
+#endif
     const double *columns = part ? work->imag : work->real;
     double *y = part ? work->yImag : work->yReal;
     for (int j = 0; j < NVMCSample; ) {
@@ -73,9 +92,70 @@ static void SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *w
     z[i] += SRDiagonalShift(work->diagonal[i]) * x[i];
   );
   StopTimer(53);
+  return 1;
 }
 
 static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled);
+#ifdef MVMC_CUDA
+/* A residual alone cannot certify the stopping iteration or the next
+ * sampling trajectory. Replay the same CPU recurrence from zero before
+ * committing any device update. A rejected replay supplies the CPU result
+ * directly, so the caller never runs the reference solve twice. */
+static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan, int *info) {
+  const int parts = work->imag ? 2 : 1;
+  CudaSR device = {0};
+  const char *reason = NULL;
+  const double start = timerSeconds();
+  double setup = 0.0;
+  double residual = NAN, difference = NAN;
+  int steps = 0;
+  if (plan.width != NVMCSample) reason = "panels";
+  else if (NVMCSample <= 0) reason = "empty";
+  else if (!cudaSRCreate(&device, n, NVMCSample, parts, work->real)) reason = "setup";
+  else {
+    setup = timerSeconds() - start;
+    plan.device = &device;
+    steps = SRCGIterate(n, work, plan, useDiagScale);
+    cudaSRDestroy(&device);
+    if (device.failed) reason = "product";
+    else if (steps < 0) reason = "iteration";
+    else if (!device.products) reason = "idle";
+    else if (!SRCheckStoredSolve(n, work, plan.comm, &residual)) reason = "residual";
+  }
+  const double elapsed = timerSeconds() - start;
+  const int replay = !reason;
+  if (replay) {
+    /* Keep the candidate in the idle single-rank reduction buffer.
+     * Replay in the original CPU workspace, including vector alignment.
+     * The replay leaves the correct update in x even on disagreement. */
+    const size_t bytes = (size_t)n * sizeof(double);
+    memcpy(work->partialSum, work->x, bytes);
+    plan.device = NULL;
+    *info = SRCGIterate(n, work, plan, useDiagScale);
+    if (*info >= 0) {
+      difference = 0;
+      for (int i = 0; i < n; ++i) {
+        const double error = fabs(work->x[i] - work->partialSum[i]);
+        if (!isfinite(error)) {
+          difference = INFINITY;
+          break;
+        }
+        if (error > difference) difference = error;
+      }
+    }
+    if (*info != steps || memcmp(work->x, work->partialSum, bytes) != 0)
+      reason = "trajectory";
+  }
+  fprintf(stderr, "MVMC_CUDA_SR active=%d samples=%d parts=%d scaled=%d matrix_bytes=%zu "
+          "workspace_bytes=%zu products=%llu iterations=%d residual=%.17g max_delta=%.17g "
+          "setup_seconds=%.9g attempt_seconds=%.9g replay_seconds=%.9g result=%s\n",
+          n, NVMCSample, parts, useDiagScale != 0, device.matrix_bytes, device.workspace_bytes,
+          device.products, steps, residual, difference, setup, elapsed,
+          replay ? timerSeconds() - start - elapsed : 0.0,
+          reason ? reason : "accepted");
+  return replay;
+}
+#endif
 #ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
 static void SRCGPrintMatrix(int n, const SRCGWorkspace *work, MPI_Comm comm);
 #endif
@@ -125,8 +205,15 @@ static int SRCGSolve(MPI_Comm comm) {
   const int nSmat = set.count;
   free(sDiagElm);
   StopTimer(50);
-  if (SRSkipEmpty(&set, rank))
+#ifdef MVMC_CUDA
+  const int gpu = mvmcOptionEnabled("MVMC_CUDA_SR");
+#endif
+  if (SRSkipEmpty(&set, rank)) {
+#ifdef MVMC_CUDA
+    if (gpu && !rank) fprintf(stderr, "MVMC_CUDA_SR skipped=inactive\n");
+#endif
     return SRFinishStep(&set, NULL, 0, rank, comm);
+  }
   StartTimer(51);
 
   const SRCGWorkspace work = SRCGAllocate(nSmat, AllComplexFlag != 0);
@@ -142,9 +229,19 @@ static int SRCGSolve(MPI_Comm comm) {
 #endif
 
   SRCGProduct product = {0};
+#ifdef MVMC_CUDA
+  if (gpu && solved && !rank) fprintf(stderr, "MVMC_CUDA_SR skipped=stored\n");
+#endif
   if (!solved) {
     product = SRCGPlanProduct(nSmat, comm, 1);
-    info = SRCGIterate(nSmat, &work, product, useDiagScale);
+    int finished = 0;
+#ifdef MVMC_CUDA
+    if (gpu) {
+      if (!product.distributed) finished = SRCGTryCUDA(nSmat, &work, product, &info);
+      else if (!rank) fprintf(stderr, "MVMC_CUDA_SR skipped=distributed\n");
+    }
+#endif
+    if (!finished) info = SRCGIterate(nSmat, &work, product, useDiagScale);
   }
   if (info < 0) {
     fallback_iter = -info - 1;
@@ -231,7 +328,7 @@ static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product
   /* CG writes every other scratch vector before reading it. Neither
    * attempt changes the packed columns, the moments or the RHS. */
   memset(x, 0, (size_t)nSmat * sizeof(*x));
-  if (scaled) SRCGApplyProduct(nSmat, x, r, work, product);
+  if (scaled && !SRCGApplyProduct(nSmat, x, r, work, product)) return -1;
   MVMC_WORK_LOOP(NThread > 1, i, nSmat, "omp parallel for",
     r[i] = scaled ? g[i] - r[i] : g[i];
     if (!scaled) d[i] = r[i];
@@ -242,7 +339,7 @@ static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product
   for (iter = 0; iter < limit; ++iter) {
     if (!isfinite(delta)) return -(iter + 1);
     if (fabs(delta) < threshold) break;
-    SRCGApplyProduct(nSmat, d, q, work, product);
+    if (!SRCGApplyProduct(nSmat, d, q, work, product)) return -(iter + 1);
     const double dq = xdot(nSmat, d, q);
     const double alpha = SRCGQuotient(delta, dq);
     if (!isfinite(alpha)) return -(iter + 1);
@@ -253,7 +350,7 @@ static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product
       if (!refresh) r[i] -= alpha * q[i];
     );
     if (refresh) {
-      SRCGApplyProduct(nSmat, x, r, work, product);
+      if (!SRCGApplyProduct(nSmat, x, r, work, product)) return -(iter + 1);
       SRCGSubtractProduct(nSmat, work);
     }
     if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, q);

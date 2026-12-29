@@ -9,6 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "test/python"))
+from regression import require_cuda_unset
 from check_gc_refinement_inventory import (
     check_refinement, enabled_properties, parse_inventory, properties, refinement_names,
 )
@@ -24,7 +25,7 @@ AREAS = {
     "green": ("GCGreen_Unit", "NBodyOperator_Unit"),
     "sr": ("SR_ReuseMeasurement", "SR_InvalidMeasurement", "SR_StoredSolvers"),
     "benchmark": ("Benchmark_Paired_Protocol", "Benchmark_Study", "Benchmark_Workflow"),
-    "cuda": ("FullSkewRecovery_CUDA", "ProjectedDimer_CUDA"),
+    "cuda": ("FullSkewRecovery_CUDA", "ProjectedDimer_CUDA", "SRCG_Product_CUDA"),
 }
 COMMIT_CHECKS = ("Version_Option", "HubbardChain", "HubbardChain_cmp", "ProjectedDimer_np1")
 
@@ -155,8 +156,9 @@ def check_log(lines, expected):
 
 
 def run(directory, plan, jobs, stream):
-    if "MVMC_MPI_PROCS" in os.environ or "MVMC_CUDA_BATCH" in os.environ:
-        raise ValueError("Unset MVMC_MPI_PROCS and MVMC_CUDA_BATCH before running CTest")
+    require_cuda_unset()
+    if "MVMC_MPI_PROCS" in os.environ:
+        raise ValueError("Unset MVMC_MPI_PROCS before running CTest")
     # Use the ordered inventory from this build, including disabled positions.
     # A singleton range plus explicit indices avoids a suite-sized regular expression.
     first, *rest = [str(item["index"]) for item in plan["tests"]]

@@ -7,7 +7,7 @@ import numpy as np
 
 from benchmark_case import BenchmarkCase
 from provenance import CORE_SUITES, candidate_settings, protocol
-from regression import charge_inversions, cuda_batches, sr_solvers, sr_visits
+from regression import charge_inversions, cuda_batches, cuda_sr, sr_solvers, sr_visits
 import spin_correlations as spin
 import workflow
 
@@ -161,6 +161,29 @@ class Workflow(BenchmarkCase):
         self.assertEqual(sr_solvers(work)["cg"], dict(steps=1, failed_or_retried=0, iterations=11))
         log.write_text("")
         self.assertEqual(sr_solvers(work)["cg"]["steps"], 2)
+        self.assertEqual(cuda_sr(work), {"mode": "unreported"})
+        skipped = "MVMC_CUDA_SR skipped=stored\n"
+        accepted = ("MVMC_CUDA_SR active=12 samples=8 parts=2 scaled=1 matrix_bytes=1536 "
+                    "workspace_bytes=1792 products=12 iterations=11 residual=1e-14 max_delta=0 "
+                    "setup_seconds=0.01 attempt_seconds=0.02 replay_seconds=0.03 result=accepted\n")
+        log.write_text(skipped + accepted)
+        report = cuda_sr(work)
+        self.assertEqual(report["matched"], 1)
+        self.assertEqual(report["cg"], dict(steps=1, failed_or_retried=0, iterations=11))
+        self.assertEqual(report["steps"][1]["vector_bytes"], 2304)
+        log.write_text(skipped + accepted.replace("accepted", "trajectory").replace("delta=0", "delta=1e-14"))
+        self.assertEqual(cuda_sr(work)["matched"], 0)
+        log.write_text(skipped.replace("stored", "inactive") + accepted)
+        with self.assertRaisesRegex(ValueError, "active dimension"):
+            cuda_sr(work)
+        for broken in (accepted.replace("=12 samples", "=15 samples"),
+                       accepted.replace("products=12", "products=11"),
+                       accepted.replace("1536", "768"), accepted.replace("1e-14", "nan"),
+                       accepted.replace("delta=0", "delta=1e-14"),
+                       accepted.replace("0.02", "-1"), accepted + accepted, ""):
+            log.write_text(skipped + broken)
+            with self.assertRaises(ValueError):
+                cuda_sr(work)
 
     def test_solver_alternatives(self):
         choices = ["spin", "reuse", "stream", "sr-cg", "sr-sample"]

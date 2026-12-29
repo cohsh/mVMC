@@ -93,7 +93,10 @@ class Builds(BenchmarkCase):
         control = builds.build_fields(self.root)
         cache.write_text("Testing:BOOL=ON\nMVMC_CUDA:BOOL=OFF\n")
         self.assertEqual(builds.build_fields(self.root), control)
+        with self.assertRaisesRegex(ValueError, "CUDA"):
+            builds.build_fields(self.root, cuda=True)
         cache.write_text("Testing:BOOL=ON\nMVMC_CUDA:BOOL=ON\n")
+        self.assertEqual(builds.build_fields(self.root, cuda=True), control)
         with self.assertRaisesRegex(ValueError, "CUDA"):
             builds.build_fields(self.root)
 

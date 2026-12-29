@@ -263,9 +263,10 @@ class Resume(BenchmarkCase):
         self.assertFalse(self.calls)
 
     def test_ambient_cuda_does_not_change_a_cpu_comparison(self):
-        with patch.dict(campaign.os.environ, MVMC_CUDA_BATCH="1"):
-            with self.assertRaisesRegex(ValueError, "MVMC_CUDA_BATCH"):
+        for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR"):
+            with patch.dict(campaign.os.environ, {key: "1"}), self.assertRaisesRegex(ValueError, key):
                 campaign.start(self.args, self.out)
+            self.assertFalse((self.out / "trials.jsonl").exists())
         self.assertFalse(self.calls)
 
     def test_changed_conditions_fail_before_timing(self):

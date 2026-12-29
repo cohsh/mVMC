@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-valida
 import hubbard_dimer as dimer
 from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
-from regression import charge_inversions, check_mpi_size, cuda_batches, read_time, sr_solvers
+from regression import charge_inversions, check_mpi_size, cuda_batches, cuda_sr, read_time, sr_solvers
 
 
 SEED = 11
@@ -184,6 +184,28 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
         for label, pair in cases.items():
             check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
+        for kind, phase, parts in (("real", 1, 1), ("complex", 1j, 2)):
+            pair = phase * cases["mixed"]
+            for cg in (1, 2):
+                work = directory / f"cuda-sr-{kind}-{cg}"
+                control = directory / f"cpu-sr-{kind}-{cg}"
+                for enabled, target in enumerate((control, work)):
+                    with patch.dict(os.environ, MVMC_CUDA_SR=str(enabled), MVMC_CG_PANELS="0",
+                                    MVMC_SR_SOLVER="cg"):
+                        run_case(solver, target, pair, procs, cg, store=1)
+                check_update(work, pair, local)
+                check_records([control / "output", work / "output"],
+                              ["zvo_out_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"])
+                step, = cuda_sr(work)["steps"]
+                if no_device:
+                    valid = step["result"] == "setup"
+                else:
+                    valid = (step["result"] in ("accepted", "trajectory") and
+                             step["iterations"] == step["cpu_info"] and
+                             step["max_delta"] <= dimer.IDENTITY_TOLERANCE)
+                if not valid or step["parts"] != parts:
+                    raise AssertionError((work.name, step))
+                print(work.name, step)
         return
     if not procs:
         with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHARGE_INVERSION="1"):
