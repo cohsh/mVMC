@@ -111,15 +111,12 @@ int GetInfoOptTrans(FILE *fp, int **Array, double *ArrayPara, int *ArrayOpt, int
 
 int GetInfoTwoBodyG(FILE *fp, int **ArrayIdx, int Nsite, int NArray, char *defname);
 
-int ReadBuffNBodyG(FILE *fp, int *nbody, int *totalFactors,
-                   int *maxN, int nsite, char *defname);
+static int ReadBuffNBody(FILE *fp, int *nbody, int *totalFactors, int *maxN,
+                         int nsite, const char *defname, enum KWIdxInt keyword);
 
 int GetInfoNBodyG(FILE *fp, int *termN, int *termOffset, int **termIdx,
                   int nsite, int nbody, int totalFactors,
                   int maxN, int allowSpinChange, char *defname);
-
-int ReadBuffNBodyInterAll(FILE *fp, int *nbody, int *totalFactors,
-                          int *maxN, int nsite, char *defname);
 
 int GetInfoNBodyInterAll(FILE *fp, int *termN, int *termOffset,
                          int **termIdx, double complex *termCoef,
@@ -975,16 +972,17 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput) {
             break;
 
           case KWNBodyG:
+          case KWNBodyInterAll: {
+            const int interaction = iKWidx == KWNBodyInterAll;
             cerr = "";
-            if (ReadBuffNBodyG(fp,
-                               &bufInt[IdxNNBodyG],
-                               &bufInt[IdxNBodyGTotalFactors],
-                               &bufInt[IdxNBodyGMaxN],
-                               bufInt[IdxNsite],
-                               defname) != 0) {
+            if (ReadBuffNBody(fp, &bufInt[interaction ? IdxNNBodyInterAll : IdxNNBodyG],
+                              &bufInt[interaction ? IdxNBodyInterAllTotalFactors : IdxNBodyGTotalFactors],
+                              &bufInt[interaction ? IdxNBodyInterAllMaxN : IdxNBodyGMaxN],
+                              bufInt[IdxNsite], defname, iKWidx) != 0) {
               info = ReadDefFileError(defname);
             }
             break;
+          }
 
           case KWLattice:
             cerr = fgets(ctmp, sizeof(ctmp) / sizeof(char), fp);
@@ -1032,18 +1030,6 @@ int ReadDefFileNInt(char *xNameListFile, MPI_Comm comm, int createOutput) {
 
           case KWLsInterAll:
             cerr = ReadBuffInt(fp, &bufInt[IdxNLsInterAll]);
-            break;
-
-          case KWNBodyInterAll:
-            cerr = "";
-            if (ReadBuffNBodyInterAll(fp,
-                                      &bufInt[IdxNNBodyInterAll],
-                                      &bufInt[IdxNBodyInterAllTotalFactors],
-                                      &bufInt[IdxNBodyInterAllMaxN],
-                                      bufInt[IdxNsite],
-                                      defname) != 0) {
-              info = ReadDefFileError(defname);
-            }
             break;
 
           case KWOptTrans:
@@ -2355,9 +2341,7 @@ static int ValidateGCAntiHamiltonian(void) {
   int idx;
   for (idx = 0; idx < NTransfer; idx++) {
     const int *row = Transfer[idx];
-    if (!GCAntiSiteSpinValid(row[0], row[1]) ||
-        !GCAntiSiteSpinValid(row[2], row[3]) ||
-        !GCAntiCoefficientFinite(ParaTransfer[idx])) {
+    if (!GCAntiCoefficientFinite(ParaTransfer[idx])) {
       return GCAntiIndexError("Trans", idx + 1);
     }
     if (GCAntiCoefficientNonzero(ParaTransfer[idx]) && row[1] != row[3]) {
@@ -2893,9 +2877,7 @@ int ReadDefFileIdxPara(char *xNameListFile, MPI_Comm comm) {
         }
       }
       for (i = 0; !lsInfo && i < NLsTransfer; ++i) {
-        if (LsTransfer[i][1] < 0 || LsTransfer[i][1] > 1 ||
-            LsTransfer[i][3] < 0 || LsTransfer[i][3] > 1 ||
-            LsTransfer[i][1] != LsTransfer[i][3] ||
+        if (LsTransfer[i][1] != LsTransfer[i][3] ||
             !isfinite(creal(ParaLsTransfer[i])) ||
             cimag(ParaLsTransfer[i]) != 0.0) {
           fprintf(stderr,
@@ -4033,6 +4015,13 @@ int GetTransferInfo(FILE *fp, int **ArrayIdx, double complex *ArrayValue, int Ns
       fprintf(stderr, "Error: Site index is incorrect. \n");
       return 1;
     }
+    /* Trans and LsTrans share the orbital bounds. Spin conservation
+     * depends on the selected Hamiltonian and is checked separately. */
+    if (CheckPairSite(x1, x3, 2) != 0) {
+      fprintf(stderr, "Error in %s: spin index must be 0 or 1 in data row %d.\n",
+              defname, idx + 1);
+      return 1;
+    }
     ArrayIdx[idx][0] = x0;
     ArrayIdx[idx][1] = x1;
     ArrayIdx[idx][2] = x2;
@@ -4543,19 +4532,22 @@ static int ReadProjectionMappings(FILE *fp, int **array, int **arraySgn,
   return info;
 }
 
-static int ReadTransSymParameters(FILE *fp, double complex *arrayPara,
-                                  int nArray, const char *defname) {
+/* Projection weights accept an optional imaginary component. The
+ * optimization table has real coefficients and the same index contract. */
+static int ReadTransformParameters(FILE *fp, double complex *weights, double *opt,
+                                   int nArray, const char *defname) {
+  const char *name = weights ? "projection" : "OptTrans";
   char line[D_CharTmpReadDef];
   unsigned char *seen;
   int row;
 
-  if (fp == NULL || arrayPara == NULL || nArray <= 0) return 1;
+  if (fp == NULL || (weights == NULL) == (opt == NULL) || nArray <= 0) return 1;
   seen = (unsigned char *)calloc((size_t)nArray, sizeof(*seen));
   if (seen == NULL) {
     fprintf(stderr,
-            "Error: failed to allocate projection parameter parser state "
+            "Error: failed to allocate %s parameter parser state "
             "for %s.\n",
-            defname);
+            name, defname);
     return 1;
   }
   for (row = 0; row < nArray; row++) {
@@ -4566,14 +4558,14 @@ static int ReadTransSymParameters(FILE *fp, double complex *arrayPara,
     double imagPart = 0.0;
     if (fgets(line, sizeof(line), fp) == NULL) {
       fprintf(stderr,
-              "Error: missing projection parameter row in %s "
+              "Error: missing %s parameter row in %s "
               "(got %d, expected %d).\n",
-              defname, row, nArray);
+              name, defname, row, nArray);
       free(seen);
       return 1;
     }
-    fields = sscanf(line, "%d %lf %lf %n", &transform, &realPart,
-                    &imagPart, &offset);
+    fields = weights ? sscanf(line, "%d %lf %lf %n", &transform, &realPart,
+                              &imagPart, &offset) : 2;
     if (fields == 2) {
       offset = -1;
       imagPart = 0.0;
@@ -4583,36 +4575,37 @@ static int ReadTransSymParameters(FILE *fp, double complex *arrayPara,
         !LineTailIsWhitespace(line, offset) || !isfinite(realPart) ||
         !isfinite(imagPart)) {
       fprintf(stderr,
-              "Error: malformed projection parameter row in %s: %s",
-              defname, line);
+              "Error: malformed %s parameter row in %s: %s",
+              name, defname, line);
       free(seen);
       return 1;
     }
     if (transform < 0 || transform >= nArray) {
       fprintf(stderr,
-              "Error: projection parameter index out of range in %s "
+              "Error: %s parameter index out of range in %s "
               "(index=%d).\n",
-              defname, transform);
+              name, defname, transform);
       free(seen);
       return 1;
     }
     if (seen[transform] != 0) {
       fprintf(stderr,
-              "Error: duplicate projection parameter index in %s "
+              "Error: duplicate %s parameter index in %s "
               "(index=%d).\n",
-              defname, transform);
+              name, defname, transform);
       free(seen);
       return 1;
     }
     seen[transform] = 1;
-    arrayPara[transform] = realPart + I * imagPart;
+    if (weights) weights[transform] = realPart + I * imagPart;
+    else opt[transform] = realPart;
   }
   for (row = 0; row < nArray; row++) {
     if (seen[row] == 0) {
       fprintf(stderr,
-              "Error: missing projection parameter index in %s "
+              "Error: missing %s parameter index in %s "
               "(index=%d).\n",
-              defname, row);
+              name, defname, row);
       free(seen);
       return 1;
     }
@@ -4628,7 +4621,7 @@ int GetInfoTransSym(FILE *fp, int **Array, int **ArraySgn, int **ArrayInv,
     fprintf(stderr, "Error: invalid TransSym dimensions in %s.\n", defname);
     return 1;
   }
-  if (ReadTransSymParameters(fp, ArrayPara, NArray, defname) != 0) return 1;
+  if (ReadTransformParameters(fp, ArrayPara, NULL, NArray, defname) != 0) return 1;
   return ReadProjectionMappings(fp, Array, ArraySgn, ArrayInv, _APFlag,
                                 Nsite, NArray, defname);
 }
@@ -4746,14 +4739,26 @@ static int IsIgnorableNBodyGLine(const char *line) {
   return (*p == '\0' || *p == '#');
 }
 
-static int ParseNBodyGHeaderCount(const char *line, int *nbody, char *defname) {
+/* Both N-body formats require the entire record to be consumed.
+ * Identify the offending section without echoing an arbitrary input row. */
+static int CheckNBodyRecordEnd(const char *tail, const char *file,
+                               const char *name, const char *section) {
+  while (isspace((unsigned char)*tail)) ++tail;
+  if (!*tail) return 0;
+  fprintf(stderr, "Error in %s (%s %s): extra token.\n", file, name, section);
+  return 1;
+}
+
+static int ParseNBodyHeaderCount(const char *line, int *nbody, const char *defname,
+                                 enum KWIdxInt keyword) {
+  const char *name = cKWListOfFileNameList[keyword];
   const unsigned char *p = (const unsigned char *)line;
   char *endptr;
   long nLong;
 
   while (isspace(*p)) p++;
   if (*p == '\0') {
-    fprintf(stderr, "Error: missing NBodyG header count in %s.\n", defname);
+    fprintf(stderr, "Error: missing %s header count in %s.\n", name, defname);
     return 1;
   }
   while (*p != '\0' && !isspace(*p)) p++;
@@ -4763,12 +4768,10 @@ static int ParseNBodyGHeaderCount(const char *line, int *nbody, char *defname) {
   nLong = strtol((const char *)p, &endptr, 10);
   if ((const char *)p == endptr || errno != 0 ||
       nLong < 0 || nLong > INT_MAX) {
-    fprintf(stderr, "Error: NNBodyG must be non-negative in %s: %s", defname, line);
+    fprintf(stderr, "Error: N%s must be non-negative in %s: %s", name, defname, line);
     return 1;
   }
-  while (isspace((unsigned char)*endptr)) endptr++;
-  if (*endptr != '\0') {
-    fprintf(stderr, "Error: extra token in NBodyG header in %s: %s", defname, line);
+  if (CheckNBodyRecordEnd(endptr, defname, name, "header")) {
     return 1;
   }
 
@@ -4776,7 +4779,9 @@ static int ParseNBodyGHeaderCount(const char *line, int *nbody, char *defname) {
   return 0;
 }
 
-static int ReadNBodyGHeader(FILE *fp, int *nbody, char *defname) {
+static int ReadNBodyHeader(FILE *fp, int *nbody, const char *defname,
+                           enum KWIdxInt keyword) {
+  const char *name = cKWListOfFileNameList[keyword];
   char *line = NULL;
   size_t cap = 0;
   int i;
@@ -4785,16 +4790,16 @@ static int ReadNBodyGHeader(FILE *fp, int *nbody, char *defname) {
   for (i = 0; i < IgnoreLinesInDef; i++) {
     int status = ReadNBodyGLine(fp, &line, &cap);
     if (status < 0) {
-      fprintf(stderr, "Error: failed to read NBodyG header in %s.\n", defname);
+      fprintf(stderr, "Error: failed to read %s header in %s.\n", name, defname);
       free(line);
       return 1;
     }
     if (status == 0) {
-      fprintf(stderr, "Error: incomplete NBodyG header in %s.\n", defname);
+      fprintf(stderr, "Error: incomplete %s header in %s.\n", name, defname);
       free(line);
       return 1;
     }
-    if (i == 1 && ParseNBodyGHeaderCount(line, nbody, defname) != 0) {
+    if (i == 1 && ParseNBodyHeaderCount(line, nbody, defname, keyword) != 0) {
       free(line);
       return 1;
     }
@@ -4804,9 +4809,10 @@ static int ReadNBodyGHeader(FILE *fp, int *nbody, char *defname) {
   return 0;
 }
 
-static int ValidateNBodyGFactors(int n, int *values, int nsite,
-                                 int checkSpinChange, int allowSpinChange,
-                                 char *defname) {
+static int ValidateNBodyFactors(int n, const int *values, int nsite,
+                                int allowSpinChange, const char *defname,
+                                enum KWIdxInt keyword) {
+  const char *name = cKWListOfFileNameList[keyword];
   int k;
   for (k = 0; k < n; k++) {
     const int siteOut = values[4*k + 0];
@@ -4816,64 +4822,62 @@ static int ValidateNBodyGFactors(int n, int *values, int nsite,
 
     if (CheckPairSite(siteOut, siteIn, nsite) != 0) {
       fprintf(stderr,
-              "Error: site index of NBodyG is incorrect in %s "
+              "Error: site index of %s is incorrect in %s "
               "(site_out=%d, site_in=%d, Nsite=%d).\n",
-              defname, siteOut, siteIn, nsite);
+              name, defname, siteOut, siteIn, nsite);
       return 1;
     }
-    if (spinOut < 0 || spinOut > 1 || spinIn < 0 || spinIn > 1) {
+    if (CheckPairSite(spinOut, spinIn, 2) != 0) {
       fprintf(stderr,
-              "Error: spin index of NBodyG is incorrect in %s "
+              "Error: spin index of %s is incorrect in %s "
               "(spin_out=%d, spin_in=%d).\n",
-              defname, spinOut, spinIn);
+              name, defname, spinOut, spinIn);
       return 1;
     }
-    if (checkSpinChange && !allowSpinChange && spinOut != spinIn) {
+    if (!allowSpinChange && spinOut != spinIn) {
       fprintf(stderr,
-              "Error: spin-changing NBodyG factor requires orbital-general "
+              "Error: spin-changing %s factor requires orbital-general "
               "mode in %s (spin_out=%d, spin_in=%d).\n",
-              defname, spinOut, spinIn);
+              name, defname, spinOut, spinIn);
       return 1;
     }
   }
   return 0;
 }
 
-static int ParseNBodyGTermLine(const char *line, int nsite,
-                               int checkSpinChange, int allowSpinChange,
-                               int *nOut, int **valuesOut,
-                               char *defname) {
-  char *endptr;
+/* NBodyInterAll appends one complex coefficient to the same list of
+ * creation/annihilation pairs used by NBodyG. Check it on both passes. */
+static int ParseNBodyTermLine(const char *line, int nsite, int allowSpinChange,
+                              int *nOut, int **valuesOut, double complex *coefOut,
+                              const char *defname, enum KWIdxInt keyword) {
+  const char *name = cKWListOfFileNameList[keyword];
   const char *p = line;
+  char *endptr;
   long nLong;
-  int n;
-  int k;
-  int *values = NULL;
+  int n, k;
+  int *values;
+  double coeff[2];
 
-  while (isspace((unsigned char)*p)) p++;
   errno = 0;
   nLong = strtol(p, &endptr, 10);
-  if (p == endptr || errno != 0 || nLong < 1 ||
-      nLong > INT_MAX / 4) {
-    fprintf(stderr, "Error: invalid NBodyG term order in %s: %s", defname, line);
+  if (p == endptr || errno != 0 || nLong < 1 || nLong > INT_MAX / 4) {
+    fprintf(stderr, "Error: invalid %s term order in %s: %s", name, defname, line);
     return 1;
   }
   n = (int)nLong;
   p = endptr;
-
   values = (int *)malloc(sizeof(int) * 4 * (size_t)n);
   if (values == NULL) {
-    fprintf(stderr, "Error: memory allocation failed in NBodyG parser.\n");
+    fprintf(stderr, "Error: memory allocation failed in %s parser.\n", name);
     return 1;
   }
 
   for (k = 0; k < 4*n; k++) {
     long v;
-    while (isspace((unsigned char)*p)) p++;
     errno = 0;
     v = strtol(p, &endptr, 10);
     if (p == endptr || errno != 0 || v < INT_MIN || v > INT_MAX) {
-      fprintf(stderr, "Error: malformed NBodyG term in %s: %s", defname, line);
+      fprintf(stderr, "Error: malformed %s term in %s: %s", name, defname, line);
       free(values);
       return 1;
     }
@@ -4881,556 +4885,140 @@ static int ParseNBodyGTermLine(const char *line, int nsite,
     p = endptr;
   }
 
-  while (isspace((unsigned char)*p)) p++;
-  if (*p != '\0') {
-    fprintf(stderr, "Error: extra token in NBodyG term in %s: %s", defname, line);
-    free(values);
-    return 1;
+  if (keyword == KWNBodyInterAll) {
+    for (k = 0; k < 2; ++k) {
+      errno = 0;
+      coeff[k] = strtod(p, &endptr);
+      if (p == endptr || errno != 0 || !isfinite(coeff[k])) {
+        fprintf(stderr, "Error: invalid %s coefficient in %s: %s", name, defname, line);
+        free(values);
+        return 1;
+      }
+      p = endptr;
+    }
   }
 
-  if (ValidateNBodyGFactors(n, values, nsite,
-                            checkSpinChange, allowSpinChange,
-                            defname) != 0) {
+  if (CheckNBodyRecordEnd(p, defname, name, "term") ||
+      ValidateNBodyFactors(n, values, nsite, allowSpinChange, defname, keyword)) {
     free(values);
     return 1;
   }
 
   *nOut = n;
   *valuesOut = values;
+  if (keyword == KWNBodyInterAll) *coefOut = coeff[0] + I * coeff[1];
   return 0;
 }
 
-int ReadBuffNBodyG(FILE *fp, int *nbody, int *totalFactors,
-                   int *maxN, int nsite, char *defname) {
+typedef struct {
+  int *order;
+  int *offset;
+  int **indices;
+  double complex *coefficients;
+  int allowSpinChange;
+} NBodyOutput;
+
+/* The sizing pass has no output arrays. The storage pass must fit the
+ * original allocation and reproduce all three counts, even for zero terms. */
+static int ReadNBodyTerms(FILE *fp, enum KWIdxInt keyword, int nsite, int nbody,
+                          int *totalFactors, int *maxN, const NBodyOutput *out,
+                          const char *defname) {
+  const char *name = cKWListOfFileNameList[keyword];
+  const int limit = out ? *totalFactors : (keyword == KWNBodyInterAll ? INT_MAX / 4 : INT_MAX);
   char *line = NULL;
   size_t cap = 0;
-  int headerN = 0;
-  int count = 0;
-  int total = 0;
-  int maxSeen = 0;
+  int count = 0, offset = 0, maxSeen = 0;
   int status;
   int info = 0;
 
-  *nbody = 0;
-  *totalFactors = 0;
-  *maxN = 0;
-
-  if (ReadNBodyGHeader(fp, &headerN, defname) != 0) return 1;
-
   while ((status = ReadNBodyGLine(fp, &line, &cap)) > 0) {
-    int n = 0;
-    int *values = NULL;
-
+    int n, k;
+    int *values;
+    double complex coef = 0.0;
     if (IsIgnorableNBodyGLine(line)) continue;
-    if (count >= headerN) {
-      fprintf(stderr, "Error: too many NBodyG terms in %s.\n", defname);
+    if (count >= nbody) {
+      fprintf(stderr, "Error: too many %s terms in %s.\n", name, defname);
       info = 1;
       break;
     }
-    if (ParseNBodyGTermLine(line, nsite, 0, 1, &n, &values, defname) != 0) {
+    if (ParseNBodyTermLine(line, nsite, !out || out->allowSpinChange,
+                           &n, &values, &coef, defname, keyword)) {
       info = 1;
       break;
     }
-    if (total > INT_MAX - n) {
-      fprintf(stderr, "Error: NBodyG factor count is too large in %s.\n", defname);
+    if (n > limit - offset) {
+      fprintf(stderr, "Error: %s factor count %s in %s.\n",
+              name, out ? "changed" : "is too large", defname);
       free(values);
       info = 1;
       break;
     }
-    total += n;
+
+    if (out) {
+      out->order[count] = n;
+      out->offset[count] = offset;
+      if (keyword == KWNBodyInterAll) out->coefficients[count] = coef;
+      for (k = 0; k < n; k++)
+        memcpy(out->indices[offset + k], values + 4*k, 4 * sizeof(*values));
+    }
+    offset += n;
     if (n > maxSeen) maxSeen = n;
     count++;
     free(values);
   }
-
-  if (status < 0) {
-    fprintf(stderr, "Error: failed to read NBodyG terms in %s.\n", defname);
-    info = 1;
-  }
   free(line);
-
-  if (info == 0 && count != headerN) {
-    fprintf(stderr,
-            "Error: NBodyG term count mismatch in %s "
-            "(header=%d, data=%d).\n",
-            defname, headerN, count);
-    info = 1;
+  if (status < 0) {
+    fprintf(stderr, "Error: failed to read %s terms in %s.\n", name, defname);
+    return 1;
   }
-  if (info != 0) return 1;
+  if (info) return 1;
+  if (!out) {
+    if (count != nbody) {
+      fprintf(stderr, "Error: %s term count mismatch in %s (header=%d, data=%d).\n",
+              name, defname, nbody, count);
+      return 1;
+    }
+    *totalFactors = offset;
+    *maxN = maxSeen;
+  } else if (count != nbody || offset != *totalFactors || maxSeen != *maxN) {
+    fprintf(stderr, "Error: %s size mismatch in %s "
+            "(terms=%d/%d, factors=%d/%d, maxN=%d/%d).\n",
+            name, defname, count, nbody, offset, *totalFactors, maxSeen, *maxN);
+    return 1;
+  }
+  return 0;
+}
 
+static int ReadBuffNBody(FILE *fp, int *nbody, int *totalFactors, int *maxN,
+                         int nsite, const char *defname, enum KWIdxInt keyword) {
+  int headerN = 0;
+  *nbody = 0;
+  *totalFactors = 0;
+  *maxN = 0;
+
+  if (ReadNBodyHeader(fp, &headerN, defname, keyword)) return 1;
+  if (keyword == KWNBodyInterAll && headerN > INT_MAX / 2) {
+    fprintf(stderr, "Error: NNBodyInterAll is too large in %s.\n", defname);
+    return 1;
+  }
+  if (ReadNBodyTerms(fp, keyword, nsite, headerN, totalFactors, maxN, NULL, defname)) return 1;
   *nbody = headerN;
-  *totalFactors = total;
-  *maxN = maxSeen;
   return 0;
 }
 
 int GetInfoNBodyG(FILE *fp, int *termN, int *termOffset, int **termIdx,
                   int nsite, int nbody, int totalFactors,
                   int maxN, int allowSpinChange, char *defname) {
-  char *line = NULL;
-  size_t cap = 0;
-  int count = 0;
-  int offset = 0;
-  int maxSeen = 0;
-  int status;
-  int info = 0;
-
-  while ((status = ReadNBodyGLine(fp, &line, &cap)) > 0) {
-    int n = 0;
-    int *values = NULL;
-    int k;
-
-    if (IsIgnorableNBodyGLine(line)) continue;
-    if (count >= nbody) {
-      fprintf(stderr, "Error: too many NBodyG terms in %s.\n", defname);
-      info = 1;
-      break;
-    }
-    if (ParseNBodyGTermLine(line, nsite, 1, allowSpinChange,
-                            &n, &values, defname) != 0) {
-      info = 1;
-      break;
-    }
-    if (offset > totalFactors - n) {
-      fprintf(stderr, "Error: NBodyG factor count changed in %s.\n", defname);
-      free(values);
-      info = 1;
-      break;
-    }
-
-    termN[count] = n;
-    termOffset[count] = offset;
-    for (k = 0; k < n; k++) {
-      termIdx[offset + k][0] = values[4*k + 0];
-      termIdx[offset + k][1] = values[4*k + 1];
-      termIdx[offset + k][2] = values[4*k + 2];
-      termIdx[offset + k][3] = values[4*k + 3];
-    }
-    offset += n;
-    if (n > maxSeen) maxSeen = n;
-    count++;
-    free(values);
-  }
-
-  if (status < 0) {
-    fprintf(stderr, "Error: failed to read NBodyG terms in %s.\n", defname);
-    info = 1;
-  }
-  free(line);
-
-  if (info == 0 &&
-      (count != nbody || offset != totalFactors || maxSeen != maxN)) {
-    fprintf(stderr,
-            "Error: NBodyG size mismatch in %s "
-            "(terms=%d/%d, factors=%d/%d, maxN=%d/%d).\n",
-            defname, count, nbody, offset, totalFactors, maxSeen, maxN);
-    info = 1;
-  }
-
-  return info;
-}
-
-static int ParseNBodyInterAllHeaderCount(const char *line, int *nbody,
-                                         char *defname) {
-  const unsigned char *p = (const unsigned char *)line;
-  char *endptr;
-  long nLong;
-
-  while (isspace(*p)) p++;
-  if (*p == '\0') {
-    fprintf(stderr, "Error: missing NBodyInterAll header count in %s.\n", defname);
-    return 1;
-  }
-  while (*p != '\0' && !isspace(*p)) p++;
-  while (isspace(*p)) p++;
-
-  errno = 0;
-  nLong = strtol((const char *)p, &endptr, 10);
-  if ((const char *)p == endptr || errno != 0 ||
-      nLong < 0 || nLong > INT_MAX) {
-    fprintf(stderr, "Error: NNBodyInterAll must be non-negative in %s: %s",
-            defname, line);
-    return 1;
-  }
-  while (isspace((unsigned char)*endptr)) endptr++;
-  if (*endptr != '\0') {
-    fprintf(stderr, "Error: extra token in NBodyInterAll header in %s: %s",
-            defname, line);
-    return 1;
-  }
-
-  *nbody = (int)nLong;
-  return 0;
-}
-
-static int ReadNBodyInterAllHeader(FILE *fp, int *nbody, char *defname) {
-  char *line = NULL;
-  size_t cap = 0;
-  int i;
-
-  *nbody = 0;
-  for (i = 0; i < IgnoreLinesInDef; i++) {
-    int status = ReadNBodyGLine(fp, &line, &cap);
-    if (status < 0) {
-      fprintf(stderr, "Error: failed to read NBodyInterAll header in %s.\n",
-              defname);
-      free(line);
-      return 1;
-    }
-    if (status == 0) {
-      fprintf(stderr, "Error: incomplete NBodyInterAll header in %s.\n",
-              defname);
-      free(line);
-      return 1;
-    }
-    if (i == 1 &&
-        ParseNBodyInterAllHeaderCount(line, nbody, defname) != 0) {
-      free(line);
-      return 1;
-    }
-  }
-
-  free(line);
-  return 0;
-}
-
-static int ValidateNBodyInterAllFactors(int n, int *values, int nsite,
-                                        int checkSpinChange,
-                                        int allowSpinChange,
-                                        char *defname) {
-  int k;
-  for (k = 0; k < n; k++) {
-    const int siteOut = values[4*k + 0];
-    const int spinOut = values[4*k + 1];
-    const int siteIn  = values[4*k + 2];
-    const int spinIn  = values[4*k + 3];
-
-    if (CheckPairSite(siteOut, siteIn, nsite) != 0) {
-      fprintf(stderr,
-              "Error: site index of NBodyInterAll is incorrect in %s "
-              "(site_out=%d, site_in=%d, Nsite=%d).\n",
-              defname, siteOut, siteIn, nsite);
-      return 1;
-    }
-    if (spinOut < 0 || spinOut > 1 || spinIn < 0 || spinIn > 1) {
-      fprintf(stderr,
-              "Error: spin index of NBodyInterAll is incorrect in %s "
-              "(spin_out=%d, spin_in=%d).\n",
-              defname, spinOut, spinIn);
-      return 1;
-    }
-    if (checkSpinChange && !allowSpinChange && spinOut != spinIn) {
-      fprintf(stderr,
-              "Error: spin-changing NBodyInterAll factor requires "
-              "orbital-general mode in %s (spin_out=%d, spin_in=%d).\n",
-              defname, spinOut, spinIn);
-      return 1;
-    }
-  }
-  return 0;
-}
-
-static int ParseNBodyInterAllTermLine(const char *line, int nsite,
-                                      int checkSpinChange,
-                                      int allowSpinChange, int *nOut,
-                                      int **valuesOut,
-                                      double complex *coefOut,
-                                      char *defname) {
-  char *endptr;
-  const char *p = line;
-  long nLong;
-  int n;
-  int k;
-  int *values = NULL;
-  double dReValue;
-  double dImValue;
-
-  while (isspace((unsigned char)*p)) p++;
-  errno = 0;
-  nLong = strtol(p, &endptr, 10);
-  if (p == endptr || errno != 0 || nLong < 1 ||
-      nLong > INT_MAX / 4) {
-    fprintf(stderr, "Error: invalid NBodyInterAll term order in %s: %s",
-            defname, line);
-    return 1;
-  }
-  n = (int)nLong;
-  p = endptr;
-
-  values = (int *)malloc(sizeof(int) * 4 * (size_t)n);
-  if (values == NULL) {
-    fprintf(stderr, "Error: memory allocation failed in NBodyInterAll parser.\n");
-    return 1;
-  }
-
-  for (k = 0; k < 4*n; k++) {
-    long v;
-    while (isspace((unsigned char)*p)) p++;
-    errno = 0;
-    v = strtol(p, &endptr, 10);
-    if (p == endptr || errno != 0 || v < INT_MIN || v > INT_MAX) {
-      fprintf(stderr, "Error: malformed NBodyInterAll term in %s: %s",
-              defname, line);
-      free(values);
-      return 1;
-    }
-    values[k] = (int)v;
-    p = endptr;
-  }
-
-  while (isspace((unsigned char)*p)) p++;
-  errno = 0;
-  dReValue = strtod(p, &endptr);
-  if (p == endptr || errno != 0 || !isfinite(dReValue)) {
-    fprintf(stderr, "Error: invalid NBodyInterAll coefficient in %s: %s",
-            defname, line);
-    free(values);
-    return 1;
-  }
-  p = endptr;
-
-  while (isspace((unsigned char)*p)) p++;
-  errno = 0;
-  dImValue = strtod(p, &endptr);
-  if (p == endptr || errno != 0 || !isfinite(dImValue)) {
-    fprintf(stderr, "Error: invalid NBodyInterAll coefficient in %s: %s",
-            defname, line);
-    free(values);
-    return 1;
-  }
-  p = endptr;
-
-  while (isspace((unsigned char)*p)) p++;
-  if (*p != '\0') {
-    fprintf(stderr, "Error: extra token in NBodyInterAll term in %s: %s",
-            defname, line);
-    free(values);
-    return 1;
-  }
-
-  if (ValidateNBodyInterAllFactors(n, values, nsite,
-                                   checkSpinChange, allowSpinChange,
-                                   defname) != 0) {
-    free(values);
-    return 1;
-  }
-
-  *nOut = n;
-  *valuesOut = values;
-  *coefOut = dReValue + I * dImValue;
-  return 0;
-}
-
-int ReadBuffNBodyInterAll(FILE *fp, int *nbody, int *totalFactors,
-                          int *maxN, int nsite, char *defname) {
-  char *line = NULL;
-  size_t cap = 0;
-  int headerN = 0;
-  int count = 0;
-  int total = 0;
-  int maxSeen = 0;
-  int status;
-  int info = 0;
-
-  *nbody = 0;
-  *totalFactors = 0;
-  *maxN = 0;
-
-  if (ReadNBodyInterAllHeader(fp, &headerN, defname) != 0) return 1;
-  if (headerN > INT_MAX / 2) {
-    fprintf(stderr, "Error: NNBodyInterAll is too large in %s.\n", defname);
-    return 1;
-  }
-
-  while ((status = ReadNBodyGLine(fp, &line, &cap)) > 0) {
-    int n = 0;
-    int *values = NULL;
-    double complex coef;
-
-    if (IsIgnorableNBodyGLine(line)) continue;
-    if (count >= headerN) {
-      fprintf(stderr, "Error: too many NBodyInterAll terms in %s.\n", defname);
-      info = 1;
-      break;
-    }
-    if (ParseNBodyInterAllTermLine(line, nsite, 0, 1,
-                                   &n, &values, &coef, defname) != 0) {
-      info = 1;
-      break;
-    }
-    if (total > INT_MAX - n || total + n > INT_MAX / 4) {
-      fprintf(stderr,
-              "Error: NBodyInterAll factor count is too large in %s.\n",
-              defname);
-      free(values);
-      info = 1;
-      break;
-    }
-    total += n;
-    if (n > maxSeen) maxSeen = n;
-    count++;
-    free(values);
-  }
-
-  if (status < 0) {
-    fprintf(stderr, "Error: failed to read NBodyInterAll terms in %s.\n",
-            defname);
-    info = 1;
-  }
-  free(line);
-
-  if (info == 0 && count != headerN) {
-    fprintf(stderr,
-            "Error: NBodyInterAll term count mismatch in %s "
-            "(header=%d, data=%d).\n",
-            defname, headerN, count);
-    info = 1;
-  }
-  if (info != 0) return 1;
-
-  *nbody = headerN;
-  *totalFactors = total;
-  *maxN = maxSeen;
-  return 0;
+  const NBodyOutput out = {termN, termOffset, termIdx, NULL, allowSpinChange};
+  return ReadNBodyTerms(fp, KWNBodyG, nsite, nbody, &totalFactors, &maxN, &out, defname);
 }
 
 int GetInfoNBodyInterAll(FILE *fp, int *termN, int *termOffset,
                          int **termIdx, double complex *termCoef,
                          int nsite, int nbody, int totalFactors,
                          int maxN, int allowSpinChange, char *defname) {
-  char *line = NULL;
-  size_t cap = 0;
-  int count = 0;
-  int offset = 0;
-  int maxSeen = 0;
-  int status;
-  int info = 0;
-
-  while ((status = ReadNBodyGLine(fp, &line, &cap)) > 0) {
-    int n = 0;
-    int *values = NULL;
-    double complex coef;
-    int k;
-
-    if (IsIgnorableNBodyGLine(line)) continue;
-    if (count >= nbody) {
-      fprintf(stderr, "Error: too many NBodyInterAll terms in %s.\n", defname);
-      info = 1;
-      break;
-    }
-    if (ParseNBodyInterAllTermLine(line, nsite, 1, allowSpinChange,
-                                   &n, &values, &coef, defname) != 0) {
-      info = 1;
-      break;
-    }
-    if (offset > totalFactors - n) {
-      fprintf(stderr,
-              "Error: NBodyInterAll factor count changed in %s.\n",
-              defname);
-      free(values);
-      info = 1;
-      break;
-    }
-
-    termN[count] = n;
-    termOffset[count] = offset;
-    termCoef[count] = coef;
-    for (k = 0; k < n; k++) {
-      termIdx[offset + k][0] = values[4*k + 0];
-      termIdx[offset + k][1] = values[4*k + 1];
-      termIdx[offset + k][2] = values[4*k + 2];
-      termIdx[offset + k][3] = values[4*k + 3];
-    }
-    offset += n;
-    if (n > maxSeen) maxSeen = n;
-    count++;
-    free(values);
-  }
-
-  if (status < 0) {
-    fprintf(stderr, "Error: failed to read NBodyInterAll terms in %s.\n",
-            defname);
-    info = 1;
-  }
-  free(line);
-
-  if (info == 0 &&
-      (count != nbody || offset != totalFactors || maxSeen != maxN)) {
-    fprintf(stderr,
-            "Error: NBodyInterAll size mismatch in %s "
-            "(terms=%d/%d, factors=%d/%d, maxN=%d/%d).\n",
-            defname, count, nbody, offset, totalFactors, maxSeen, maxN);
-    info = 1;
-  }
-
-  return info;
-}
-
-static int ReadOptTransParameters(FILE *fp, double *arrayPara, int nArray,
-                                  const char *defname) {
-  char line[D_CharTmpReadDef];
-  unsigned char *seen;
-  int row;
-
-  if (fp == NULL || arrayPara == NULL || nArray <= 0) return 1;
-  seen = (unsigned char *)calloc((size_t)nArray, sizeof(*seen));
-  if (seen == NULL) {
-    fprintf(stderr,
-            "Error: failed to allocate OptTrans parameter parser state "
-            "for %s.\n",
-            defname);
-    return 1;
-  }
-  for (row = 0; row < nArray; row++) {
-    int transform = 0;
-    int offset = -1;
-    double value = 0.0;
-    if (fgets(line, sizeof(line), fp) == NULL) {
-      fprintf(stderr,
-              "Error: missing OptTrans parameter row in %s "
-              "(got %d, expected %d).\n",
-              defname, row, nArray);
-      free(seen);
-      return 1;
-    }
-    if (sscanf(line, "%d %lf %n", &transform, &value, &offset) != 2 ||
-        !LineTailIsWhitespace(line, offset) || !isfinite(value)) {
-      fprintf(stderr, "Error: malformed OptTrans parameter row in %s: %s",
-              defname, line);
-      free(seen);
-      return 1;
-    }
-    if (transform < 0 || transform >= nArray) {
-      fprintf(stderr,
-              "Error: OptTrans parameter index out of range in %s "
-              "(index=%d).\n",
-              defname, transform);
-      free(seen);
-      return 1;
-    }
-    if (seen[transform] != 0) {
-      fprintf(stderr,
-              "Error: duplicate OptTrans parameter index in %s "
-              "(index=%d).\n",
-              defname, transform);
-      free(seen);
-      return 1;
-    }
-    seen[transform] = 1;
-    arrayPara[transform] = value;
-  }
-  for (row = 0; row < nArray; row++) {
-    if (seen[row] == 0) {
-      fprintf(stderr,
-              "Error: missing OptTrans parameter index in %s "
-              "(index=%d).\n",
-              defname, row);
-      free(seen);
-      return 1;
-    }
-  }
-  free(seen);
-  return 0;
+  const NBodyOutput out = {termN, termOffset, termIdx, termCoef, allowSpinChange};
+  return ReadNBodyTerms(fp, KWNBodyInterAll, nsite, nbody, &totalFactors, &maxN, &out, defname);
 }
 
 int GetInfoOptTrans(FILE *fp, int **Array, double *ArrayPara,
@@ -5443,7 +5031,7 @@ int GetInfoOptTrans(FILE *fp, int **Array, double *ArrayPara,
     fprintf(stderr, "Error: invalid OptTrans dimensions in %s.\n", defname);
     return 1;
   }
-  if (ReadOptTransParameters(fp, ArrayPara, NArray, defname) != 0) return 1;
+  if (ReadTransformParameters(fp, NULL, ArrayPara, NArray, defname) != 0) return 1;
   if (ReadProjectionMappings(fp, Array, ArraySgn, NULL, _APFlag, Nsite,
                              NArray, defname) != 0) {
     return 1;

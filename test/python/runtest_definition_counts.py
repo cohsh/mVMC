@@ -163,10 +163,13 @@ def check(root, command):
 
     extra = "more than the declared"
     bad_row = "missing or malformed data row"
+    bad_spin = "spin index must be 0 or 1 in data row 1"
     bad_count = "expected initial-parameter header count {}, got {}"
     cases = [
         ("trailing-blank", "Trans", 1, [transfer, ""], extra),
         ("short-row", "Trans", 1, ["0 0 1 0 1"], bad_row),
+        ("trans-spin-out", "Trans", 1, ["0 -1 1 0 1 0"], bad_spin),
+        ("trans-spin-in", "Trans", 1, ["0 0 1 2 0 0"], bad_spin),
         ("zero-with-data", "CoulombIntra", 0, ["0 1"], extra),
         ("extra-pair", "PairHop", 1, ["0 1 1"] * 2, extra),
         ("missing-pair", "CoulombInter", 1, [], bad_row),
@@ -175,6 +178,8 @@ def check(root, command):
         ("extra-two-body", "TwoBodyG", 1, [product] * 2, extra),
         ("extra-indirect", "TwoBodyGEx", 1, [product] * 2, extra),
         ("extra-ls-transfer", "LsTrans", 1, [transfer] * 2, extra),
+        ("ls-spin-out", "LsTrans", 1, ["0 2 1 1 1 0"], bad_spin),
+        ("ls-spin-in", "LsTrans", 1, ["0 1 1 -1 1 0"], bad_spin),
         ("extra-ls-interaction", "LsInterAll", 1, [product + " 1 0", ""], extra),
         ("negative-orbital", "InOrbital", -1, [], bad_count.format(16, -1)),
         ("empty-orbital", "InOrbital", 0, [], bad_count.format(16, 0)),
