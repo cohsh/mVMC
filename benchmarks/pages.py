@@ -269,7 +269,8 @@ def site_comparison(suites):
         parts.append(scatter([point for _, point in ordered if point]))
         parts.append(comparison_table([line for line, _ in ordered]))
     if slow_inputs:
-        notes["Slower"].append(f"input generation ({slow_inputs} comparisons)")
+        unit = "comparison" if slow_inputs == 1 else "comparisons"
+        notes["Slower"].append(f"input generation ({slow_inputs} {unit})")
     if notes:
         parts.append(" ".join(f"**{label}** — {', '.join(items)}." for label, items in notes.items()))
     parts.append("[All cases, input timings and open checks](BENCHMARKS.md)")

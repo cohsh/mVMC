@@ -1,5 +1,55 @@
 # Changelog
 
+## Third stable update to the C solver (2026-12-29)
+
+This unofficial fork retains the upstream mVMC 1.5.0 version number.
+The [previous stable revision](https://github.com/cohsh/mVMC/commit/2874adf60fb6029391075698ef1c6e501333c302)
+and the [tested solver](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1)
+identify the two releases for reproducible comparisons.
+
+### Changes affecting calculations
+
+- SR-CG uses full-width matrix products by default. Automatic panel
+  selection in development builds could change the CG stopping iteration
+  and subsequent optimization trajectory. Leave `MVMC_CG_PANELS` unset for
+  the stable behavior. Setting it to `1` enables a single-rank experiment
+  that can still reproduce the discrepancy.
+- Ordinary serial real SR reuses measurements of identical ordered
+  configurations within an optimization step. Each visit retains its
+  statistical weight. Set `MVMC_REUSE_MEASUREMENT=0` to recompute each visit.
+- Accepted single-electron updates accumulate adjacent inverse rows in
+  order. Full skew factorizations gather only the upper triangle. These
+  changes share the real and complex update paths.
+
+### Optional methods
+
+- [Sample-space SR](benchmarks/README.md#stored-sr-columns) now handles
+  complex states and independent MPI chains in eligible canonical runs
+  with stored derivatives and `NSplitSize=1`. Complex samples contribute
+  two real columns. The input still selects the default solver.
+  `MVMC_SR_SOLVER=auto` enables cost-based selection and residual checks.
+- [Fixed-state measurements](benchmarks/README.md#streaming-diagnostics)
+  can reuse checked sampler inverses. The optional
+  [Green-function products](benchmarks/README.md#all-site-spin-correlations)
+  share contractions across many operators on real states.
+- [CUDA pair inversion](benchmarks/README.md#cuda-measurement-diagnostics)
+  remains experimental. It requires a CUDA build and explicit activation.
+  The CPU release tests do not establish device performance.
+
+### Verification and limits
+
+- The serial build passed all 1,293 enabled CPU tests. The MPI build
+  passed all 1,962 after isolating the runtime directories of concurrent
+  tests. Each included six long statistical cases with eight seeds per
+  case. All 61 observable checks per build passed the simultaneous bounds.
+- The [fixed comparisons](BENCHMARKS.md) include 17 model workloads.
+  The default 6×6 and 8×8 Hubbard SR-CG runs matched upstream in iteration
+  counts, energies, parameter histories and sampling counters with both
+  OpenBLAS and MKL. Fixed step counts do not establish convergence.
+- Upstream initialization failed for the two partially singular projected
+  dimers. No speedup is reported for those cases. MPI scaling remains
+  unmeasured because the upstream launch could not be verified.
+
 ## Second stable update to the C solver (2026-12-28)
 
 The fork retains the upstream mVMC 1.5.0 version number. The

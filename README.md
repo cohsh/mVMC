@@ -6,6 +6,10 @@ A numerical solver package for a wide range of quantum lattice models based on m
 
 ## Using this fork
 
+See the [third stable update](CHANGELOG.md#third-stable-update-to-the-c-solver-2026-12-29)
+for SR-CG reproducibility, measurement reuse and the CPU validation results.
+For comparisons with upstream, leave `MVMC_CG_PANELS` unset.
+
 The default branch, `main`, contains the stable version. The `develop` branch
 collects changes to the C solver, regression tests and research tools. Cite
 the exact revision and build settings when reporting numerical results.

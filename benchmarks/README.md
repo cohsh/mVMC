@@ -258,6 +258,14 @@ Both fork revisions matched upstream in that control. The original record
 remains invalid. The fixed-state measurement uses no SR solve and passed
 its separate checks of moments, density and Green functions.
 
+The corrected default matched upstream in the
+[OpenBLAS](../docs/data/2026-12-29-large-e095fddd2d3b6125.json) and
+[MKL](../docs/data/2026-12-29-large-d32cedfb824a13ee.json) repeats.
+All seven paired trajectories per environment, including warmup, agreed
+on the CG iteration counts, energy records, parameters and sampling
+counters. The three optimization steps test numerical reproducibility.
+They do not establish convergence.
+
 ### Streaming diagnostics
 
 Serial real SR automatically reuses the overlap, local energy and logarithmic

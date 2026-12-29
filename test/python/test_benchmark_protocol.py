@@ -335,6 +335,7 @@ class Protocol(BenchmarkCase):
         self.assertIn("Not comparable", page)
         self.assertIn("Hubbard dimer singular", page)
         self.assertIn("Hubbard BackFlow complex (0.990×)", page)
+        self.assertIn("input generation (1 comparison)", page)
         self.assertNotIn("generate-example", page)
         self.assertNotIn("Heisenberg-4×4", page)
         self.assertNotIn("<svg", site_comparison([large]))
