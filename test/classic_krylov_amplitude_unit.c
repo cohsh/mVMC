@@ -149,6 +149,18 @@ static void test_matrix_helper(void) {
   CHECK(memcmp(complex_slater, complex_original,
                sizeof(complex_slater)) == 0,
         "complex matrix helper leaves source unchanged");
+  const int spins[2] = {0, 1};
+  int scratch[3] = {-1, -1, -1};
+  double upper[4] = {99, 99, 99, 99};
+  CHECK(mvmc_gather_projection_matrix(2, 2, ele_idx, spins, real_slater, upper,
+                                      NULL, NULL, scratch) == MVMC_PFAFFIAN_STATUS_OK,
+        "upper projection with explicit spins");
+  CHECK(upper[0] == real_matrix[0] && upper[2] == real_matrix[2] &&
+            upper[3] == real_matrix[3] && upper[1] == 99 && scratch[2] == -1,
+        "factorization input touches only the upper triangle and its workspace");
+  CHECK(mvmc_gather_projection_matrix(2, 2, invalid_idx, NULL, real_slater, upper,
+                                      NULL, NULL, scratch) == MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT,
+        "upper projection validates all occupied orbitals");
   CHECK(mvmc_classic_pfaffian_build_real_matrix(
             real_slater, 0, 2, ele_idx, real_matrix) ==
             MVMC_PFAFFIAN_STATUS_INVALID_ARGUMENT,

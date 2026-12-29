@@ -21,7 +21,14 @@ static inline int mvmc_occupied_orbital(int i, int sites, int half, const int *i
   return idx[i] + sites * (spin ? spin[i] : i >= half);
 }
 
-/* Supply exactly one typed input/output pair. Explicit spins are optional. */
+/* Supply exactly one typed input/output pair. Explicit spins are optional.
+ * With nsize integers of scratch, gather only the upper triangle for SKTRF.
+ * A null workspace requests the complete matrix. */
+MVMCPfaffianStatus mvmc_gather_projection_matrix(
+    int nsite, int nsize, const int *idx, const int *spin,
+    const double *slater, double *matrix,
+    const double complex *zslater, double complex *zmatrix, int *upper_orbitals);
+
 MVMCPfaffianStatus mvmc_build_projection_matrix(
     int nsite, int nsize, const int *idx, const int *spin,
     const double *slater, double *matrix,

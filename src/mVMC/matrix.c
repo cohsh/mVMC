@@ -62,7 +62,9 @@ static int normalizeSmallSkew(double complex *a, int n) {
   }
   if (largest == 0) return 0;
   const int shift = -ilogb(largest);
-  for (size_t i = 0; i < (size_t)n*n; ++i) a[i] = scaleComplex(a[i], shift);
+  for (int j = 0; j < n; ++j)
+    for (size_t i = (size_t)j*n; i <= (size_t)j*n+j; ++i)
+      a[i] = scaleComplex(a[i], shift);
   return shift;
 }
 
@@ -99,10 +101,17 @@ static int fullSkewInverse(int n, int *pivots, int failure,
   if (!finite_complex(value)) return failure;
   /* Transpose the skew inverse for row-major storage. The original
    * inverse is 2^k times the inverse of the scaled matrix. */
+  /* A paired pivot can have an unrepresentable reciprocal even when
+   * factorization succeeds. Check the real inverse during sign conversion. */
   if (a) {
-    double minus_one = -1;
     utu2inv_d(n, a, n, pivots, work, scratch, n);
-    M_DSCAL(&count, &minus_one, a, &one);
+    int invalid = 0;
+#pragma omp simd reduction(|:invalid)
+    for (int i = 0; i < count; ++i) {
+      a[i] = -a[i];
+      invalid |= !isfinite(a[i]);
+    }
+    if (invalid) return failure;
   } else {
     double complex minus_one = -1;
     utu2inv_z(n, z, n, pivots, zwork, zscratch, n);
@@ -111,11 +120,9 @@ static int fullSkewInverse(int n, int *pivots, int failure,
     } else {
       M_ZSCAL(&count, &minus_one, z, &one);
     }
+    for (int i = 0; i < count; ++i)
+      if (!finite_complex(z[i])) return failure;
   }
-  /* INFO describes the factorization. Even an ordinary paired pivot
-   * can have an unrepresentable reciprocal in the inverse. */
-  for (int i = 0; i < count; ++i)
-    if (!finite_complex(a ? a[i] : z[i])) return failure;
   if (a) *pf = creal(value);
   else *zpf = value;
   return 0;
@@ -166,12 +173,17 @@ int getLWork_fcmp() {
 
 /* Use the same matrix convention for an absolute transition as for a
  * full rebuild. The Slater table has global projection indices. */
+static int gatherComponent(const int *idx, const int *spin, int qp,
+                           double *a, double complex *z, int *upper_orbitals) {
+  const size_t offset = (size_t)qp * Nsite2 * Nsite2;
+  return mvmc_gather_projection_matrix(Nsite, Nsize, idx, spin,
+      a ? SlaterElm_real + offset : NULL, a,
+      z ? SlaterElm + offset : NULL, z, upper_orbitals) == MVMC_PFAFFIAN_STATUS_OK;
+}
+
 static int buildComponent(const int *idx, const int *spin, int qp,
                           double *a, double complex *z) {
-  const size_t offset = (size_t)qp * Nsite2 * Nsite2;
-  return mvmc_build_projection_matrix(Nsite, Nsize, idx, spin,
-      a ? SlaterElm_real + offset : NULL, a,
-      z ? SlaterElm + offset : NULL, z) == MVMC_PFAFFIAN_STATUS_OK;
+  return gatherComponent(idx, spin, qp, a, z, NULL);
 }
 
 /* A failed inverse alone cannot establish a zero. Confirm it with a
@@ -236,7 +248,10 @@ static int rebuildProjection(const int *idx, const int *spin, int start, int q, 
   const size_t output = (size_t)q * Nsize * Nsize;
   double *matrix = inverse ? inverse + output : NULL;
   double complex *zmatrix = inverse ? NULL : InvM + output;
-  if (!buildComponent(idx, spin, start + q, matrix, zmatrix)) return -1;
+  /* SKTRF reads only UPLO='U' and overwrites the orbital map with its
+   * own pivots. The small pivot transform needs the full input. */
+  if (!gatherComponent(idx, spin, start + q, matrix, zmatrix, small ? NULL : pivots))
+    return -1;
   if (small && pivotSmallSkew(Nsize, matrix, pf+q)) return 0;
   return fullSkewInverse(Nsize, pivots, q+1, matrix, work, scratch, pf ? pf+q : NULL,
                          zmatrix, zwork, zscratch, zmatrix ? PfM+q : NULL);
