@@ -6,6 +6,9 @@
 typedef struct {
   const double *field;
   unsigned *changed;
+#ifdef MVMC_CUDA_HOPS
+  const double *ratios;
+#endif
 } ProjectionTransfer;
 
 extern inline double LogProjVal(const int *projCnt);

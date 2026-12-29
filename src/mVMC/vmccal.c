@@ -869,6 +869,9 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
   int lanczos2CalHCAGuardAudit = 0;
 #endif
   MeasurementBatch batch = beginMeasurement(comm_parent, comm, NULL);
+#ifdef MVMC_CUDA_HOPS
+  HopBatch transferBatch = beginHops(0, batch.parentSize == 1);
+#endif
 #ifdef MVMC_CUDA
   PairTile *tile = &sampleStorage.pairs;
   const int cudaRequested = mvmcOptionEnabled("MVMC_CUDA_BATCH");
@@ -1083,6 +1086,9 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
         NearZeroGuideStat[NZG_MAX_RATIO] = guideRatio;
     }
 
+#ifdef MVMC_CUDA_HOPS
+    if (s.reuse || AllComplexFlag) ++transferBatch.skipped;
+#endif
     if (!s.reuse) {
       StartTimer(41);
 #ifdef _DEBUG_VMCCAL
@@ -1092,7 +1098,12 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
 #ifdef _DEBUG_VMCCAL
         printf("  Debug: sample=%d: calculateHam_real \n",sample);
 #endif
-        e = CalculateHamiltonian_real(creal(ip),s.idx,s.cfg,s.num,s.proj,s.rbm);
+        const HopBatch *products = NULL;
+#ifdef MVMC_CUDA_HOPS
+        products = prepareTransfers(&transferBatch, s.idx, s.cfg, s.num);
+#endif
+        e = creal(fixedSzHamiltonian(FIXED_SZ_REAL, creal(ip), s.idx, s.cfg, s.num,
+                                     s.proj, s.rbm, products));
       }else{
 #ifdef _DEBUG_VMCCAL
         printf("  Debug: sample=%d: calculateHam_cmp \n",sample);
@@ -1351,6 +1362,9 @@ void VMCMainCal(MPI_Comm comm_parent, MPI_Comm comm) {
     StopTimer(3);
     StartTimer(4);
   }
+#ifdef MVMC_CUDA_HOPS
+  endHops(&transferBatch);
+#endif
   finishMeasurement(&batch, comm_parent);
   const int count = batch.end - batch.start;
 #ifdef MVMC_CUDA

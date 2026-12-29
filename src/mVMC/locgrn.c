@@ -126,7 +126,13 @@ static double complex fixedSzGreenHops(
       if (n == 1) {
         /* Select the serial rank-one kernel once per transfer. The
          * Hamiltonian already distributes operators across workers. */
-        ProposeRows_real(order[0], -1, idx, NULL, 0, NQPFull, buffer, NULL, 0);
+#ifdef MVMC_CUDA_HOPS
+        if (transfer && transfer->ratios) {
+          for (int q = 0; q < NQPFull; ++q)
+            buffer[q] = transfer->ratios[q] * PfM_real[q];
+        } else
+#endif
+          ProposeRows_real(order[0], -1, idx, NULL, 0, NQPFull, buffer, NULL, 0);
       } else {
         for (int q = 0; q < NQPFull; ++q) {
           if (products && fixedGreenPair(products, q, order, to, from, buffer + q)) continue;

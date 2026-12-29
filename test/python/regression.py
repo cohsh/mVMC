@@ -253,7 +253,7 @@ def cmake_enabled(value):
 def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
     for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
-                "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
+                "MVMC_CUDA_HOPS", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 
@@ -364,6 +364,36 @@ def cuda_sr(work):
                 matched=sum(r["result"] == "accepted" for r in records),
                 cg=cg_counts([int(row[8]) for row, entry in zip(history, records)
                               if entry["result"] not in ("stored", "inactive")]), steps=records)
+
+
+def cuda_hops(work):
+    """Match completed single-hop products to the requested bins or updates."""
+    phases = {"sample": [], "measure": []}
+    with (work / "run.log").open() as log:
+        for line in log:
+            if not line.startswith("MVMC_CUDA_HOPS"):
+                continue
+            match = re.fullmatch(
+                r"MVMC_CUDA_HOPS phase=(sample|measure) calls=(\d+) device=(\d+) host=(\d+) "
+                r"fallback=(\d+) skipped=(\d+) terms=(\d+) workspace_bytes=(\d+)", line.strip())
+            if not match:
+                raise ValueError("Malformed CUDA hop record")
+            phase = match[1]
+            calls, device, host, fallback, skipped, terms, memory = map(int, match.groups()[1:])
+            if (calls != device + host + fallback or terms < calls or
+                    (not calls and terms) or (phase == "sample" and calls != terms) or
+                    (device and not memory) or (host and (memory or fallback or device))):
+                raise ValueError("Inconsistent CUDA hop counts")
+            phases[phase].append(dict(calls=calls, device=device, host=host, fallback=fallback,
+                                      skipped=skipped, terms=terms, workspace_bytes=memory))
+    if not any(phases.values()):
+        return dict(mode="unreported")
+    params = modpara_values(work / "modpara.def")
+    steps = int(params["NSROptItrStep" if int(params["NVMCCalMode"]) == 0 else "NDataQtySmp"])
+    if any(len(rows) != steps for rows in phases.values()) or any(
+            r["calls"] + r["skipped"] != int(params["NVMCSample"]) for r in phases["measure"]):
+        raise ValueError("Incomplete or excessive CUDA hop history")
+    return dict(mode="MVMC_CUDA_HOPS", **phases)
 
 
 def cuda_batches(work):

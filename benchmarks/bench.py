@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflow import focus, measure, variants
 from provenance import PUBLIC_SUITES, ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
-from regression import cuda_batches, cuda_sr, sr_solvers, sr_visits
+from regression import cuda_batches, cuda_hops, cuda_sr, sr_solvers, sr_visits
 
 
 EXIT = {"invalid": 2, "regression": 1, "inconclusive": 3, "within_budget": 0}
@@ -106,6 +106,7 @@ def main():
     version(trace)
     for name, reader, detail in (("visits", sr_visits, "measurement rebuild counts"),
                                  ("solvers", sr_solvers, "SR solver choices and residuals"),
+                                 ("cuda-hops", cuda_hops, "sampling and energy hop products"),
                                  ("cuda-sr", cuda_sr, "GPU SR-CG products and accepted solves"),
                                  ("cuda-batches", cuda_batches, "GPU and CPU measurement counts")):
         audit = actions.add_parser(name, help=f"Check {detail} in solver trial directories")
@@ -137,6 +138,8 @@ def main():
         records = [args.reader(path) for path in args.directories]
         print(encoded(records))
         if any(row["mode"] == "unreported" or row.get("accelerated") == 0 or
+               (row["mode"] == "MVMC_CUDA_HOPS" and
+                any(not s["device"] or s["fallback"] for p in ("sample", "measure") for s in row[p])) or
                ("matched" in row and (max(row["matched"], row["device_steps"]) != len(row["steps"]) or
                                       row["cg"]["failed_or_retried"])) for row in records):
             return EXIT["inconclusive"]

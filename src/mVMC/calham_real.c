@@ -32,7 +32,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 double CalculateHamiltonian_real(const double ip, int *eleIdx, const int *eleCfg,
                                  int *eleNum, const int *eleProjCnt,
                                  const double complex *rbmCnt) {
-  return creal(fixedSzHamiltonian(FIXED_SZ_REAL, ip, eleIdx, eleCfg, eleNum, eleProjCnt, rbmCnt));
+  return creal(fixedSzHamiltonian(FIXED_SZ_REAL, ip, eleIdx, eleCfg, eleNum, eleProjCnt, rbmCnt, NULL));
 }
 
 double CalculateHamiltonian0_real(const int *eleNum) {

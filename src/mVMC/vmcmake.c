@@ -81,6 +81,10 @@ static void InitSamplerBlocks(int start, int end, int real_mode,
 }
 #endif
 
+#ifdef MVMC_CUDA_HOPS
+#include "hop_batch.h"
+#endif
+
 /* Native buffers are rank-local. A zero-length projection slice still
  * participates in every overlap reduction and makes the same RNG draws. */
 typedef struct {
@@ -93,6 +97,9 @@ typedef struct {
   unsigned *changed;
   double complex *rbm;
   int singular, fresh;
+#ifdef MVMC_CUDA_HOPS
+  HopBatch hops;
+#endif
 #ifdef _pf_block_update
   void **updator;
 #endif

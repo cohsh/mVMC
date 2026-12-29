@@ -7,7 +7,7 @@ import numpy as np
 
 from benchmark_case import BenchmarkCase
 from provenance import CORE_SUITES, candidate_settings, protocol
-from regression import charge_inversions, cuda_batches, cuda_sr, sr_solvers, sr_visits
+from regression import charge_inversions, cuda_batches, cuda_hops, cuda_sr, sr_solvers, sr_visits
 import spin_correlations as spin
 import workflow
 
@@ -93,6 +93,25 @@ class Workflow(BenchmarkCase):
         log.write_text(mixed * 2)
         with self.assertRaises(ValueError):
             cuda_batches(work)
+
+    def test_hop_inventory(self):
+        work = self.workspace()
+        (work / "modpara.def").write_text("NVMCSample 8\nNSROptItrStep 1\nNVMCCalMode 0\n")
+        log = work / "run.log"
+        update = ("MVMC_CUDA_HOPS phase=sample calls=7 device=7 host=0 fallback=0 "
+                  "skipped=3 terms=7 workspace_bytes=256\n")
+        measure = update.replace("sample", "measure").replace("skipped=3 terms=7", "skipped=1 terms=21")
+        log.write_text(measure + update)
+        self.assertEqual(cuda_hops(work)["measure"][0]["terms"], 21)
+        for invalid in (update, update + update, update + measure * 2,
+                        (update + measure).replace("calls=7", "calls=6"),
+                        (update + measure).replace("terms=7", "terms=8"),
+                        (update + measure).replace("skipped=1", "skipped=2"),
+                        (update + measure).replace("skipped=1", "skipped=0"),
+                        (update + measure).replace("bytes=256", "bytes=0")):
+            log.write_text(invalid)
+            with self.assertRaises(ValueError):
+                cuda_hops(work)
 
     def test_visit_inventory(self):
         work = self.workspace()

@@ -203,6 +203,10 @@ static void ProposeCanonicalMove(CanonicalProposal *p, const CanonicalMove *move
 
 static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move,
                                  int refresh) {
+#ifdef MVMC_CUDA_HOPS
+  if (p->hops.phase && (refresh || move->count != 1 || !p->hops.target))
+    ++p->hops.skipped;
+#endif
   if (refresh) {
     if (RebuildCanonicalMatrices(p)) CanonicalFailure("accepted transition");
     return;
@@ -215,6 +219,21 @@ static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move,
   }
 #endif
   const int *m = move->particle, *s = move->spin;
+#ifdef MVMC_CUDA_HOPS
+  if (move->count == 1 && p->hops.target) {
+    HopBatch *work = &p->hops;
+    const int row = m[0] + s[0] * Ne, site = TmpEleIdx[row] + s[0] * Nsite;
+    work->target[0] = (HopTarget){row, site};
+    if (applyHops(work, TmpEleIdx, 1)) {
+      /* The ratio used for acceptance is not a substitute for the pivot
+       * of the inverse product. Commit through the original skew update. */
+      for (int q = 0; q < NQPFull; ++q)
+        UpdateSingleRow_real(row, site, TmpEleIdx, NULL, q, q,
+                             work->result + (size_t)q * Nsize, work->scaled, 1);
+      return;
+    }
+  }
+#endif
   if (move->count == 1)
     (p->real_mode ? UpdateMAll_real : UpdateMAll)(
         m[0], s[0], TmpEleIdx, p->start, p->end);
@@ -391,6 +410,13 @@ static void beginCanonicalChain(CanonicalChain *chain, MPI_Comm comm, int real_m
                              "proposal RBM");
   StartTimer(30);
   StartCanonicalChain(p);
+#ifdef MVMC_CUDA_HOPS
+  int eligible = real_mode && p->size == 1 && p->start == 0 && p->end == NQPFull && !Sr.enabled;
+#ifdef _pf_block_update
+  eligible = 0;
+#endif
+  p->hops = beginHops(1, eligible);
+#endif
   chain->warmup = BeginCanonicalIntervals() - NVMCSample;
   chain->accepted = 0;
   if (Sr.enabled) SamplerRepairRecompute();
@@ -407,6 +433,9 @@ static void finishCanonicalChain(CanonicalChain *chain) {
   if (FlagRBM) copyToBurnSampleRBM(TmpRBMCnt);
   BurnFlag = 1;
   FreeCanonicalBlocks(&chain->state);
+#ifdef MVMC_CUDA_HOPS
+  endHops(&chain->state.hops);
+#endif
   free(chain->state.pf_real);
   free(chain->state.pf_complex);
   free(chain->state.projection);

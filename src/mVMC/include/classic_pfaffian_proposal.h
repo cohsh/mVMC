@@ -265,13 +265,12 @@ static inline void PF_PATH(AccumulateRows)(int width, size_t n, int first,
 /* The accepted state uses the same skew updates for both scalar types.
  * Only regular endpoints reach these inverse kernels in ordinary VMC. */
 static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
-    const int *spin, int global, int local, PF_VALUE *product, PF_VALUE *scaled) {
+    const int *spin, int global, int local, PF_VALUE *product, PF_VALUE *scaled, int prepared) {
   const size_t n = (size_t)Nsize;
   const PF_VALUE *v = PF_PATH(SlaterElm) +
       ((size_t)global*Nsite2 + site)*Nsite2;
   PF_VALUE *inverse = PF_PATH(InvM) + (size_t)local*n*n;
   PF_VALUE *pivot = inverse + (size_t)row*n;
-  for (size_t i = 0; i < n; ++i) product[i] = 0;
 
   /* A fixed-spin hop may have an exactly zero same-spin Slater block.
    * Check the destination row itself. A zero times a nonfinite inverse
@@ -288,13 +287,16 @@ static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
     paired = !invalid;
   }
 
-  /* Form the matrix-vector product by rows using skew symmetry. */
-  const int end = paired ? opposite + Ne : Nsize;
-  int first = paired ? opposite : 0;
-  for (; end-first >= 4; first += 4)
-    PF_PATH(AccumulateRows)(4, n, first, idx, spin, v, inverse, product);
-  for (; first < end; ++first)
-    PF_PATH(AccumulateRows)(1, n, first, idx, spin, v, inverse, product);
+  if (!prepared) {
+    for (size_t i = 0; i < n; ++i) product[i] = 0;
+    /* Form the matrix-vector product by rows using skew symmetry. */
+    const int end = paired ? opposite + Ne : Nsize;
+    int first = paired ? opposite : 0;
+    for (; end-first >= 4; first += 4)
+      PF_PATH(AccumulateRows)(4, n, first, idx, spin, v, inverse, product);
+    for (; first < end; ++first)
+      PF_PATH(AccumulateRows)(1, n, first, idx, spin, v, inverse, product);
+  }
   const PF_VALUE ratio = -product[row];
   PF_PATH(PfM)[local] *= ratio;
   const PF_VALUE reciprocal = 1.0 / ratio;
@@ -334,7 +336,7 @@ void PF_PATH(updateMAll_child)(int ma, int s, const int *idx, int start,
   (void)end;
   const int row = ma + s*Ne;
   PF_PATH(UpdateSingleRow)(row, idx[row] + s*Nsite, idx, NULL,
-                            start + q, q, first, second);
+                            start + q, q, first, second, 0);
 }
 
 void PF_PATH(updateMAll_child_fsz)(int row, int s, const int *idx, const int *spin,
@@ -342,7 +344,7 @@ void PF_PATH(updateMAll_child_fsz)(int row, int s, const int *idx, const int *sp
                                    PF_VALUE *first, PF_VALUE *second) {
   (void)end;
   PF_PATH(UpdateSingleRow)(row, idx[row] + s*Nsite, idx, spin,
-                            start + q, q, first, second);
+                            start + q, q, first, second, 0);
 }
 
 static void PF_PATH(UpdateTwoRows)(int msa, int s, int msb, int t,
@@ -488,7 +490,7 @@ static inline void PF_PATH(CommitComponent)(
     int a, int s, int b, int t, int oldA, int oldB,
     const int *idx, const int *spin, int start, int q, PF_VALUE *v) {
   if (b < 0)
-    PF_PATH(UpdateSingleRow)(a, idx[a] + s*Nsite, idx, spin, start + q, q, v, v + Nsize);
+    PF_PATH(UpdateSingleRow)(a, idx[a] + s*Nsite, idx, spin, start + q, q, v, v + Nsize, 0);
   else
     PF_PATH(UpdateTwoRows)(a, s, b, t, oldA, oldB, idx, spin, start + q, q,
                            v, v + Nsize, v + 2*Nsize, v + 3*Nsize);

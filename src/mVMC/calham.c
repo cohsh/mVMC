@@ -69,6 +69,45 @@ typedef enum {
   FIXED_SZ_PAIR_ONLY
 } FixedSzHamiltonianMode;
 
+#ifdef MVMC_CUDA_HOPS
+#include "hop_batch.h"
+
+/* Prepare only genuine, sector-preserving transfers. The ordinary Green
+ * function still owns occupations, correlations and cancellation repair. */
+static const HopBatch *prepareTransfers(HopBatch *b, const int *idx,
+                                        const int *cfg, const int *num) {
+  if (!b->phase) return NULL;
+  if (!b->target) {
+    ++b->skipped;
+    return NULL;
+  }
+  for (int q = 0; q < NQPFull; ++q) {
+    if (!isnormal(PfM_real[q])) {
+      ++b->skipped;
+      return NULL;
+    }
+  }
+  int count = 0;
+  for (int k = 0; k < NTransfer; ++k) {
+    const HamiltonianTransfer hop = hamiltonianTransfer(k);
+    const int dest = hop.ri + hop.t * Nsite, from = hop.rj + hop.t * Nsite;
+    b->slot[k] = -1;
+    if (num[dest] || !num[from] ||
+        !IsSectorPreserved_1hopPre(hop.ri, hop.rj, hop.t, num)) continue;
+    b->slot[k] = count;
+    b->target[count++] = (HopTarget){cfg[from] + hop.t * Ne, dest};
+  }
+  if (!count) {
+    ++b->skipped;
+    return NULL;
+  }
+  return applyHops(b, idx, count) ? b : NULL;
+}
+
+#else
+typedef struct HopBatch HopBatch;
+#endif
+
 typedef struct {
   FixedSzHamiltonianMode mode;
   double complex ip;
@@ -77,7 +116,16 @@ typedef struct {
   const double *field;
   int maskWords, rbmSize, bufferSize, nBodyOrder;
   double *terms;
+  const HopBatch *products;
 } FixedSzHamiltonianInput;
+
+static inline void selectTransfer(ProjectionTransfer *transfer, const HopBatch *b, int k) {
+#ifdef MVMC_CUDA_HOPS
+  transfer->ratios = b && b->slot[k] >= 0 ? b->result + (size_t)b->slot[k] * NQPFull : NULL;
+#else
+  (void)transfer; (void)b; (void)k;
+#endif
+}
 
 /* Each worker owns its configuration, proposed counts and change mask.
  * Accumulate directly onto the diagonal in the original transfer order. */
@@ -85,10 +133,12 @@ static inline double complex hamiltonianTransferSum(
     double complex energy, const FixedSzHamiltonianInput *input, int threaded,
     int *eleIdx, int *eleNum, int *projCntNew, double complex *rbmCntNew,
     double *buffer, double complex *zbuffer) {
-  const ProjectionTransfer transfer = {
-      input->field, input->maskWords ? (unsigned *)GetWorkSpaceThreadInt(input->maskWords) : NULL};
+  ProjectionTransfer transfer = {
+      .field = input->field,
+      .changed = input->maskWords ? (unsigned *)GetWorkSpaceThreadInt(input->maskWords) : NULL};
   MVMC_HAMILTONIAN_TERMS(threaded, NTransfer, "omp for schedule(dynamic) nowait",
     const HamiltonianTransfer hop = hamiltonianTransfer(idx);
+    selectTransfer(&transfer, input->products, idx);
     const double complex value = fixedSzGreenShort(
         (FixedSzHop){hop.ri, hop.rj, hop.t}, NULL, input->ip, eleIdx, input->eleCfg,
         eleNum, input->eleProjCnt, projCntNew, input->rbmCnt, rbmCntNew,
@@ -166,7 +216,8 @@ static double complex fixedSzHamiltonianSum(const int *eleNum,
 static double complex fixedSzHamiltonian(FixedSzHamiltonianMode mode, double complex ip,
                                         const int *eleIdx, const int *eleCfg,
                                         const int *eleNum, const int *eleProjCnt,
-                                        const double complex *rbmCnt) {
+                                        const double complex *rbmCnt,
+                                        const HopBatch *products) {
   const int real = mode == FIXED_SZ_REAL;
   const int nBody = mode == FIXED_SZ_COMPLEX && NNBodyInterAll > 0;
   const int order = mode == FIXED_SZ_TRANSFER_ONLY ? 0 :
@@ -210,7 +261,7 @@ static double complex fixedSzHamiltonian(FixedSzHamiltonianMode mode, double com
   if (complexSize) RequestWorkSpaceThreadComplex(complexSize);
 
   FixedSzHamiltonianInput input = {
-      mode, ip, eleIdx, eleCfg, eleProjCnt, rbmCnt, field, maskWords, rbmSize, bufferSize, nBodyOrder, NULL};
+      mode, ip, eleIdx, eleCfg, eleProjCnt, rbmCnt, field, maskWords, rbmSize, bufferSize, nBodyOrder, NULL, products};
   /* A dynamically scheduled reduction can perturb the next SR state.
    * For real diagonal-plus-transfer Hamiltonians, let workers evaluate
    * distinct hops and add them to the serial diagonal in input order. */
@@ -238,7 +289,7 @@ static double complex fixedSzHamiltonian(FixedSzHamiltonianMode mode, double com
 
 double complex CalculateHamiltonian(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt, const double complex *rbmCnt) {
-  return fixedSzHamiltonian(FIXED_SZ_COMPLEX, ip, eleIdx, eleCfg, eleNum, eleProjCnt, rbmCnt);
+  return fixedSzHamiltonian(FIXED_SZ_COMPLEX, ip, eleIdx, eleCfg, eleNum, eleProjCnt, rbmCnt, NULL);
 }
 
 /* Lanczos also uses the diagonal, transfer and two-body contributions separately. */
@@ -248,10 +299,10 @@ double complex CalculateHamiltonian0(const int *eleNum) {
 
 double complex CalculateHamiltonian1(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt) {
-  return fixedSzHamiltonian(FIXED_SZ_TRANSFER_ONLY, ip, eleIdx, eleCfg, eleNum, eleProjCnt, NULL);
+  return fixedSzHamiltonian(FIXED_SZ_TRANSFER_ONLY, ip, eleIdx, eleCfg, eleNum, eleProjCnt, NULL, NULL);
 }
 
 double complex CalculateHamiltonian2(const double complex ip, int *eleIdx, const int *eleCfg,
                              int *eleNum, const int *eleProjCnt) {
-  return fixedSzHamiltonian(FIXED_SZ_PAIR_ONLY, ip, eleIdx, eleCfg, eleNum, eleProjCnt, NULL);
+  return fixedSzHamiltonian(FIXED_SZ_PAIR_ONLY, ip, eleIdx, eleCfg, eleNum, eleProjCnt, NULL, NULL);
 }

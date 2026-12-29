@@ -14,7 +14,7 @@ import hubbard_dimer as dimer
 from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
 from regression import (charge_inversions, check_mpi_size, cmake_enabled, cmake_fields,
-                        cuda_batches, cuda_sr, read_time, sr_solvers)
+                        cuda_batches, cuda_hops, cuda_sr, read_time, sr_solvers)
 
 
 SEED = 11
@@ -137,6 +137,12 @@ def check_records(outputs, filenames):
     counts = [read_time(output / "zvo_time_001.dat") for output in outputs]
     if not counts[0] or any(row != counts[0] for row in counts[1:]):
         raise AssertionError(f"Sampling counters changed in {outputs}")
+    return counts[0]
+
+
+def fixed_records(bins):
+    return [f"zvo_{field}_{index:03d}.dat" for index in range(1, bins + 1)
+            for field in ("out", "var", "cisajs", "NBodyG")]
 
 
 def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
@@ -150,9 +156,7 @@ def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
     summary, _ = verified_measurement(cpu, local, SEED)
     # Nonzero amplitudes and the bin normalization are powers of two. Check
     # every printed field, including operator indices and energy moments.
-    check_records([cpu / "output", gpu / "output"],
-                  [f"zvo_{field}_{index:03d}.dat" for index in range(1, bins + 1)
-                   for field in ("out", "var", "cisajs", "NBodyG")])
+    check_records([cpu / "output", gpu / "output"], fixed_records(bins))
 
     # With unit weights the measured double occupancy counts precisely
     # the mixed-state visits for which one translated component vanishes.
@@ -170,6 +174,54 @@ def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
         raise AssertionError(
             f"{label}: expected {expected}/{samples} CPU fallbacks, got {fallback}/{total}")
     print(f"{label}: {total - fallback} CUDA measurements, {fallback} CPU fallbacks")
+
+
+def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, blocked, cg=None):
+    stage = "fixed" if cg is None else "sr"
+    outputs = []
+    visits = {}
+    for mode in ("cpu", "both"):
+        work = directory / f"hops-{stage}-{label}-{mode}"
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CUDA_HOPS=mode):
+            run_case(solver, work, pair, procs, cg)
+        if cg is None:
+            verified_measurement(work, local, SEED)
+        else:
+            check_update(work, pair, local)
+        outputs.append(work / "output")
+        reports = cuda_hops(work)
+        for phase in ("sample", "measure"):
+            step, = reports[phase]
+            counts = (step["calls"], step["terms"], step["skipped"])
+            if visits.setdefault(phase, counts) != counts:
+                raise AssertionError(f"{work.name}: changed {phase} work")
+            if mode == "cpu":
+                expected = "host"
+                valid = not step["device"] and not step["fallback"]
+            else:
+                expected = "fallback" if no_device else "device"
+                valid = not step["device" if no_device else "fallback"]
+            if phase == "sample" and blocked:
+                # The block updater owns accepted transitions in this build.
+                valid = valid and not step["calls"] and step["skipped"] > 0
+            elif label == "regular":
+                valid = valid and step[expected] > 0 and step["terms"] > 0
+            elif phase == "measure":
+                # A zero component has no inverse. The other component
+                # can still make the projected configuration observable.
+                valid = valid and step["skipped"] > 0
+            if not valid:
+                raise AssertionError((work.name, phase, step))
+            print(work.name, phase, step)
+    files = fixed_records(1) if cg is None else [
+        "zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"]
+    initial, = check_records(outputs, files)
+    # Path zero has only single hops. Five printed decimal places suffice
+    # to recover the accepted count for this short run, including warmup.
+    accepted = round(initial["n_hop"] * initial["acc_hop"])
+    calls, terms, skipped = visits["sample"]
+    if not accepted or terms != calls or calls + skipped != accepted:
+        raise AssertionError((stage, label, initial, visits["sample"]))
 
 
 def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, ordered):
@@ -247,7 +299,14 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             step, = report["gram_steps"]
             if step["gram"] != ("fallback" if no_device else "device"):
                 raise AssertionError(step)
-        settings = cmake_fields(build, {"MVMC_CUDA_ORDERED"})
+        settings = cmake_fields(build, {"MVMC_CUDA_ORDERED", "MVMC_CUDA_HOPS", "PFAFFIAN_BLOCKED"})
+        if cmake_enabled(settings.get("MVMC_CUDA_HOPS", "OFF")):
+            blocked = cmake_enabled(settings.get("PFAFFIAN_BLOCKED", "OFF"))
+            for label, pair in cases.items():
+                check_cuda_hops(solver, directory, label, pair, local, procs,
+                                no_device=no_device, blocked=blocked)
+            check_cuda_hops(solver, directory, "regular", cases["regular"], local, procs,
+                            no_device=no_device, blocked=blocked, cg=1)
         ordered = cmake_enabled(settings.get("MVMC_CUDA_ORDERED", "OFF"))
         for fixed_order in ((False, True) if ordered else (False,)):
             for phase in (1, 1j):
