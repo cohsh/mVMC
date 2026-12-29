@@ -1,4 +1,4 @@
-"""Time the CPU and CUDA SR-CG trajectories in independent solver processes."""
+"""Time CPU and CUDA SR trajectories in independent solver processes."""
 from collections import Counter
 from datetime import datetime, timezone
 import os
@@ -13,24 +13,32 @@ from regression import cmake_enabled, cmake_fields, cuda_sr, sha256_file, sr_sol
 from check_input import check
 from environment import hardware, placement
 from provenance import describe_build, digest, require
-from results import (ARMS, NumericalMismatch, budget, check_pairs, ratios, recorded_pairs,
+from results import (ARMS, NumericalMismatch, budget, check_pairs, dispersion, ratios, recorded_pairs,
                      recorded_plan, summarize_arm)
 from run_checkpoint import Journal, checkpoint
 from workloads import prepare, recipe, standard_input
 
 
-def selection(size, diagonal):
+def selection(size, diagonal, *, gram=None):
     plan = recipe("v2", "standard" if size == 6 else "large")
     identity = digest(plan)
     case, = [c for c in plan["cases"] if c["fields"]["NSRCG"] == 1]
-    if size == 12:
+    if size >= 12:
         case["standard"].update(L=size, W=size, Lsub=size, Wsub=size, nelec=size**2)
-        case["expect"].update(Nsite=size**2, electrons=size**2, NPara=31176)
+        case["expect"].update(Nsite=size**2, electrons=size**2, NPara=size**2 * (3 * size**2 + 1) // 2)
         case["fields"]["NSROptCGMaxIter"] = 0
-        case["name"] = case["workload"] = "hubbard-12x12-cg"
+        case["name"] = case["workload"] = f"hubbard-{size}x{size}-cg"
     if diagonal:
         case["fields"]["NSRCG"] = 2
-    if size == 12 or diagonal:
+    if gram:
+        require(min(gram.samples, gram.threads, gram.blas_threads) > 0,
+                "Expected positive sample and thread counts")
+        case["fields"]["NVMCSample"] = gram.samples
+        case["threads"] = gram.threads
+        case["name"] = case["workload"] = f"hubbard-{size}x{size}-gram"
+        plan["policy"]["blas_threads"] = gram.blas_threads
+        plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
+    if size >= 12 or diagonal or gram:
         # Derived experiments must never stand in for a fixed CPU suite.
         plan.update(suite="cuda-sr", cases=[case])
         identity = digest(plan)
@@ -40,7 +48,8 @@ def selection(size, diagonal):
 
 def measure(args, out):
     build = args.build.resolve()
-    plan = selection(args.size, args.diagonal)
+    plan = selection(args.size, args.diagonal,
+                     gram=args if args.action == "cuda-sr-gram" else None)
     case, = plan["cases"]
     environments = {}
     system = hardware()
@@ -201,30 +210,52 @@ def summarize(plan, pairs):
     except NumericalMismatch as error:
         reasons.append(str(error))
     steps = case["fields"]["NSROptItrStep"]
+    gram = plan.get("cuda_gram")
     for pair in pairs:
+        if not pair["trajectory"]["matches"]:
+            reasons.append("Different trajectories")
+        if gram:
+            for arm, backend in (("base", "cpu"), ("candidate", "device")):
+                runs = pair[arm]["solver"].get("gram_steps", [])
+                if len(runs) != steps or any(
+                        r.get("gram") != backend or r["method"] != "sample" or
+                        r["order"] != case["fields"]["NVMCSample"] * (1 + case["expect"]["complex_arithmetic"])
+                        for r in runs):
+                    reasons.append("Incomplete Gram execution")
+            continue
         require(pair["base"]["cuda_sr"]["mode"] == "unreported", "GPU active in CPU control")
         trial = pair["candidate"]["cuda_sr"]
         if trial.get("device_steps") != steps or trial["cg"]["failed_or_retried"]:
             reasons.append("Incomplete GPU execution")
         check_product_mode(case, trial)
-        if not pair["trajectory"]["matches"]:
-            reasons.append("Different trajectories")
     scored = [p for p in pairs if p["round"] >= 0]
     groups = [[p] for p in scored]
     arms = {arm: summarize_arm(case, groups, arm) for arm in ARMS}
     base, candidate = arms.values()
     if len(set(base["proposals"] + candidate["proposals"])) != 1:
         reasons.append("Different proposal counts")
-    trials = [p["candidate"]["cuda_sr"] for p in scored]
-    complete = sum(t.get("device_steps", 0) for t in trials)
-    attempts = [step for trial in trials for step in trial.get("steps", [])]
-    residuals = [step["residual"] for step in attempts if step["result"] == "device"]
+    if gram:
+        for arm, summary in arms.items():
+            reports = [p[arm]["solver"].get("gram_steps", []) for p in scored]
+            if all(len(rows) == steps and all("gram" in s for s in rows) for rows in reports):
+                summary["gram_seconds"] = dispersion([sum(s["gram_seconds"] for s in rows)
+                                                      for rows in reports])
+                summary["max_workspace_bytes"] = max(s["workspace_bytes"] for rows in reports for s in rows)
+        attempts = [s for p in scored for s in p["candidate"]["solver"].get("gram_steps", [])]
+        key = "gram"
+        complete = sum(s.get(key) == "device" for s in attempts)
+    else:
+        trials = [p["candidate"]["cuda_sr"] for p in scored]
+        complete = sum(t.get("device_steps", 0) for t in trials)
+        attempts = [step for trial in trials for step in trial.get("steps", [])]
+        key = "result"
+    residuals = [s["residual"] for s in attempts if s.get(key) == "device"]
     base["placement"] = case["placement"]
     candidate["placement"] = dict(case["placement"], gpu_count=1 if complete else "unknown",
                                   gpu_assignment=[0] if complete else [])
     result = dict(name=case["name"], arms=arms, status="inconclusive", wall_ratio=None,
                   device_steps=complete, expected_steps=len(scored) * steps,
-                  outcomes=dict(Counter(s["result"] for s in attempts)),
+                  outcomes=dict(Counter(s.get(key, "skipped") for s in attempts)),
                   max_device_residual=max(residuals, default=None),
                   reasons=sorted(set(reasons)), convergence="undetermined",
                   input_id=case["inputs"][0]["input_id"], revision=plan["build"]["revision"])

@@ -20,7 +20,7 @@ from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, ex
 from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
 from observables import agree, observe, trajectory
-from regression import charge_inversions, cuda_sr, mpi_command, require_cuda_unset, sha256_file, sr_visits
+from regression import charge_inversions, cuda_sr, mpi_command, require_cuda_unset, sha256_file, sr_solvers, sr_visits
 
 MEASURE = ROOT / "skills/mvmc-performance/scripts/measure.py"
 
@@ -211,7 +211,10 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     options = plan.get("candidate_options", [])
     settings = candidate_settings(options)
     device = plan.get("cuda_sr")
-    if device:
+    if plan.get("cuda_gram"):
+        env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
+        settings["MVMC_CUDA_GRAM"] = "1"
+    elif device:
         settings["MVMC_CUDA_SR"] = "benchmark"
     mixing = plan["suite"] == "mixing"
     if mixing:
@@ -284,7 +287,9 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                     require(visits["mode"] == mode, "Fixed streaming inactive")
                     data["visits"] = visits
             pair[arm] = dict(data, cost=cost)
-            if device:
+            if plan.get("cuda_gram"):
+                pair[arm]["solver"] = sr_solvers(work)
+            elif device:
                 pair[arm]["cuda_sr"] = cuda_sr(work)
             if arm == "candidate" and options:
                 pair[arm]["options"] = options
@@ -305,7 +310,7 @@ def start(args, out):
             "Unset experimental solver variables and use --candidate-option")
     resume = getattr(args, "resume", False)
     with exclusive(out, resume):
-        if getattr(args, "action", None) in ("cuda-sr-bench", "cuda-sr-validate"):
+        if getattr(args, "action", None) in ("cuda-sr-bench", "cuda-sr-validate", "cuda-sr-gram"):
             from device_cg import measure
             return measure(args, out)
         run(args, out, resume)

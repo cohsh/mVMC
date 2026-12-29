@@ -1,6 +1,7 @@
 """Check paired performance arithmetic without timing the machine in CI."""
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -86,6 +87,31 @@ class Protocol(BenchmarkCase):
             data[field] = old
         with self.assertRaises(ValueError):
             summarize(plan, pairs[:-1])
+
+        # A successful sample-space solve can still use CPU fallback.
+        options = SimpleNamespace(samples=4096, threads=4, blas_threads=8)
+        gram = selection(16, True, gram=options)
+        large, = gram["cases"]
+        self.assertEqual((large["expect"]["NPara"], large["fields"]["NVMCSample"],
+                          large["threads"], gram["policy"]["blas_threads"]), (98432, 4096, 4, 8))
+        self.assertNotEqual(gram["recipe_id"], plan["recipe_id"])
+        plan["cuda_gram"] = True
+        for pair in pairs:
+            for arm, backend in (("base", "cpu"), ("candidate", "device")):
+                rows = [dict(gram=backend, method="sample", order=case["fields"]["NVMCSample"],
+                             gram_seconds=0.25, workspace_bytes=256, residual=1e-13)
+                        for _ in range(3)]
+                pair[arm]["solver"] = dict(gram_steps=rows)
+        report = summarize(plan, pairs)
+        self.assertEqual(report["arms"]["candidate"]["gram_seconds"]["median"], 0.75)
+        self.assertEqual(report["device_steps"], 18)
+        self.assertEqual(report["wall_ratio"], 2)
+        with patch.dict(rows[0], order=2 * case["fields"]["NVMCSample"]):
+            self.assertIsNone(summarize(plan, pairs)["wall_ratio"])
+        pairs[0]["candidate"]["solver"]["gram_steps"][0]["gram"] = "fallback"
+        self.assertIsNone(summarize(plan, pairs)["wall_ratio"])
+        pairs[-1]["candidate"]["solver"] = {}
+        self.assertEqual(summarize(plan, pairs)["device_steps"], 15)
 
     def test_candidate_options(self):
         options = ["spin", "sr-auto"]
