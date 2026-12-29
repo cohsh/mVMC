@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <stdint.h>
 #include <stdlib.h>
-#include <cuda_runtime_api.h>
-#include <cublas_v2.h>
+#include "cuda_workspace.h"
 #include "include/cuda_lu.h"
 
 typedef struct CudaLUBuffers {
   int n, capacity;
   size_t bytes, indicesBytes;
-  cublasHandle_t handle;
-  double *data, **matrices;
+  CudaWorkspace workspace;
+  double **matrices;
   int *indices;
 } CudaLUBuffers;
 
@@ -17,10 +16,9 @@ void cudaLUDestroy(CudaLU *lu) {
   if (!lu) return;
   CudaLUBuffers *d = lu->device;
   if (d) {
-    if (d->handle) cublasDestroy(d->handle);
+    cudaWorkspaceRelease(&d->workspace);
     if (d->indices) cudaFree(d->indices);
     if (d->matrices) cudaFree(d->matrices);
-    if (d->data) cudaFree(d->data);
     free(d);
   }
   free(lu->factor);
@@ -59,14 +57,13 @@ static int prepareDevice(CudaLUBuffers *d) {
   const size_t stride = (size_t)d->n * d->n;
   const size_t matrices = 2 * (size_t)d->capacity;
   double **table = malloc(matrices * sizeof(*table));
-  if (!table || cublasCreate(&d->handle) != CUBLAS_STATUS_SUCCESS ||
-      cudaMalloc((void **)&d->data, d->bytes) != cudaSuccess ||
+  if (!table || !cudaWorkspaceInit(&d->workspace, d->bytes) ||
       cudaMalloc((void **)&d->indices, d->indicesBytes) != cudaSuccess ||
       cudaMalloc((void **)&d->matrices, matrices * sizeof(*table)) != cudaSuccess) {
     free(table);
     return 0;
   }
-  for (size_t i = 0; i < matrices; ++i) table[i] = d->data + i * stride;
+  for (size_t i = 0; i < matrices; ++i) table[i] = d->workspace.data + i * stride;
   const int ok = cudaMemcpy(d->matrices, table, matrices * sizeof(*table),
                             cudaMemcpyHostToDevice) == cudaSuccess;
   free(table);
@@ -76,19 +73,20 @@ static int prepareDevice(CudaLUBuffers *d) {
 int cudaLUSolve(CudaLU *lu, int count) {
   if (!lu || count < 1 || count > lu->device->capacity) return 0;
   CudaLUBuffers *d = lu->device;
-  if (!d->handle && !prepareDevice(d)) return 0;
+  CudaWorkspace *w = &d->workspace;
+  if (!w->handle && !prepareDevice(d)) return 0;
   const int n = d->n;
   const size_t entries = (size_t)count * n;
   const size_t bytes = entries * n * sizeof(double);
   int *factorInfo = d->indices + entries, *inverseInfo = factorInfo + count;
-  if (cudaMemcpy(d->data, lu->factor, bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
-      cublasDgetrfBatched(d->handle, n, d->matrices, n, d->indices, factorInfo, count)
+  if (cudaMemcpy(w->data, lu->factor, bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+      cublasDgetrfBatched(w->handle, n, d->matrices, n, d->indices, factorInfo, count)
           != CUBLAS_STATUS_SUCCESS ||
-      cublasDgetriBatched(d->handle, n, (const double **)d->matrices, n, d->indices,
+      cublasDgetriBatched(w->handle, n, (const double **)d->matrices, n, d->indices,
                           d->matrices + d->capacity, n, inverseInfo, count)
           != CUBLAS_STATUS_SUCCESS ||
-      cudaMemcpy(lu->factor, d->data, bytes, cudaMemcpyDeviceToHost) != cudaSuccess ||
-      cudaMemcpy(lu->inverse, d->data + (size_t)d->capacity * n * n,
+      cudaMemcpy(lu->factor, w->data, bytes, cudaMemcpyDeviceToHost) != cudaSuccess ||
+      cudaMemcpy(lu->inverse, w->data + (size_t)d->capacity * n * n,
                  bytes, cudaMemcpyDeviceToHost) != cudaSuccess ||
       cudaMemcpy(lu->pivot, d->indices, entries * sizeof(int), cudaMemcpyDeviceToHost)
           != cudaSuccess ||
