@@ -72,7 +72,10 @@ def main():
         device.add_argument("--build", type=Path, required=True, help="Single CUDA-enabled CMake build")
         device.add_argument("--pin", type=Path, help="Source pin for an archive build")
         device.add_argument("--out", type=Path, required=True)
-        if name == "cuda-sr-bench":
+        if name == "cuda-sr-validate":
+            device.add_argument("--unit-tol", action="store_true",
+                                help="Tighten the CG recurrence tolerance on both processors")
+        else:
             device.add_argument("--resume", action="store_true", help="Recheck and finish missing pairs")
     from toolchain import add_arguments
     auto = actions.add_parser("auto", help="Verify local sources, prepare builds, measure and study")

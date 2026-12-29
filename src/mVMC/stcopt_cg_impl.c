@@ -26,15 +26,16 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifdef MVMC_CUDA_ORDERED
 #include "sr_ordered.h"
 #endif
-static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
-                              double *residual);
 #endif
+static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
+                              double *residual, int unit, int scaled);
 
 /* Both scalar types use the real part of the covariance. A complex
  * derivative supplies two real matrices, accumulated in that order. */
 typedef struct {
   MPI_Comm comm;
-  int distributed, width;
+  int distributed, width, unit;
+  double rhs_scale;
 #ifdef MVMC_CUDA
   CudaSR *device;
   int ordered, inspect;
@@ -44,8 +45,17 @@ typedef struct {
 static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
   int size;
   MPI_Comm_size(comm, &size);
-  SRCGProduct plan = {.comm = comm, .distributed = size > 1,
+  SRCGProduct plan = {.comm = comm, .distributed = size > 1, .rhs_scale = 1.0,
                       .width = SRCGProductWidth(n, NVMCSample, size, allowPanels)};
+  /* Solve H u = s g with s the smallest power of two at least n. Keeping
+   * the original n*tol stopping threshold in these units tightens the
+   * physical recurrence tolerance to (n/s)*tol without making small CG
+   * denominators even smaller. Never scale the independent residual. */
+  plan.unit = allowPanels && !plan.distributed && mvmcOptionEnabled("MVMC_SR_UNIT_TOL");
+  if (plan.unit) {
+    while (plan.rhs_scale < n) plan.rhs_scale *= 2.0;
+    fprintf(stderr, "MVMC_SR_UNIT_TOL active=%d scale=%.0f\n", n, plan.rhs_scale);
+  }
 #ifdef MVMC_CUDA_ORDERED
   /* Keep the residual check on the independent full-width BLAS operator. */
   plan.ordered = allowPanels && !plan.distributed && plan.width == NVMCSample &&
@@ -164,7 +174,8 @@ static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan,
     if (device.failed) reason = "product";
     else if (steps < 0) reason = "iteration";
     else if (!device.products) reason = "idle";
-    else if (!SRCheckStoredSolve(n, work, plan.comm, &residual)) reason = "residual";
+    else if (!SRCheckStoredSolve(n, work, plan.comm, &residual, plan.unit, useDiagScale))
+      reason = "residual";
   }
   const double elapsed = timerSeconds() - start;
   const int completed = !reason;
@@ -359,7 +370,7 @@ static int SRCGSolve(MPI_Comm comm) {
 
 /* Plain and diagonally preconditioned CG share one workspace, iteration
  * and fallback contract. The initial update is zero on both attempts. */
-static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled) {
+static int SRCGRecurrence(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled) {
   double *x = work->x, *g = work->g, *q = work->q, *d = work->d, *r = work->r;
   const int limit = NSROptCGMaxIter > 0 ? NSROptCGMaxIter : nSmat;
   const double threshold = SRCGThreshold(nSmat);
@@ -368,7 +379,8 @@ static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product
   memset(x, 0, (size_t)nSmat * sizeof(*x));
   if (scaled && !SRCGApplyProduct(nSmat, x, r, work, product)) return -1;
   MVMC_WORK_LOOP(NThread > 1, i, nSmat, "omp parallel for",
-    r[i] = scaled ? g[i] - r[i] : g[i];
+    const double rhs = product.rhs_scale * g[i];
+    r[i] = scaled ? rhs - r[i] : rhs;
     if (!scaled) d[i] = r[i];
   );
   if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, d);
@@ -389,7 +401,7 @@ static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product
     );
     if (refresh) {
       if (!SRCGApplyProduct(nSmat, x, r, work, product)) return -(iter + 1);
-      SRCGSubtractProduct(nSmat, work);
+      SRCGSubtractProduct(nSmat, work, product.rhs_scale);
     }
     if (scaled) SRCGPrecondition(nSmat, work->diagonal, r, q);
     const double *direction = scaled ? q : r;
@@ -405,6 +417,27 @@ static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product
   if (iter == limit && (!isfinite(delta) || fabs(delta) >= threshold))
     return limit == INT_MAX ? -INT_MAX : -(limit + 1);
   return iter;
+}
+
+static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled) {
+  const int status = SRCGRecurrence(nSmat, work, product, scaled);
+  /* Restore physical units on every exit, including failures for which
+   * the input explicitly permits retaining the partial update. */
+  if (product.rhs_scale != 1.0) {
+    const double inverse = 1.0 / product.rhs_scale;
+    for (int i = 0; i < nSmat; ++i) work->x[i] *= inverse;
+  }
+  /* The CUDA caller checks the same full product after releasing the
+   * device. Check the physical residual here for an independent CPU run. */
+#ifdef MVMC_CUDA
+  if (product.device) return status;
+#endif
+  if (product.unit && status >= 0) {
+    double residual;
+    if (!SRCheckStoredSolve(nSmat, work, product.comm, &residual, 1, scaled))
+      return status == INT_MAX ? -INT_MAX : -(status + 1);
+  }
+  return status;
 }
 
 /* Keep the full-width operator for the independent Gram residual check

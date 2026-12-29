@@ -64,9 +64,9 @@ static double SRCGThreshold(int n) {
   return DSROptCGTol * DSROptCGTol * (double)n * (double)n;
 }
 
-static void SRCGSubtractProduct(int n, const SRCGWorkspace *work) {
+static void SRCGSubtractProduct(int n, const SRCGWorkspace *work, double factor) {
   MVMC_WORK_LOOP(NThread > 1, i, n, "omp parallel for",
-    work->r[i] = work->g[i] - work->r[i];
+    work->r[i] = factor * work->g[i] - work->r[i];
   );
 }
 
@@ -279,10 +279,10 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
  * subtraction of the mean and its actual diagonal shift. Also enforce
  * the requested preconditioned criterion when diagonal scaling is on. */
 static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
-                              double *residual) {
+                              double *residual, int unit, int scaled) {
   SRCGFullProduct(n, work->x, work->r, work, comm);
-  SRCGSubtractProduct(n, work);
-  const double threshold = SRCGThreshold(n);
+  SRCGSubtractProduct(n, work, 1.0);
+  const double threshold = SRCGThreshold(unit ? 1 : n);
   const double norm2 = xdot(n, work->r, work->r);
   *residual = sqrt(norm2);
   if (!isfinite(threshold) || !isfinite(norm2) || !(norm2 < threshold)) return 0;
@@ -298,7 +298,7 @@ static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
     return isfinite(rhs) && isfinite(error) && DSROptCGTol > 0.0
            && error <= fmin(DSROptCGTol, 1.0e-10) * rhs;
   }
-  if (!useDiagScale) return 1;
+  if (!scaled) return 1;
   SRCGPrecondition(n, work->diagonal, work->r, work->q);
   const double delta = xdot(n, work->r, work->q);
   return isfinite(delta) && fabs(delta) < threshold;
@@ -318,7 +318,7 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
   StopTimer(53);
   if (reason) return reason;
   double residual;
-  int accepted = SRCheckStoredSolve(n, work, comm, &residual);
+  int accepted = SRCheckStoredSolve(n, work, comm, &residual, 0, useDiagScale);
   if (size > 1) MPI_Allreduce(MPI_IN_PLACE, &accepted, 1, MPI_INT, MPI_MIN, comm);
   if (!accepted) return "residual";
   if (rank == 0) {

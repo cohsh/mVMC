@@ -241,7 +241,7 @@ def cmake_enabled(value):
 
 def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
-    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED"):
+    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 
@@ -252,9 +252,20 @@ def cuda_sr(work):
     records = []
     replayed = ("accepted", "trajectory")
     ordered = []
+    factors = []
     probe = None
     with (work / "run.log").open() as log:
         for line in log:
+            if line.startswith("MVMC_SR_UNIT_TOL"):
+                scale = re.fullmatch(r"MVMC_SR_UNIT_TOL active=(\d+) scale=(\d+)", line.strip())
+                if not scale or not cg or len(factors) >= len(history):
+                    raise ValueError("Invalid unit tolerance report")
+                active, factor = map(int, scale.groups())
+                if (active != history[len(factors)][1] or active <= 0 or
+                        factor != 1 << (active - 1).bit_length()):
+                    raise ValueError("Unexpected CG scale")
+                factors.append(factor)
+                continue
             if line.startswith("MVMC_SR_ORDERED"):
                 order = re.fullmatch(r"MVMC_SR_ORDERED active=(\d+) samples=(\d+) lanes=(\d+)", line.strip())
                 if not order or not cg or len(ordered) >= len(history):
@@ -328,8 +339,10 @@ def cuda_sr(work):
     if probe is not None:
         raise ValueError("Orphan SR product probe")
     order = dict(ordered_steps=len(ordered), lanes=ordered[0] if ordered else None)
+    if factors:
+        order["rhs_scales"] = factors
     if not records:
-        return dict(mode="unreported", **order) if ordered else {"mode": "unreported"}
+        return dict(mode="unreported", **order) if ordered or factors else {"mode": "unreported"}
     if len(records) != len(history):
         raise ValueError("Incomplete CUDA SR history")
     device_steps = sum(r["result"] == "device" for r in records)

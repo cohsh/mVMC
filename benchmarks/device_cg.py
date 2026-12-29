@@ -9,7 +9,7 @@ from campaign import (configured, engine_files, environment, finish, simulations
                       stage_solver_input, timed)
 from history import archived, verify_streams
 from observables import trajectory
-from regression import cuda_sr, sha256_file, sr_solvers
+from regression import cmake_enabled, cmake_fields, cuda_sr, sha256_file, sr_solvers
 from check_input import check
 from environment import hardware, placement
 from provenance import describe_build, digest, require
@@ -52,6 +52,11 @@ def measure(args, out):
                 started=datetime.now(timezone.utc).isoformat(),
                 ordinal=int(visible) if visible is not None else 0)
     validation = args.action == "cuda-sr-validate"
+    if validation:
+        options = cmake_fields(build, {"MVMC_CUDA_ORDERED"})
+        require(cmake_enabled(options.get("MVMC_CUDA_ORDERED", "OFF")),
+                "Validation requires a build with MVMC_CUDA_ORDERED=ON")
+        plan["unit_tolerance"] = args.unit_tol
     verify = args.resume and (out / "completed.json").exists()
     if not validation:
         journal = Journal(out, plan, args.resume, verify_only=verify)
@@ -91,6 +96,7 @@ def validate_products(build, out, plan, template):
         job = prepare(case, seed, out / f"input-{seed}", template, build)
     case["inputs"] = [job]
     verify_streams(archived(), plan, case)
+
     def solve(label, **settings):
         work = out / label
         stage_solver_input(out, seed, work, {seed: job})
@@ -107,28 +113,43 @@ def validate_products(build, out, plan, template):
             "Sample-space reference unavailable")
     profiles = {}
     deviations = {}
+    solutions = {}
     version = plan["cuda_sr"]
     for ordered, name in ((False, "blas"), (True, "ordered")):
         locations, reports = {}, {}
         for arm, switch in (("cpu", "0"), ("gpu", "benchmark"), ("probe", "1")):
             label = f"{name}-{arm}"
-            work = solve(label, MVMC_CUDA_SR=switch, MVMC_SR_ORDERED=str(int(ordered)))
+            work = solve(label, MVMC_CUDA_SR=switch, MVMC_SR_ORDERED=str(int(ordered)),
+                         MVMC_SR_UNIT_TOL=str(int(plan["unit_tolerance"])))
             reports[arm] = cuda_sr(work)
+            expected = case["fields"]["NSROptItrStep"] if plan["unit_tolerance"] else 0
+            require(len(reports[arm].get("rhs_scales", [])) == expected,
+                    "Requested CG tolerance mode was not observed")
             locations[arm] = work
             if arm != "probe":
                 comparison = trajectory(sample, work, version)
                 first = comparison["state_differences"]["pre_update"]
                 require(comparison["same_initial_records"], "Different starting state or first sample")
                 deviations[label] = first["after_first_step"]
-        profiles[name] = compare_profile(case, locations, reports, version, ordered)
+                # Factorization has no CG iterations. Compare every saved
+                # state, energy moment and sampling counter at fixed tolerance.
+                errors = {k: comparison["errors"][k]
+                          for k in ("energies", "parameters", "pre_update")}
+                counter = comparison["first_counter_difference"]
+                solutions[label] = dict(errors=errors, first_counter_difference=counter,
+                                        matches=counter is None and all(
+                                            e["first_row"] is None for e in errors.values()))
+        profile = compare_profile(case, locations, reports, version, ordered)
+        profile["sample_agreement"] = all(solutions[f"{name}-{a}"]["matches"] for a in ("cpu", "gpu"))
+        profiles[name] = profile
     control = trajectory(out / "blas-cpu", out / "ordered-cpu", version)
     original = trajectory(out / "blas-cpu", out / "ordered-gpu", version)
-    matches = (all(p["matches"] for p in profiles.values()) and
-               control["matches"] and original["matches"] and
-               all(v["tolerance_fraction"] <= 1 for v in deviations.values()))
+    matches = (all(p["matches"] and p["sample_agreement"] for p in profiles.values()) and
+               control["matches"] and original["matches"])
     return dict(input_id=job["input_id"], profiles=profiles, cpu_order_change=control,
-                ordered_gpu_against_default_cpu=original, sample_space=reference,
-                first_update_against_sample_space=deviations,
+                ordered_gpu_against_blas_cpu=original, sample_space=reference,
+                unit_tolerance=plan["unit_tolerance"],
+                first_update_against_sample_space=deviations, sample_trajectories=solutions,
                 status="matched" if matches else "inconclusive")
 
 

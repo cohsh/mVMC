@@ -175,11 +175,12 @@ def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
 def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, ordered):
     kind, parts = ("complex", 2) if np.iscomplexobj(pair) else ("real", 1)
     suffix = "-ordered" if ordered else ""
+    unit = ordered and cg == 2
 
     def solve(backend, mode):
         work = directory / f"{backend}-sr-{kind}-{cg}{suffix}"
         with patch.dict(os.environ, MVMC_CUDA_SR=mode, MVMC_SR_ORDERED=str(int(ordered)),
-                        MVMC_CG_PANELS="0", MVMC_SR_SOLVER="cg"):
+                        MVMC_SR_UNIT_TOL=str(int(unit)), MVMC_CG_PANELS="0", MVMC_SR_SOLVER="cg"):
             run_case(solver, work, pair, procs, cg, store=1)
         return work, check_update(work, pair, local), cuda_sr(work)
 
@@ -201,6 +202,7 @@ def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, order
                      step["max_delta"] <= dimer.IDENTITY_TOLERANCE and
                      step["first_product"]["max_abs"] <= (0 if ordered else dimer.IDENTITY_TOLERANCE))
         if (not valid or report["ordered_steps"] != int(ordered) or
+                len(report.get("rhs_scales", [])) != int(unit) or
                 step["parts"] != parts or step["scaled"] != (cg == 2)):
             raise AssertionError((work.name, step))
         if mode == "benchmark" and not no_device and not ordered:
