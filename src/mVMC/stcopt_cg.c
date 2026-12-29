@@ -198,26 +198,23 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
   double *gram = sample ? work->partialSum : work->yReal;
   double *rhs = sample ? work->yReal : x;
   double *allocation = NULL;
-  int block = n, start = 0, rows = n;
+  const int exchange = size > 1 && sample;
+  int block = n, start = 0, rows = n, rank;
+  MPI_Comm_rank(comm, &rank);
   if (size > 1) {
-    /* Redistribute by parameter, retaining all cross-rank sample pairs.
-     * Padding is confined to the transport and excluded from BLAS. */
-    int rank;
-    MPI_Comm_rank(comm, &rank);
-    block = n / size + (n % size != 0);
-    start = rank * block;
-    rows = start >= n ? 0 : (n - start < block ? n - start : block);
-    const size_t entries = GCCheckedAddSize(count, m);
-    const size_t extra = n % size ? GCCheckedMulSize(block, m) : 0;
+    const size_t entries = GCCheckedAddSize(count, sample ? m : 0);
+    if (exchange) block = SRGramBlock(n, size);
+    const size_t extra = exchange && n % size ? GCCheckedMulSize(block, m) : 0;
+    /* The reduction includes the unused lower triangle and any empty rows. */
     allocation = calloc(GCCheckedAddSize(entries, extra), sizeof(double));
-    int failed = allocation == NULL, any;
-    MPI_Allreduce(&failed, &any, 1, MPI_INT, MPI_MAX, comm);
-    if (any) {
+    int failed = allocation == NULL;
+    MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm);
+    if (failed) {
       free(allocation);
       return "allocation";
     }
     gram = allocation;
-    rhs = gram + count;
+    if (sample) rhs = gram + count;
     if (extra) b = rhs + m;
   } else if (count > (size_t)(scale - gram)) {
     /* Borrow idle CG vectors whenever the triangular factor fits. */
@@ -225,35 +222,51 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
     if (!allocation) return "allocation";
     gram = allocation;
   }
+  if (exchange) {
+    /* Redistribute by parameter, retaining all cross-rank sample pairs.
+     * Padding is confined to the transport and excluded from BLAS. */
+    start = rank * block;
+    rows = start >= n ? 0 : (n - start < block ? n - start : block);
+  }
   SRPackColumns(set, work, scale, b, block);
 #ifdef _mpi_use
-  if (size > 1)
+  if (exchange)
     MPI_Alltoall(MPI_IN_PLACE, 0, MPI_DOUBLE, b, block * SRGramColumns(1), MPI_DOUBLE, comm);
 #endif
-  const int inner = sample ? rows : m;
+  const int inner = sample ? rows : SRGramColumns(1);
   if (rows) {
     M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &block, &zero, gram, &order);
     if (sample)
       M_DGEMV("T", &rows, &m, &one, b, &block, x + start, &inc, &zero, rhs, &inc);
   }
+  /* For BB^T the local sample products add directly. The parameter
+   * RHS is already global. Only B^T h needs reduction with B^T B. */
+#ifdef _mpi_use
   if (size > 1)
-    MPI_Allreduce(MPI_IN_PLACE, gram, (int)(count + m), MPI_DOUBLE, MPI_SUM, comm);
-  for (int j = 0; j < order; ++j) {
-    double *diagonal = gram + (size_t)j * order + j;
-    *diagonal += 1.0;
-    if (!isfinite(*diagonal) || !isfinite(rhs[j])) {
-      free(allocation);
-      return "gram";
+    MPI_Reduce(rank ? gram : MPI_IN_PLACE, rank ? NULL : gram,
+               (int)(count + (sample ? m : 0)), MPI_DOUBLE, MPI_SUM, 0, comm);
+#endif
+  int info = 0;
+  if (rank == 0) {
+    for (int j = 0; j < order; ++j) {
+      double *diagonal = gram + (size_t)j * order + j;
+      *diagonal += 1.0;
+      if (!isfinite(*diagonal) || !isfinite(rhs[j])) {
+        info = -1;
+        break;
+      }
     }
+    if (!info) info = SRSolvePositive(order, gram, rhs) != 0;
   }
-  int info = SRSolvePositive(order, gram, rhs) != 0;
-  if (size > 1)
-    MPI_Allreduce(MPI_IN_PLACE, &info, 1, MPI_INT, MPI_MAX, comm);
+  if (size > 1) {
+    MPI_Bcast(&info, 1, MPI_INT, 0, comm);
+    if (!info) MPI_Bcast(rhs, order, MPI_DOUBLE, 0, comm);
+  }
   if (!info && sample && rows)
     M_DGEMV("N", &rows, &m, &minus, b, &block, rhs, &inc, &one, x + start, &inc);
   free(allocation);
-  if (info) return "factorization";
-  if (size > 1) {
+  if (info) return info < 0 ? "gram" : "factorization";
+  if (exchange) {
     for (int i = 0; i < n; ++i)
       if (i < start || i - start >= rows) x[i] = 0.0;
     MPI_Allreduce(MPI_IN_PLACE, x, n, MPI_DOUBLE, MPI_SUM, comm);

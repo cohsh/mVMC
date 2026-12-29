@@ -99,7 +99,7 @@ def sr_solver_steps(lines, history, samples):
         else:
             residual = float(value)
             if ranks is not None:
-                if method != "sample" or int(ranks) < 2:
+                if int(ranks) < 2:
                     raise ValueError("Invalid distributed SR solver report")
                 record["ranks"] = int(ranks)
             if components:

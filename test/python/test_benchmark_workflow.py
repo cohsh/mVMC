@@ -103,6 +103,10 @@ class Workflow(BenchmarkCase):
         distributed = first.replace("order=8", "order=16").rstrip() + " ranks=2\n"
         log.write_text(distributed + second)
         self.assertEqual(sr_solvers(work)["counts"]["sample"], 1)
+        parameter = distributed.replace("sample active", "direct active").replace(
+            "order=16", "order=18").replace("ranks=2", "ranks=3")
+        log.write_text(parameter + second)
+        self.assertEqual(sr_solvers(work)["counts"]["direct"], 1)
         complex_step = distributed.replace(" ranks=2", " components=2")
         log.write_text(complex_step + second)
         self.assertEqual(sr_solvers(work)["counts"]["sample"], 1)

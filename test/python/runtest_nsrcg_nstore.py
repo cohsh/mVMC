@@ -165,7 +165,7 @@ def stored_solvers(rootdir, refdir, workroot, components=1):
     def fallback(reason, updates, mode="sample", *, singular=False):
         cg = int(mode != "auto-direct")
         solver = "cg" if cg else "direct"
-        name = solver + "_" + reason
+        name = "{}_{}_{}".format(solver, mode, reason)
         reference, before, _ = step(name + "_reference", updates, cg, singular=singular)
         actual, after, report = step(name, updates, cg, mode, singular=singular)
         expected = dict(method=solver, active=int(before[1]), samples=updates["NVMCSample"],
@@ -185,7 +185,7 @@ def stored_solvers(rootdir, refdir, workroot, components=1):
     # A streaming reference forms the full covariance independently of
     # the packed matrix. Compare the energy moments and every parameter.
     def solved(expected, settings, cg, mode, reference, before):
-        name = expected + "_" + mode
+        name = "{}_{}_{}".format(expected, mode, cg)
         actual, after, report = step(name, settings, cg, mode)
         active = int(before[1])
         columns = components * ranks * settings["NVMCSample"]
@@ -199,22 +199,28 @@ def stored_solvers(rootdir, refdir, workroot, components=1):
         if not cg and compare(name + " SRinfo", before, after, 1e-9):
             raise AssertionError("{} changed direct SR diagnostics".format(name))
 
-    if ranks > 1 or components == 2:
-        parallel = dict(base, NVMCSample=3 if ranks > 1 else 6)
-        reference, before, _ = step("sample_reference", parallel, 0)
-        for cg, mode in ((1, "sample"), (2, "auto")):
-            solved("sample", parallel, cg, mode, reference, before)
-        distributed = dict(parallel, NStore=1, reweight=0)
-        solved("sample", distributed, 0, "auto-direct", reference, before)
-        fallback("residual", dict(distributed, DSROptCGTol=1e-30), "auto-direct")
-        fallback("residual", dict(one_iteration, NVMCSample=parallel["NVMCSample"]))
-        return
-
-    for expected, settings in (("sample", dict(base, reweight=1)),
-                               ("direct", dict(base, NVMCSample=96))):
+    def compare_cg(expected, settings):
         reference, before, _ = step(expected + "_reference", settings, 0)
         for cg, mode in ((1, expected), (2, "auto")):
             solved(expected, settings, cg, mode, reference, before)
+        return reference, before
+
+    extended = ranks > 1 or components == 2
+    batch = dict(base, NVMCSample=3 if ranks > 1 else 6, reweight=int(not extended))
+    # With 161 active directions the serial complex case needs at
+    # least 322 real columns for automatic parameter-space selection.
+    if ranks == 1 and components == 2:
+        fallback("dimensions", dict(base, NVMCSample=128), "auto")
+    parameter_samples = 192 if components == 2 else 128
+    compare_cg("direct", dict(base, NVMCSample=parameter_samples))
+    reference, before = compare_cg("sample", batch)
+    if extended:
+        distributed = dict(batch, NStore=1)
+        solved("sample", distributed, 0, "auto", reference, before)
+        fallback("residual", dict(distributed, DSROptCGTol=1e-30), "auto-direct")
+        fallback("residual", dict(one_iteration, NVMCSample=batch["NVMCSample"]))
+        fallback("residual", dict(one_iteration, NVMCSample=parameter_samples), "direct")
+        return
 
     # Reuse the unmodified NStore=0 solve as an independent reference.
     reference, before = fallback("storage", dict(stored, NStore=0), "auto-direct")

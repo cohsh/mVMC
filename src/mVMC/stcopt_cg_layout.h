@@ -44,21 +44,33 @@ static inline SRCGLayout SRCGWorkspaceLayout(size_t active, size_t samples,
   return l;
 }
 
-/* Bound automatic selection by both storage and arithmetic. The order is
- * the smaller dimension, so the square factor may use at most half as
- * many entries as the columns. Keep the original CG iteration guard.
- * Estimate dense work in floating-point operations, not elapsed time.
- * Convert dimensions before products, which can exceed even SIZE_MAX. */
-static inline int SRAutoGramFits(int order, int inner, int sample, int limit) {
-  if (order < 1 || order > inner / 2 || order / 2 >= limit) return 0;
-  const double q = order, k = inner;
-  const double matvec = 4.0 * q * k;  /* two rectangular matrix-vector products */
+static inline int SRGramBlock(int active, int ranks) {
+  return active / ranks + (active % ranks != 0);
+}
+
+/* Estimate the busiest rank, including one full factorization on the
+ * root. Compare flops and collective payloads separately. These budgets
+ * use the CG iteration cap and do not predict time to convergence. */
+static inline int SRAutoGramFits(int order, int inner, int sample, int limit, int ranks) {
+  if (order < 1 || order > inner / 2 || order / 2 >= limit || ranks < 1) return 0;
+  const int active = sample ? inner : order;
+  const int columns = sample ? order : inner;
+  if (columns % ranks != 0) return 0;
+  const double q = order, local = columns / ranks;
+  const double k = sample ? SRGramBlock(active, ranks) : local;
+  const double matvec = 4.0 * active * local;
   const double triangle = q * (q + 1.0) * k;
   const double factorSolve = q * q * (q / 3.0 + 2.0);
-  /* Center and scale the columns, then check the original residual.
-   * Woodbury also projects the RHS and applies the correction. */
-  const double dense = triangle + factorSolve + (sample ? 3.0 : 2.0) * matvec;
-  return dense < matvec * limit;
+  /* Two passes for packing and verification. Woodbury also projects
+   * the RHS and corrects the solution over each block of active rows. */
+  const double dense = triangle + factorSolve + 2.0 * matvec + (sample ? 4.0 * q * k : 0.0);
+  if (dense >= matvec * limit) return 0;
+  if (ranks == 1) return 1;
+  /* Count doubles per collective, including a full residual check.
+   * Sample space also exchanges columns, reduces B^T h and gathers x. */
+  const double product = 2.0 * active;
+  const double exchange = sample ? k * local * (ranks - 1) + q + active : 0.0;
+  return q * q + q + exchange + product < product * limit;
 }
 
 #endif

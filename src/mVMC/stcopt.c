@@ -71,20 +71,21 @@ static int SRGramColumns(int ranks) {
 }
 
 /* Screen both the storage decision and the actual active map. The
- * sample factor is replicated, while the measured columns are local. */
+ * factor needs a square buffer per rank. The measured columns are local. */
 static const char *SRGramRestriction(int n, int ranks, int sample, int automatic, int limit) {
   const int m = SRGramColumns(ranks);
   const int order = sample ? m : n, inner = sample ? n : m;
-  if (!SRGramSupported() || (ranks > 1 && !sample)) return "unsupported";
+  if (!SRGramSupported()) return "unsupported";
   if (order < 1 || order > inner || (automatic && order > inner / 2)) return "dimensions";
   if (ranks > 1) {
-    const int block = n / ranks + (n % ranks != 0);
+    const int block = SRGramBlock(n, ranks);
     const int local = SRGramColumns(1);
-    if ((long long)m * (m + 1LL) > INT_MAX || (long long)block * local > INT_MAX)
+    if ((long long)order * order + (sample ? m : 0) > INT_MAX ||
+        (sample && (long long)block * local > INT_MAX))
       return "dimensions";
-    if (automatic && (long long)m * m > (long long)n * local) return "cost";
+    if (automatic && (long long)order * order > (long long)n * local) return "cost";
   }
-  if (automatic && NSRCG && !SRAutoGramFits(order, inner, sample, limit)) return "cost";
+  if (automatic && NSRCG && !SRAutoGramFits(order, inner, sample, limit, ranks)) return "cost";
   return NULL;
 }
 

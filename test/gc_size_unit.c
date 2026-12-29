@@ -63,13 +63,21 @@ static int check_boundaries(void) {
 
   /* A 6 by 48 matrix fits either orientation. Four CG iterations pay
    * for a parameter solve but not the two additional Woodbury products. */
-  if (!SRAutoGramFits(6, 48, 0, 4) || SRAutoGramFits(6, 48, 1, 4) ||
-      !SRAutoGramFits(6, 48, 1, 5)) return 1;
-  if (SRAutoGramFits(0, 48, 1, 5) || SRAutoGramFits(6, 11, 0, 100) ||
-      !SRAutoGramFits(6, 12, 0, 100)) return 1;
-  if (SRAutoGramFits(32, 1962, 1, 16) || !SRAutoGramFits(32, 1962, 1, 2048) ||
-      !SRAutoGramFits(128, 6176, 1, 4096) ||
-      !SRAutoGramFits(INT_MAX / 2, INT_MAX, 1, INT_MAX)) return 1;
+  if (!SRAutoGramFits(6, 48, 0, 4, 1) || SRAutoGramFits(6, 48, 1, 4, 1) ||
+      !SRAutoGramFits(6, 48, 1, 5, 1)) return 1;
+  if (SRAutoGramFits(0, 48, 1, 5, 1) || SRAutoGramFits(6, 11, 0, 100, 1) ||
+      !SRAutoGramFits(6, 12, 0, 100, 1)) return 1;
+  if (SRAutoGramFits(32, 1962, 1, 16, 1) || !SRAutoGramFits(32, 1962, 1, 2048, 1) ||
+      !SRAutoGramFits(128, 6176, 1, 4096, 1) ||
+      !SRAutoGramFits(INT_MAX / 2, INT_MAX, 1, INT_MAX, 1)) return 1;
+
+  /* Splitting the samples halves the product budget but leaves the
+   * root factorization intact. Communication can be limiting even
+   * when the arithmetic fits: 6^2 + 6 + 2*6 exceeds 4*2*6. */
+  if (SRAutoGramFits(6, 48, 0, 4, 2) || !SRAutoGramFits(6, 48, 0, 5, 2) ||
+      SRAutoGramFits(6, 192, 0, 4, 2) || !SRAutoGramFits(6, 192, 0, 4, 1) ||
+      SRAutoGramFits(6, 48, 1, 16, 4) || !SRAutoGramFits(6, 49, 1, 16, 2) ||
+      SRGramBlock(INT_MAX, 2) != INT_MAX / 2 + 1) return 1;
 
   if (!SRCGLargeProduct(4096, 128) || SRCGLargeProduct(4095, 128) ||
       SRCGLargeProduct(4096, 129) || SRCGLargeProduct(8192, 64) ||
