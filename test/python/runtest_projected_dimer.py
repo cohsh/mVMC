@@ -215,6 +215,18 @@ def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, order
         print(work.name, step)
 
 
+def check_sample_step(solver, work, pair, local, cg=0, **switches):
+    # Seed 14 visits both energy levels in two samples. Four active real
+    # entries put the real direct case at the sample selection boundary.
+    with patch.dict(os.environ, MVMC_SR_SOLVER="sample" if cg else "auto-direct", **switches):
+        run_case(solver, work, pair, None, cg, samples=2, seed=14, optimize=ALL_ENTRIES, store=1)
+    report = sr_solvers(work)
+    if report.get("counts") != {"sample": 1}:
+        raise AssertionError(f"{work.name}: expected one sample-space solve")
+    check_update(work, pair, local, optimize=ALL_ENTRIES)
+    return report
+
+
 def exercise(build, directory, *, cuda=False, no_device=False):
     solver = build / "src/mVMC/vmc.out"
     procs = os.environ.get("MVMC_MPI_PROCS")
@@ -229,6 +241,12 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
         for label, pair in cases.items():
             check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
+        for cg, phase in ((0, 1), (2, 1j)):
+            report = check_sample_step(solver, directory / f"gram-{cg}", phase * cases["mixed"],
+                                       local, cg, MVMC_CUDA_GRAM="1")
+            step, = report["gram_steps"]
+            if step["gram"] != ("fallback" if no_device else "device"):
+                raise AssertionError(step)
         settings = cmake_fields(build, {"MVMC_CUDA_ORDERED"})
         ordered = cmake_enabled(settings.get("MVMC_CUDA_ORDERED", "OFF"))
         for fixed_order in ((False, True) if ordered else (False,)):
@@ -240,15 +258,8 @@ def exercise(build, directory, *, cuda=False, no_device=False):
     if not procs:
         with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHARGE_INVERSION="1"):
             charge_inversion(solver, directory)
-        # Seed 14 visits both energy levels in two samples. Four active
-        # real entries put this exactly at the sample selection boundary.
-        with patch.dict(os.environ, MVMC_SR_SOLVER="auto-direct"):
-            for label, pair in cases.items():
-                work = directory / f"sample-{label}"
-                run_case(solver, work, pair, None, 0, samples=2, seed=14, optimize=ALL_ENTRIES)
-                if sr_solvers(work).get("counts") != {"sample": 1}:
-                    raise AssertionError(f"{work.name}: expected one sample-space solve")
-                check_update(work, pair, local, optimize=ALL_ENTRIES)
+        for label, pair in cases.items():
+            check_sample_step(solver, directory / f"sample-{label}", pair, local)
 
     for kind, phase in (("real", 1), ("complex", 1j)):
         reference = None

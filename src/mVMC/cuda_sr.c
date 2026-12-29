@@ -15,10 +15,45 @@ typedef struct CudaSRStorage {
 
 void cudaSRDestroy(CudaSR *sr) {
   if (sr->device) {
-    cudaWorkspaceRelease(&sr->device->workspace);
+    if (!cudaWorkspaceRelease(&sr->device->workspace)) sr->failed = 1;
     free(sr->device);
     sr->device = NULL;
   }
+}
+
+/* Store the columns and the product-specific scratch in one allocation. */
+static size_t uploadColumns(CudaWorkspace *w, const double *columns, size_t entries, size_t extra) {
+  const size_t limit = SIZE_MAX / sizeof(double);
+  if (extra > limit || entries > limit - extra) return 0;
+  const size_t bytes = (entries + extra) * sizeof(double);
+  if (!cudaWorkspaceInit(w, bytes)) return 0;
+  if (cudaMemcpy(w->data, columns, entries * sizeof(double), cudaMemcpyHostToDevice)
+      == cudaSuccess) return bytes;
+  cudaWorkspaceRelease(w);
+  return 0;
+}
+
+int cudaSRGram(int n, int m, const double *b, double *gram, size_t *workspace_bytes) {
+  if (!workspace_bytes) return 0;
+  *workspace_bytes = 0;
+  if (n <= 0 || m <= 0 || !b || !gram || b == gram ||
+      (size_t)n > SIZE_MAX / m || (size_t)m > SIZE_MAX / m) return 0;
+  const size_t entries = (size_t)n * m, square = (size_t)m * m;
+  CudaWorkspace w = {0};
+  const size_t total = uploadColumns(&w, b, entries, square);
+  if (!total) return 0;
+  double *g = w.data + entries;
+  const double one = 1.0, zero = 0.0;
+  const size_t bytes = square * sizeof(double);
+  /* SYRK leaves the lower triangle untouched. Initialize it for a single
+   * synchronous return transfer without exposing stale device memory. */
+  const int ok = cudaMemset(g, 0, bytes) == cudaSuccess &&
+                 cublasDsyrk(w.handle, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T,
+                             m, n, &one, w.data, n, &zero, g, m) == CUBLAS_STATUS_SUCCESS &&
+                 cudaMemcpy(gram, g, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+  if (!cudaWorkspaceRelease(&w) || !ok) return 0;
+  *workspace_bytes = total;
+  return 1;
 }
 
 int cudaSRCreate(CudaSR *sr, int n, int samples, int parts, const double *columns) {
@@ -27,18 +62,16 @@ int cudaSRCreate(CudaSR *sr, int n, int samples, int parts, const double *column
   const size_t limit = SIZE_MAX / sizeof(double);
   if ((size_t)samples > limit || (size_t)n > (limit - samples) / 2) return 0;
   const size_t vectors = 2 * (size_t)n + samples;
-  if ((size_t)n > (limit - vectors) / samples / parts) return 0;
+  if ((size_t)n > SIZE_MAX / samples / parts) return 0;
   const size_t entries = (size_t)n * samples * parts;
-  const size_t bytes = (entries + vectors) * sizeof(double);
   CudaSRStorage *d = calloc(1, sizeof(*d));
   if (!d) return 0;
-  *sr = (CudaSR){.device = d};
-  if (!cudaWorkspaceInit(&d->workspace, bytes) ||
-      cudaMemcpy(d->workspace.data, columns, entries * sizeof(double),
-                 cudaMemcpyHostToDevice) != cudaSuccess) {
-    cudaSRDestroy(sr);
+  const size_t bytes = uploadColumns(&d->workspace, columns, entries, vectors);
+  if (!bytes) {
+    free(d);
     return 0;
   }
+  *sr = (CudaSR){.device = d};
   sr->matrix_bytes = entries * sizeof(double);
   sr->workspace_bytes = bytes;
   d->n = n;

@@ -177,8 +177,14 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
  * In sample space use h - B (I + B^T B)^(-1) B^T h for the inner
  * solution. Both forms require a strictly positive shift on every row.
  * Reuse CG's packed matrix for B and its residual vector for D^(-1/2). */
+typedef struct {
+  const char *backend;
+  size_t bytes;
+  double seconds;
+} SRGramReport;
+
 static const char *SRSolveGram(const SRActiveSet *set, int sample,
-                               const SRCGWorkspace *work, MPI_Comm comm, int size) {
+                               const SRCGWorkspace *work, MPI_Comm comm, int size, SRGramReport *report) {
   const int n = set->count, m = SRGramColumns(size), inc = 1;
   const int order = sample ? m : n;
   const double one = 1.0, zero = 0.0, minus = -1.0;
@@ -232,7 +238,24 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
 #endif
   const int inner = sample ? rows : SRGramColumns(1);
   if (rows) {
-    M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &block, &zero, gram, &order);
+    int computed = 0;
+#ifdef MVMC_CUDA
+    const char *mode = sample && size == 1 ? getenv("MVMC_CUDA_GRAM") : NULL;
+    const double begin = mode ? timerSeconds() : 0.0;
+    if (mode && !strcmp(mode, "1")) {
+      computed = cudaSRGram(n, m, b, gram, &report->bytes);
+      report->backend = computed ? "device" : "fallback";
+    } else if (mode && !strcmp(mode, "cpu")) {
+      report->backend = "cpu";
+    }
+#endif
+    /* A failed transfer may have overwritten part of the output.
+     * Recompute the entire upper triangle from the unchanged host columns. */
+    if (!computed)
+      M_DSYRK("U", sample ? "T" : "N", &order, &inner, &one, b, &block, &zero, gram, &order);
+#ifdef MVMC_CUDA
+    if (report->backend) report->seconds = timerSeconds() - begin;
+#endif
     if (sample)
       M_DGEMV("T", &rows, &m, &one, b, &block, x + start, &inc, &zero, rhs, &inc);
   }
@@ -313,7 +336,8 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
   MPI_Comm_rank(comm, &rank);
   const int n = set->count, m = SRGramColumns(size);
   StartTimer(53);
-  const char *reason = SRSolveGram(set, sample, work, comm, size);
+  SRGramReport report = {0};
+  const char *reason = SRSolveGram(set, sample, work, comm, size, &report);
   SRPackColumns(set, work, NULL, work->real, set->count);
   StopTimer(53);
   if (reason) return reason;
@@ -326,6 +350,9 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
             sample ? "sample" : "direct", n, NVMCSample, sample ? m : n, residual);
     if (size > 1) fprintf(stderr, " ranks=%d", size);
     if (work->imag) fprintf(stderr, " components=2");
+    if (report.backend)
+      fprintf(stderr, " gram=%s workspace_bytes=%zu gram_seconds=%.9g",
+              report.backend, report.bytes, report.seconds);
     fputc('\n', stderr);
   }
   return NULL;

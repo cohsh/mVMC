@@ -11,10 +11,12 @@ typedef struct {
   double *data;
 } CudaWorkspace;
 
-static inline void cudaWorkspaceRelease(CudaWorkspace *w) {
-  if (w->handle) cublasDestroy(w->handle);
-  if (w->data) cudaFree(w->data);
+static inline int cudaWorkspaceRelease(CudaWorkspace *w) {
+  int ok = 1;
+  if (w->handle && cublasDestroy(w->handle) != CUBLAS_STATUS_SUCCESS) ok = 0;
+  if (w->data && cudaFree(w->data) != cudaSuccess) ok = 0;
   *w = (CudaWorkspace){0};
+  return ok;
 }
 
 static inline int cudaWorkspaceInit(CudaWorkspace *w, size_t bytes) {

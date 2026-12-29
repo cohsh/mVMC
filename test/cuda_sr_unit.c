@@ -14,6 +14,34 @@
 
 static double left(int i, int k) { return k ? i % 5 - 2 : i % 7 - 3; }
 
+/* Independent column dot products are exact for these dyadic inputs.
+ * Poison the output and change the input at the same address on each call. */
+static int checkGram(void) {
+  enum { rows = 257, cols = 19 };
+  const int shapes[][2] = {{1, 1}, {rows, cols}, {1, cols}, {rows, 1}, {rows, cols}};
+  double b[rows*cols] = {0}, gram[cols*cols];
+  size_t bytes = 1;
+  if (cudaSRGram(INT_MAX, INT_MAX, b, gram, &bytes) || bytes ||
+      cudaSRGram(0, 1, b, gram, &bytes) || cudaSRGram(1, 0, b, gram, &bytes)) return 0;
+  for (size_t pass = 0; pass < sizeof(shapes) / sizeof(shapes[0]); ++pass) {
+    const int n = shapes[pass][0], m = shapes[pass][1];
+    for (int j = 0; j < m; ++j)
+      for (int i = 0; i < n; ++i)
+        b[j*n + i] = left(i + j + (int)pass, j % 2);
+    b[0] += 0x1p-20;  /* The squared norm needs more than FP32 precision. */
+    for (int i = 0; i < m*m; ++i) gram[i] = NAN;
+    bytes = 0;
+    if (!cudaSRGram(n, m, b, gram, &bytes) || bytes < (size_t)n*m*sizeof(double)) return 0;
+    for (int j = 0; j < m; ++j)
+      for (int i = 0; i <= j; ++i) {
+        double dot = 0;
+        for (int k = 0; k < n; ++k) dot += b[i*n + k] * b[j*n + k];
+        if (gram[j*m + i] != dot) return 0;
+      }
+  }
+  return 1;
+}
+
 static int check(int n, int m, int parts, int ordered) {
   const size_t entries = (size_t)n * m * parts;
   double *columns = malloc(entries * sizeof(double));
@@ -100,6 +128,10 @@ static int compareOrdered(void) {
 int main(void) {
   CudaSR state = {0};
   double dummy = 0;
+  if (!checkGram()) {
+    fprintf(stderr, "CUDA sample-space Gram check failed\n");
+    return 1;
+  }
   if (cudaSRCreate(&state, INT_MAX, INT_MAX, 2, &dummy) || state.device ||
 #ifdef MVMC_CUDA_ORDERED
       !compareOrdered() || !check(4099, 129, 1, 1) || !check(4099, 129, 2, 1) ||

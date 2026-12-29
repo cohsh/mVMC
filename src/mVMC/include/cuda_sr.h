@@ -22,4 +22,9 @@ void cudaSRDestroy(CudaSR *sr);
  * and returning the accumulated vector on the last. Discard on failure. */
 int cudaSRComponent(CudaSR *sr, int part, const double *x, double *z);
 
+/* Form the upper triangle of B^T B from n-by-m column-major B. The
+ * separate m-by-m output is valid only on success. The reported device
+ * buffer size excludes the CUDA context and library storage. */
+int cudaSRGram(int n, int m, const double *b, double *gram, size_t *workspace_bytes);
+
 #endif

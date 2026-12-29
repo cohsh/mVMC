@@ -92,10 +92,11 @@ def sr_solver_steps(lines, history, samples):
             continue
         match = re.fullmatch(
             r"SR solver: (direct|sample|cg) active=(\d+) samples=(\d+) "
-            r"(?:order=(\d+) residual=(\S+)(?: ranks=(\d+))?(?: components=(2))?|reason=([a-z-]+))", line.rstrip())
+            r"(?:order=(\d+) residual=(\S+)(?: ranks=(\d+))?(?: components=(2))?|reason=([a-z-]+))"
+            r"(?:(?: gram=(cpu|device|fallback)) workspace_bytes=(\d+) gram_seconds=(\S+))?", line.rstrip())
         if not match:
             raise ValueError("Malformed SR solver report")
-        method, active, count, order, value, ranks, components, reason = match.groups()
+        method, active, count, order, value, ranks, components, reason, backend, memory, elapsed = match.groups()
         i = len(records)
         if i >= len(history) or int(active) != history[i][1] or int(count) != samples:
             raise ValueError("SR solver dimensions disagree with input or SRinfo")
@@ -119,6 +120,13 @@ def sr_solver_steps(lines, history, samples):
                     not math.isfinite(residual) or residual < 0):
                 raise ValueError("Invalid SR factor order or residual")
             record.update(order=expected, residual=residual)
+        if backend:
+            if method != "sample" or ranks or reason or not 0 <= float(elapsed) < math.inf:
+                raise ValueError("Invalid sample-space Gram execution")
+            size = 8 * expected * (int(active) + expected) if backend == "device" else 0
+            if int(memory) != size:
+                raise ValueError("Wrong Gram workspace size")
+            record.update(gram=backend, workspace_bytes=size, gram_seconds=float(elapsed))
         records.append(record)
     if records and len(records) != len(history):
         raise ValueError("Incomplete SR solver reports")
@@ -153,6 +161,8 @@ def sr_solvers(work):
         diagnostics["cg"] = cg_counts(iterations)
     if not records:
         return dict(mode="unreported", **diagnostics)
+    if any("gram" in r for r in records):
+        diagnostics["gram_steps"] = records
     counts = {}
     for row in records:
         label = row["method"]
@@ -241,7 +251,7 @@ def cmake_enabled(value):
 
 def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
-    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL"):
+    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL", "MVMC_CUDA_GRAM"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 

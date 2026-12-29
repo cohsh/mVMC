@@ -136,6 +136,14 @@ class Workflow(BenchmarkCase):
         log.write_text(first + second)
         self.assertEqual(sr_solvers(work), dict(mode="reported", steps=2, max_residual=1e-12,
                                                counts={"sample": 1, "direct/dimensions": 1}))
+        gram = first.rstrip() + " gram=device workspace_bytes=1664 gram_seconds=0.05\n"
+        log.write_text(gram + second)
+        self.assertEqual(sr_solvers(work)["gram_steps"][0]["gram"], "device")
+        for bad in (gram.replace("1664", "0"), gram.replace("0.05", "nan"),
+                    gram.replace("device", "fallback"), gram.replace("device", "cpu")):
+            log.write_text(bad + second)
+            with self.assertRaises(ValueError):
+                sr_solvers(work)
         distributed = first.replace("order=8", "order=16").rstrip() + " ranks=2\n"
         log.write_text(distributed + second)
         self.assertEqual(sr_solvers(work)["counts"]["sample"], 1)
