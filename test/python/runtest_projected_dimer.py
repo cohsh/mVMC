@@ -176,6 +176,20 @@ def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
     print(f"{label}: {total - fallback} CUDA measurements, {fallback} CPU fallbacks")
 
 
+def check_cuda_sr_rebuilds(solver, directory, cases, local, procs, no_device):
+    for label in ("regular", "singular"):
+        for cg in (0, 1):
+            work = directory / f"rebuild-{label}-{cg}"
+            with patch.dict(os.environ, MVMC_CUDA_BATCH="1", MVMC_REUSE_MEASUREMENT="0"):
+                run_case(solver, work, cases[label], procs, cg)
+            check_update(work, cases[label], local)
+            counts = cuda_batches(work)
+            expected = SAMPLES if not no_device and not cg and label == "regular" else 0
+            if counts["accelerated"] != expected or counts["fallback"] != SAMPLES - expected:
+                raise AssertionError((work.name, counts))
+            print(work.name, counts)
+
+
 def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, blocked, cg=None):
     stage = "fixed" if cg is None else "sr"
     outputs = []
@@ -293,6 +307,7 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
         for label, pair in cases.items():
             check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
+        check_cuda_sr_rebuilds(solver, directory, cases, local, procs, no_device)
         for cg, phase in ((0, 1), (2, 1j)):
             report = check_sample_step(solver, directory / f"gram-{cg}", phase * cases["mixed"],
                                        local, cg, MVMC_CUDA_GRAM="1", MVMC_SR_GRAM_REFINE="1")

@@ -197,6 +197,13 @@ def charge_inversions(work):
     return dict(attempts=attempts, accepted=accepted)
 
 
+def measurement_steps_key(fields):
+    key = {"0": "NSROptItrStep", "1": "NDataQtySmp"}.get(fields["NVMCCalMode"])
+    if key not in fields or int(fields[key]) <= 0:
+        raise ValueError("Expected an SR or fixed-state measurement count")
+    return key
+
+
 def _visit_counts(work, prefixes, schemas):
     """Check one partition of the requested samples per bin or SR step."""
     mode = None
@@ -214,9 +221,9 @@ def _visit_counts(work, prefixes, schemas):
                 pattern = re.compile(mode + r" samples=(\d+)" +
                                      "".join(rf" {name}=(\d+)" for name in names))
                 fields = modpara_values(work / "modpara.def")
+                if mode == "MVMC_CUDA_BATCH":
+                    steps_key = measurement_steps_key(fields)
                 samples, steps = (int(fields[key]) for key in ("NVMCSample", steps_key))
-                if mode == "MVMC_CUDA_BATCH" and int(fields["NVMCCalMode"]) != 1:
-                    raise ValueError("Expected fixed-state CUDA measurements")
                 totals.update(dict.fromkeys(names, 0))
             match = pattern.fullmatch(line.rstrip())
             if not match:
@@ -389,7 +396,7 @@ def cuda_hops(work):
     if not any(phases.values()):
         return dict(mode="unreported")
     params = modpara_values(work / "modpara.def")
-    steps = int(params["NSROptItrStep" if int(params["NVMCCalMode"]) == 0 else "NDataQtySmp"])
+    steps = int(params[measurement_steps_key(params)])
     if any(len(rows) != steps for rows in phases.values()) or any(
             r["calls"] + r["skipped"] != int(params["NVMCSample"]) for r in phases["measure"]):
         raise ValueError("Incomplete or excessive CUDA hop history")
@@ -397,7 +404,7 @@ def cuda_hops(work):
 
 
 def cuda_batches(work):
-    """Audit the single-rank CUDA/CPU split across fixed-state bins."""
+    """Audit the single-rank CUDA/CPU split across measurement batches."""
     return _visit_counts(work, "MVMC_CUDA_BATCH", {
         "MVMC_CUDA_BATCH": ("NDataQtySmp", ("accelerated", "fallback")),
     })

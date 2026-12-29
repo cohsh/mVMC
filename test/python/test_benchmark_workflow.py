@@ -94,6 +94,9 @@ class Workflow(BenchmarkCase):
         with self.assertRaises(ValueError):
             cuda_batches(work)
 
+        params.write_text("NVMCSample 8\nNSROptItrStep 2\nNVMCCalMode 0\n")
+        self.assertEqual(cuda_batches(work)["accelerated"], 12)
+
     def test_hop_inventory(self):
         work = self.workspace()
         (work / "modpara.def").write_text("NVMCSample 8\nNSROptItrStep 1\nNVMCCalMode 0\n")

@@ -166,6 +166,11 @@ static MeasurementSample measurementSample(int index) {
   return s;
 }
 
+static int useRealSRInverse(void) {
+  /* Optimized translations also read the complex Pfaffian array. */
+  return ordinaryRealCanonical(0) && !FlagOptTrans;
+}
+
 #ifdef MVMC_CUDA
 static void beginPairTile(PairTile *tile, const MeasurementBatch *batch) {
   tile->end = tile->used = 0;
@@ -176,7 +181,10 @@ static void beginPairTile(PairTile *tile, const MeasurementBatch *batch) {
   MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
   /* An explicit CPU determinant request takes precedence, so a declined
    * device result can always fall back to the full skew factorization. */
-  if (worldSize != 1 || batch->parentSize != 1 || sampleStorage.stream || !useRealDirectGreen() ||
+  const int directSR = useRealSRInverse() && mvmcPairReductionAllowed(NVMCCalMode, NSRCG) &&
+                       finiteRealArray(QPFullWeight, NQPFull);
+  if (worldSize != 1 || batch->parentSize != 1 || sampleStorage.stream ||
+      !(useRealDirectGreen() || directSR) ||
       mvmcOptionEnabled("MVMC_PAIR_DETERMINANT") || Ne <= 0 || Ne > Nsite ||
       Nsize != 2LL * Ne || NQPFull <= 0 || batch->end <= batch->start) return;
   const size_t limit = (16u << 20) / sizeof(double) / Ne / Ne;
@@ -376,11 +384,6 @@ static double complex measuredOverlap(int real, int start, int end) {
 
 static size_t realInverseEntries(void) {
   return (size_t)NQPFull * ((size_t)Nsize * Nsize + 1);
-}
-
-static int useRealSRInverse(void) {
-  /* Optimized translations also read the complex Pfaffian array. */
-  return ordinaryRealCanonical(0) && !FlagOptTrans;
 }
 
 static void publishRealInverse(void) {
