@@ -520,6 +520,31 @@ class Protocol(BenchmarkCase):
         history = candidate / "output/zvo_SRinfo.dat"
         history.write_text(prefix + "1\n")
         self.assertTrue(trajectory(base, candidate, "v2")["matches"])
+        states = candidate / "output/zvo_var_001.dat"
+        first = "1 0 0 1 0 0 1 -0 0\n"
+        states.write_text(first + "1 0 0 1 0 0 1.000000000001 0 0\n")
+        result = trajectory(base, candidate, "v2")
+        self.assertTrue(result["matches"])
+        series = result["state_differences"]["pre_update"]
+        signed = series["first_bit_difference"]
+        self.assertEqual((signed["row"], signed["column"], signed["abs_delta"]), (1, 8, 0))
+        numeric = series["first_numeric_difference"]
+        self.assertEqual((numeric["row"], numeric["parameter"], numeric["component"]), (2, 1, "real"))
+        self.assertIsNone(series["first_exceedance"])
+        states.write_text(first + "1 0 0 1 0 0 1.000000000001 0.001 0\n")
+        checkpoint = candidate / "output/zqp_opt.dat"
+        checkpoint.write_text("1 0 0 3 0 0 1.01 0 0\n")
+        result = trajectory(base, candidate, "v2")
+        self.assertFalse(result["matches"])
+        details = result["state_differences"]
+        failed = details["pre_update"]["first_exceedance"]
+        self.assertEqual((failed["row"], failed["column"], failed["component"]), (2, 8, "imaginary"))
+        self.assertEqual(details["checkpoint_moments"]["first_exceedance"]["moment"], "second_moment")
+        self.assertAlmostEqual(details["checkpoint_parameters"]["max_abs"], 0.01)
+        self.assertEqual(details["checkpoint_parameters"]["first_exceedance"]["column"], 7)
+        self.assertEqual(result["errors"]["parameters"]["max_abs"], 2)
+        states.write_text(state * 2)
+        checkpoint.write_text(state)
         history.write_text(prefix + "2\n")
         result = trajectory(base, candidate, "v2")
         self.assertFalse(result["matches"])

@@ -10,7 +10,7 @@ from mvmc_data import (ENERGY_COLUMNS, read_corr, read_energy_bin,
 from regression import modpara_values, read_time, read_timers
 
 
-def agree(left, right, policy, *, locate=False):
+def agree(left, right, policy, *, locate=False, inspect=None):
     """Compare corresponding elements, including every intermediate SR energy."""
     require(left.keys() == right.keys(), "Different observable inventories")
     errors = {}
@@ -22,6 +22,8 @@ def agree(left, right, policy, *, locate=False):
         require(np.all(np.isfinite(delta)), f"Nonfinite difference in {key}")
         fraction = delta / bound
         errors[key] = dict(max_abs=float(delta.max()), tolerance_fraction=float(fraction.max()))
+        if inspect is not None:
+            inspect(key, delta, fraction)
         if locate:
             rows = np.flatnonzero(np.any(fraction.reshape(len(delta), -1) > 1, axis=1))
             errors[key]["first_row"] = int(rows[0]) + 1 if len(rows) else None
@@ -76,7 +78,47 @@ def trajectory(base, candidate, version):
     left, before = read(base)
     right, after = read(candidate)
     require(len(before) == len(after) == steps, "Incomplete sampling counters")
-    errors = agree(left, right, policy, locate=True)
+    state_differences = {}
+
+    def inspect(key, delta, fraction):
+        # zvo_var contains the state before each update. The single checkpoint
+        # record starts with two moment triplets followed by the saved state.
+        if key not in ("pre_update", "parameters"):
+            return
+        rows = steps if key == "pre_update" else 1
+        a, b, error, ratio = (v.reshape(rows, -1) for v in (left[key], right[key], delta, fraction))
+
+        def section(first, last, offset):
+            columns = np.s_[:, first:last]
+            x, y, diff, relative = (v[columns] for v in (a, b, error, ratio))
+
+            def position(mask):
+                # One-based file positions, including the two leading triplets.
+                row, col = divmod(int(mask.argmax()), mask.shape[1])
+                if not mask[row, col]:
+                    return None
+                item = dict(row=row + 1, column=offset + col + 1,
+                            component=("real", "imaginary", "uncertainty")[col % 3],
+                            abs_delta=float(diff[row, col]),
+                            tolerance_fraction=float(relative[row, col]))
+                if offset:
+                    item["parameter"] = col // 3 + 1
+                else:
+                    item["moment"] = ("energy", "second_moment")[col // 3]
+                return item
+
+            return dict(max_abs=float(diff.max()), tolerance_fraction=float(relative.max()),
+                        first_bit_difference=position(x.view(np.uint64) != y.view(np.uint64)),
+                        first_numeric_difference=position(x != y),
+                        first_exceedance=position(relative > 1))
+
+        if key == "pre_update":
+            state_differences[key] = section(0, None, 6)
+        else:
+            state_differences["checkpoint_moments"] = section(0, 6, 0)
+            state_differences["checkpoint_parameters"] = section(6, None, 6)
+
+    errors = agree(left, right, policy, locate=True, inspect=inspect)
     if cg:
         # Iteration counts are discrete, including for very large iteration limits.
         different = np.flatnonzero(left["iterations"] != right["iterations"])
@@ -84,7 +126,7 @@ def trajectory(base, candidate, version):
             errors["iterations"]["first_row"] = int(different[0]) + 1
     counter = next((a["step"] for a, b in zip(before, after) if a != b), None)
     match = counter is None and all(e["first_row"] is None for e in errors.values())
-    result = dict(steps=steps, version=policy["version"], errors=errors,
+    result = dict(steps=steps, version=policy["version"], errors=errors, state_differences=state_differences,
                   first_counter_difference=counter, matches=match, convergence="undetermined")
     if cg:
         result["iterations"] = {"base": left["iterations"].astype(int).tolist(),
