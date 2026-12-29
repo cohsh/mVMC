@@ -22,6 +22,6 @@ The original methods and software are the work of the upstream mVMC developers.
 - Direct Green functions preserve spin labels, including paired spin flips at fixed spin projection. Ordinary real measurements with real projection weights and fixed-spin real SR without optimized translations can use the real inverse directly.
 - Stabilized Lanczos estimators work with either block-update build setting. Selective repair uses immediate inverse updates.
 - [Research tools](skills/README.md) check inputs and restarts, diagnose SR and sampling, extract correlations and compare costs at a specified statistical precision.
-- [Versioned benchmarks](benchmarks/README.md) compare the C solver directly with upstream mVMC 1.5.0. Daily checks can reuse a stored control. Published comparisons measure both revisions together.
+- [Versioned benchmarks](benchmarks/README.md) compare the C solver directly with upstream mVMC 1.5.0. The [model suite](benchmarks/README.md#model-coverage) checks 17 fixed-state workloads across Hubbard, Kondo and spin systems. Daily checks can reuse a stored control. Published comparisons measure both revisions together.
 
 See the [changelog](CHANGELOG.md) for compatibility details.

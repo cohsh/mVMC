@@ -576,6 +576,14 @@ configurations under different Hamiltonians. For instance, changing the
 sign of the on-site interaction changes the local energy while leaving
 the sampling weight unchanged. Interpret ratios within each case only.
 
+The [first matched run](../docs/data/2026-12-29-models-2f2d650a8fdbd3e0.json)
+retains a slow kagome trial that left the timing check inconclusive.
+We repeated the [entire suite](../docs/data/2026-12-29-models-19dd4835c7fe1e6b.json)
+with the same binaries and inputs. The delay did not recur. All 17
+measurement cases met the fixed-work budgets on the repeat. Timing for
+input generation remained inconclusive for the half-filled and four-hole
+square Hubbard cases. Each record retains all six measured pairs.
+
 ## All-site spin correlations
 
 Run on Linux with `taskset` and at least 12 available physical cores.
