@@ -237,17 +237,11 @@ actual use and fallbacks before attributing a speedup.
 | `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
 | `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
 
-With the switch unset, ordinary real CG uses cache panels automatically
-on one rank and one OpenMP thread with a positive shift, fixed particle
-number and spin projection, no rescaling or diagonal preconditioner, at least 4,096 active
-parameters, at least 128 samples in groups of eight and at least 4 MiB
-of derivative columns. This excludes general orbitals, reweighting, BackFlow,
-RBMs and Lanczos. A failed iteration or full-width residual check
-restarts CG from zero at full width before the usual solver fallback.
-For standalone controls, use `MVMC_CG_PANELS=0` for full width or
-`MVMC_CG_PANELS=1` for the original forced panel experiment without the
-automatic retry. Inspect the run log for rejected attempts. The iteration
-count in the SR history describes the final solve. Keep BLAS single-threaded for the serial comparison.
+SR-CG uses full-width products by default, including large real solves.
+Only `MVMC_CG_PANELS=1` requests the single-rank panel experiment.
+The product spans all local samples for multiple ranks, residual checks
+and diagnostic matrices. A small residual alone cannot certify the same
+CG stopping iteration. Keep BLAS single-threaded for serial comparisons.
 
 Both paired pivots and BLAS panel boundaries can change roundoff. Check
 sampling counters, all intermediate energies, parameter histories and CG
@@ -255,12 +249,12 @@ iteration counts on the intended machine. A shorter solve with a different
 stopping point needs separate numerical review.
 
 In the [8×8 Hubbard comparison with OpenBLAS 0.3.15](../docs/data/2026-12-29-large-9d94ee3fac4e3ffe.json),
-the default SR-CG run failed the upstream energy check at step three.
+the former automatic panel selection failed the upstream energy check at step three.
 The iteration counts already differed at step one. The [preceding fork
 revision](../docs/data/2026-12-29-large-27be02620bd8bd29.json) reproduced
 the same discrepancy. For diagnosis, replay the same Expert inputs with
 `MVMC_CG_PANELS=0` and run `bench.py trajectory` against the upstream output.
-Both fork revisions matched upstream in that control. The default comparison
+Both fork revisions matched upstream in that control. The original record
 remains invalid. The fixed-state measurement uses no SR solve and passed
 its separate checks of moments, density and Green functions.
 

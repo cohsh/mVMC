@@ -20,37 +20,21 @@ You should have received a copy of the GNU General Public License
 along with this program. If not, see http://www.gnu.org/licenses/. 
 */
 
-#include "mvmc_options.h"
-
 #ifdef MVMC_SRCG_REAL
 /* Both scalar types use the real part of the covariance. A complex
  * derivative supplies two real matrices, accumulated in that order. */
 typedef struct {
   MPI_Comm comm;
-  int distributed, width, automatic;
+  int distributed, width;
 } SRCGProduct;
-
-#include "canonical_config.h"
 
 static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
   int size;
   MPI_Comm_size(comm, &size);
-  SRCGProduct plan = {comm, size > 1, NVMCSample, 0};
-  if (!allowPanels || size != 1 || n <= 0) return plan;
-  const int eligible = SRCGLargeProduct(n, NVMCSample) && ordinarySerialCanonical(size, 0)
-      && NSplitSize == 1 && !RescaleSmat && !useDiagScale && SRPositiveShift();
-  if (mvmcOptionOrDefault("MVMC_CG_PANELS", eligible)) {
-    /* Target 256 KiB of columns with at least one group of eight.
-     * BLAS may round the partial products differently from a full call. */
-    int width = (256 * 1024 / sizeof(double)) / n;
-    width = width < 8 ? 8 : width - width % 8;
-    if (width < plan.width) {
-      plan.width = width;
-      plan.automatic = getenv("MVMC_CG_PANELS") == NULL;
-      fprintf(stderr, "MVMC_CG_PANELS active=%d samples=%d width=%d\n",
-              n, NVMCSample, width);
-    }
-  }
+  SRCGProduct plan = {comm, size > 1, SRCGProductWidth(n, NVMCSample, size, allowPanels)};
+  if (plan.width < NVMCSample)
+    fprintf(stderr, "MVMC_CG_PANELS active=%d samples=%d width=%d\n",
+            n, NVMCSample, plan.width);
   return plan;
 }
 
@@ -161,15 +145,6 @@ static int SRCGSolve(MPI_Comm comm) {
   if (!solved) {
     product = SRCGPlanProduct(nSmat, comm, 1);
     info = SRCGIterate(nSmat, &work, product, useDiagScale);
-    /* Panel boundaries can change BLAS rounding. Check the original
-     * operator and restart from zero before considering a solver fallback. */
-    double residual = NAN;
-    if (product.automatic && (info < 0 || !SRCheckStoredSolve(nSmat, &work, comm, &residual))) {
-      fprintf(stderr, "SR-CG retry with full-width products reason=%s info=%d residual=%g\n",
-              info < 0 ? "iteration" : "residual", info, residual);
-      product = SRCGPlanProduct(nSmat, comm, 0);
-      info = SRCGIterate(nSmat, &work, product, useDiagScale);
-    }
   }
   if (info < 0) {
     fallback_iter = -info - 1;

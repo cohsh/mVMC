@@ -12,11 +12,18 @@ the Free Software Foundation, either version 3 of the License, or
 #define MVMC_SRCG_LAYOUT_H
 
 #include "include/gc_size.h"
+#include "include/mvmc_options.h"
 
-/* At these dimensions the real matrix occupies at least 4 MiB.
- * The CG cache target admits only the minimum panel width. */
-static inline int SRCGLargeProduct(int active, int samples) {
-  return active >= 4096 && samples >= 128 && samples % 8 == 0;
+/* A different grouping of the sample sum can change the CG stopping
+ * iteration even when the final residual is small. Preserve the full
+ * BLAS product unless a single-rank experiment explicitly requests panels.
+ * Independent residuals and diagnostic products always use full width. */
+static inline int SRCGProductWidth(int active, int samples, int ranks, int allowPanels) {
+  if (!allowPanels || ranks != 1 || active <= 0 || !mvmcOptionEnabled("MVMC_CG_PANELS"))
+    return samples;
+  int width = (256 * 1024 / sizeof(double)) / active;
+  width = width < 8 ? 8 : width - width % 8;
+  return width < samples ? width : samples;
 }
 
 /* Offsets in doubles. Each BLAS dimension fits in int, but a column

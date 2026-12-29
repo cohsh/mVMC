@@ -79,10 +79,14 @@ static int check_boundaries(void) {
       SRAutoGramFits(6, 48, 1, 16, 4) || !SRAutoGramFits(6, 49, 1, 16, 2) ||
       SRGramBlock(INT_MAX, 2) != INT_MAX / 2 + 1) return 1;
 
-  if (!SRCGLargeProduct(4096, 128) || SRCGLargeProduct(4095, 128) ||
-      SRCGLargeProduct(4096, 129) || SRCGLargeProduct(8192, 64) ||
-      SRCGLargeProduct(2048, 1024) || SRCGLargeProduct(4096, 0) ||
-      !SRCGLargeProduct(INT_MAX, INT_MAX - 7)) return 1;
+  /* The 8 x 8 fixed-work SR-CG case previously split these 128 samples. */
+  if (unsetenv("MVMC_CG_PANELS") || SRCGProductWidth(4170, 128, 1, 1) != 128 ||
+      setenv("MVMC_CG_PANELS", "0", 1) || SRCGProductWidth(4170, 128, 1, 1) != 128 ||
+      setenv("MVMC_CG_PANELS", "1", 1) || SRCGProductWidth(4170, 128, 1, 1) != 8 ||
+      SRCGProductWidth(4170, 128, 1, 0) != 128 || SRCGProductWidth(4170, 128, 2, 1) != 128 ||
+      SRCGProductWidth(2048, 129, 1, 1) != 16 || SRCGProductWidth(0, 128, 1, 1) != 128 ||
+      SRCGProductWidth(INT_MAX, 3, 1, 1) != 3 || SRCGProductWidth(4096, 0, 1, 1) != 0 ||
+      unsetenv("MVMC_CG_PANELS")) return 1;
 
   zeroAllocation = GCCheckedMalloc(0, "logical zero allocation");
   if (zeroAllocation == NULL) return 1;

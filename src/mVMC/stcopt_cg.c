@@ -117,9 +117,6 @@ static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
 static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
                                 MPI_Comm comm, int rank, int size, int limit);
 
-static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
-                              double *residual);
-
 static double SRCGQuotient(double numerator, double denominator) {
   if (!isfinite(numerator) || !isfinite(denominator) || fabs(denominator) < 1.0e-20)
     return NAN;
