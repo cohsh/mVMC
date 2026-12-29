@@ -20,33 +20,6 @@ the Free Software Foundation, either version 3 of the License, or
 #include <math.h>
 #include <string.h>
 
-static void real_sum_reset(MVMCKrylovStreamingRealSum *sum) {
-  sum->sum = 0.0;
-  sum->compensation = 0.0;
-}
-
-static MVMCKrylovStatus real_sum_add(
-    MVMCKrylovStreamingRealSum *sum, double value) {
-  double next;
-  if (sum == NULL || !isfinite(value)) {
-    return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
-  }
-  next = sum->sum + value;
-  if (!isfinite(next)) return MVMC_KRYLOV_STATUS_NONFINITE;
-  if (fabs(sum->sum) >= fabs(value)) {
-    sum->compensation += (sum->sum - next) + value;
-  } else {
-    sum->compensation += (value - next) + sum->sum;
-  }
-  if (!isfinite(sum->compensation)) return MVMC_KRYLOV_STATUS_NONFINITE;
-  sum->sum = next;
-  return MVMC_KRYLOV_STATUS_OK;
-}
-
-static double real_sum_value(const MVMCKrylovStreamingRealSum *sum) {
-  return sum->sum + sum->compensation;
-}
-
 static void complex_sum_reset(MVMCKrylovStreamingComplexSum *sum) {
   real_sum_reset(&sum->real);
   real_sum_reset(&sum->imag);

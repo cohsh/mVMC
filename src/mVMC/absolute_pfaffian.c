@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/compensated_sum.h"
 #include "include/finite_complex.h"
 #include "absolute_pfaffian.h"
 
@@ -1582,21 +1583,6 @@ MVMCPfaffianStatus mvmc_scaled_complex_multiply(
   return MVMC_PFAFFIAN_STATUS_OK;
 }
 
-static int neumaier_add(double value, double *sum, double *compensation) {
-  double updated;
-  if (sum == NULL || compensation == NULL || !isfinite(value)) return 0;
-  updated = *sum + value;
-  if (!isfinite(updated)) return 0;
-  if (fabs(*sum) >= fabs(value)) {
-    *compensation += (*sum - updated) + value;
-  } else {
-    *compensation += (value - updated) + *sum;
-  }
-  if (!isfinite(*compensation)) return 0;
-  *sum = updated;
-  return 1;
-}
-
 MVMCPfaffianStatus mvmc_scaled_complex_sum_ordered(
     const MVMCScaledComplex *values, size_t value_count,
     MVMCScaledComplex *result) {
@@ -1653,9 +1639,9 @@ MVMCPfaffianStatus mvmc_scaled_complex_sum_ordered(
     magnitude = exp(values[index].log_abs - scale);
     term = magnitude * values[index].phase;
     if (!finite_complex(term) ||
-        !neumaier_add(creal(term), &real_sum, &real_compensation) ||
-        !neumaier_add(cimag(term), &imag_sum, &imag_compensation) ||
-        !neumaier_add(magnitude, &abs_sum, &abs_compensation)) {
+        !mvmcCompensatedAdd(creal(term), &real_sum, &real_compensation) ||
+        !mvmcCompensatedAdd(cimag(term), &imag_sum, &imag_compensation) ||
+        !mvmcCompensatedAdd(magnitude, &abs_sum, &abs_compensation)) {
       *result = scaled_nonfinite();
       return MVMC_PFAFFIAN_STATUS_OK;
     }

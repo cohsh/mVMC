@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/compensated_sum.h"
 #include "include/krylov_checked.h"
 #include "include/krylov_timing.h"
 #include "include/finite_complex.h"
@@ -667,24 +668,13 @@ static void sort_neighbors(MVMCBoundedEvaluation *evaluation, size_t base,
   }
 }
 
-static void raw_accumulator_add_component(double value, double *sum,
-                                          double *compensation) {
-  const double updated = *sum + value;
-  if (fabs(*sum) >= fabs(value)) {
-    *compensation += (*sum - updated) + value;
-  } else {
-    *compensation += (value - updated) + *sum;
-  }
-  *sum = updated;
-}
-
 static int raw_accumulator_add(MVMCRawComplexAccumulator *accumulator,
                                double complex value) {
   if (accumulator == NULL || !finite_complex(value)) return 0;
-  raw_accumulator_add_component(creal(value), &accumulator->real_sum,
-                                &accumulator->real_compensation);
-  raw_accumulator_add_component(cimag(value), &accumulator->imag_sum,
-                                &accumulator->imag_compensation);
+  mvmcCompensatedStep(creal(value), &accumulator->real_sum,
+                      &accumulator->real_compensation, 1);
+  mvmcCompensatedStep(cimag(value), &accumulator->imag_sum,
+                      &accumulator->imag_compensation, 1);
   return isfinite(accumulator->real_sum) &&
          isfinite(accumulator->real_compensation) &&
          isfinite(accumulator->imag_sum) &&

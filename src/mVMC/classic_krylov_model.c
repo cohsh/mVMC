@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
+#include "include/compensated_sum.h"
 #include "include/krylov_checked.h"
 #include "classic_krylov_model.h"
 
@@ -306,19 +307,6 @@ static int pair_compare(const void *left_pointer, const void *right_pointer) {
   return 0;
 }
 
-static int add_real(double value, double *sum, double *compensation) {
-  const double updated = *sum + value;
-  if (!isfinite(value) || !isfinite(updated)) return 0;
-  if (fabs(*sum) >= fabs(value)) {
-    *compensation += (*sum - updated) + value;
-  } else {
-    *compensation += (value - updated) + *sum;
-  }
-  if (!isfinite(*compensation)) return 0;
-  *sum = updated;
-  return 1;
-}
-
 static MVMCKrylovStatus compact_transfers(MVMCClassicKrylovTransfer *values,
                                           int *count) {
   int input = 0;
@@ -330,10 +318,10 @@ static MVMCKrylovStatus compact_transfers(MVMCClassicKrylovTransfer *values,
     double real_sum = 0.0, real_compensation = 0.0;
     double imag_sum = 0.0, imag_compensation = 0.0;
     do {
-      if (!add_real(creal(values[input].coefficient), &real_sum,
-                    &real_compensation) ||
-          !add_real(cimag(values[input].coefficient), &imag_sum,
-                    &imag_compensation)) {
+      if (!mvmcCompensatedAdd(creal(values[input].coefficient), &real_sum,
+                              &real_compensation) ||
+          !mvmcCompensatedAdd(cimag(values[input].coefficient), &imag_sum,
+                              &imag_compensation)) {
         return MVMC_KRYLOV_STATUS_NONFINITE;
       }
       ++input;
@@ -363,7 +351,7 @@ static MVMCKrylovStatus compact_sites(MVMCClassicKrylovSiteCoupling *values,
     const int site = values[input].site;
     double sum = 0.0, compensation = 0.0;
     do {
-      if (!add_real(values[input].coefficient, &sum, &compensation)) {
+      if (!mvmcCompensatedAdd(values[input].coefficient, &sum, &compensation)) {
         return MVMC_KRYLOV_STATUS_NONFINITE;
       }
       ++input;
@@ -399,7 +387,7 @@ static MVMCKrylovStatus compact_pairs(MVMCClassicKrylovPairCoupling *values,
     const int second = values[input].second_site;
     double sum = 0.0, compensation = 0.0;
     do {
-      if (!add_real(values[input].coefficient, &sum, &compensation)) {
+      if (!mvmcCompensatedAdd(values[input].coefficient, &sum, &compensation)) {
         return MVMC_KRYLOV_STATUS_NONFINITE;
       }
       ++input;

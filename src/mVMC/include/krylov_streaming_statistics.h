@@ -14,6 +14,7 @@ the Free Software Foundation, either version 3 of the License, or
 #if defined(MVMC_ENABLE_ABSOLUTE_KRYLOV_REFERENCE) ||                         \
     defined(MVMC_ENABLE_POWER_LANCZOS_BOUNDED_ENGINE)
 
+#include "compensated_sum.h"
 #include "krylov_fock_reference.h"
 
 #include <complex.h>
@@ -29,6 +30,24 @@ typedef struct {
   double sum;
   double compensation;
 } MVMCKrylovStreamingRealSum;
+
+static inline void real_sum_reset(MVMCKrylovStreamingRealSum *sum) {
+  sum->sum = 0.0;
+  sum->compensation = 0.0;
+}
+
+static inline MVMCKrylovStatus real_sum_add(
+    MVMCKrylovStreamingRealSum *sum, double value) {
+  if (sum == NULL || !isfinite(value)) {
+    return MVMC_KRYLOV_STATUS_INVALID_ARGUMENT;
+  }
+  return mvmcCompensatedAdd(value, &sum->sum, &sum->compensation)
+             ? MVMC_KRYLOV_STATUS_OK : MVMC_KRYLOV_STATUS_NONFINITE;
+}
+
+static inline double real_sum_value(const MVMCKrylovStreamingRealSum *sum) {
+  return sum->sum + sum->compensation;
+}
 
 typedef struct {
   MVMCKrylovStreamingRealSum real;
