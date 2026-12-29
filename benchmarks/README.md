@@ -228,7 +228,8 @@ actual use and fallbacks before attributing a speedup.
 | `checked-fixed` | `MVMC_STREAM_FIXED=checked` | Check the updated sampler inverse and signed Pfaffian before borrowing them on a fixed-state visit. |
 | `stream-fixed` | `MVMC_STREAM_FIXED=1` | Ordinary serial real fixed-state measurements with unblocked updates. Keep two configurations and reuse an exact inverse on immediate returns. |
 | `stream` | `MVMC_STREAM_SR=1` | Ordinary serial real SR with unblocked updates. Measure each configuration immediately and borrow a fresh full factorization when available. |
-| `sr-auto`, `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=auto`, `sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
+| `sr-auto` | `MVMC_SR_SOLVER=auto` | Select from the eligible [stored-column solvers](#stored-sr-columns) for the requested direct or CG input. |
+| `sr-sample`, `sr-direct`, `sr-cg` | `MVMC_SR_SOLVER=sample`, `direct`, `cg` | Choose a method within SR-CG (`NSRCG=1` or `2`). |
 | `sr-auto-direct` | `MVMC_SR_SOLVER=auto-direct` | Try sample space for [direct SR](#stored-sr-columns) with `NSRCG=0` and `NStore=1`. Leaves SR-CG unchanged. |
 
 With the switch unset, ordinary real CG uses cache panels automatically
@@ -347,14 +348,29 @@ amplitudes and the first update as well as complete runs.
 
 ### Stored SR columns
 
-With $P$ active real directions and $M$ samples, let $A$ contain centered
-derivatives weighted by $\sqrt{w_j/\sum w_j}$. For a positive diagonal
-shift $D$, write $B=D^{-1/2}A$. The Woodbury solve factors
-$I+B^T B$ of order $M$ in place of $I+BB^T$ of order $P$. Beyond the
-stored columns, the factor needs $O(\min(P,M)^2)$ space. The solver
-forms its upper triangle and borrows idle CG vectors if the factor fits
-($M^2 \leq 3P$ in sample space or $P^2 \leq 3P+M$ in parameter space).
-The sample solve costs $O(PM^2+M^3)$ and can lose accuracy by subtraction.
+Use one independent chain per rank (`NSplitSize=1`) in the canonical
+ensemble. Let $P$ count active real parameter directions and $L$ the
+samples on each of $R$ ranks. The number of real columns is $M=cRL$,
+where $c=1$ for real states and $c=2$ for complex states. For each
+derivative $O_j$, the columns of $A$ are
+
+$$
+\sqrt{w_j / \sum_k w_k}\,
+\left[\operatorname{Re} O_j - \langle\operatorname{Re} O\rangle_w,
+      \operatorname{Im} O_j\right].
+$$
+
+Omit the imaginary column for real states. Only the real mean enters
+[mVMC's covariance](../src/mVMC/stcopt.c). Centering both columns
+would change the equation. Two columns from one configuration still
+represent one Monte Carlo sample.
+
+For a positive diagonal shift $D$, set $B=D^{-1/2}A$. The Woodbury
+solve factors $I+B^T B$ of order $M$ in place of $I+BB^T$ of order $P$.
+It costs $O(PM^2+M^3)$ and can lose accuracy by subtraction. The factor
+uses $O(\min(P,M)^2)$ space. On one rank the solver borrows idle CG
+vectors when $M^2 \leq 3P$ in sample space or $P^2 \leq 3P+M$ in
+parameter space.
 
 **Direct SR.** Keep the original Expert files, initial parameters and
 seed. Run the control with the selector unset. For an isolated comparison
@@ -365,12 +381,13 @@ For a standalone run use
 MVMC_SR_SOLVER=auto-direct vmc.out -e namelist.def initial.def
 ~~~
 
-This option requires a real canonical state, one rank, `NSplitSize=1`,
-`NStore=1`, ordinary positive-shift SR and no reweighting. It keeps the
-direct parameter indices and eight-column `SRinfo`. With $2M \le P$ it
-can form just the means and diagonal before solving in sample space,
-avoiding both quadratic parameter matrices. The stored and packed
-derivatives still require space proportional to the sample count.
+Both `auto-direct` and `auto` can select sample space for `NSRCG=0`,
+`NStore=1` with ordinary positive-shift SR and no reweighting. The
+direct parameter indices and eight-column `SRinfo` are preserved.
+With $2M \le P$ the solver can form just the means and diagonal
+before solving in sample space, avoiding both quadratic parameter
+matrices. The stored and packed derivatives still require space
+proportional to the sample count.
 
 The solver checks $r=g-(AA^T+D)x$ using the original uncentered columns.
 For $t=$ `DSROptCGTol` it requires $\|r\|_2 < Pt$ and
@@ -406,7 +423,7 @@ a difference and an invalid comparison, respectively. Inspect the first
 difference before interpreting a later drift. Printed acceptance rates
 are rounded and cannot prove identical configurations.
 
-**SR-CG.** On a single rank, `sr-auto` tries the smaller dense system when
+**SR-CG.** `sr-auto` tries the smaller dense system when
 its order is at most half the larger dimension and below twice the CG
 iteration limit. A further [work estimate](../src/mVMC/stcopt_cg_layout.h)
 includes the triangular product, Cholesky solve, column scaling, Woodbury
@@ -419,14 +436,23 @@ excessive residual retain CG from its original starting point. Compare
 the first update with streaming direct SR under the same shift and cutoff.
 Use `large` to check whether the savings persist at higher parameter counts.
 
-For real canonical SR-CG with one independent chain per rank
-(`NSplitSize=1`), `MVMC_SR_SOLVER=sample` and `auto` can also solve
-in sample space across ranks. For $R$ ranks with $L$ samples each, use
-$M=RL$ in the cost estimate. Each rank collects all samples for a block
-of parameter rows. Summing their Gram matrices includes cross-chain
-terms. Each rank factors the same $M$-dimensional matrix. Automatic
-selection also requires $M^2 \le PL$ to limit replicated storage.
-The solver log reports $L$, the rank count and the global factor order.
+**MPI.** In sample space, each rank collects all columns for a block
+of parameter rows. Summing the partial Gram matrices includes the
+cross-chain terms. In parameter space the local products add directly,
+without redistributing the columns. Only rank zero factors the sum and
+broadcasts the solution. The original operator checks the residual on
+all ranks before any update. A direct retry reduces the rebuilt overlap
+from all chains while retaining the previously reduced energy moments.
+
+Automatic selection requires $q^2 \le P c L$ for a distributed factor of
+order $q$. Allow additional space for a padded exchange buffer when
+$P$ is not a multiple of $R$ in sample space. For CG inputs the estimate
+uses the largest row block and the full root factorization. The volume
+of collective operations must also fit the CG budget, including column
+exchange, factor reduction, solution broadcast and residual evaluation.
+These comparisons count operations and doubles, without modelling
+network latency. Inspect `samples`, `ranks` and `components` in accepted
+solver reports. An omitted rank or component count means one.
 
 Use `bench.py solvers` on both trials. The `cg` field totals actual
 iterations from nonnegative CG rows and counts negative status rows

@@ -117,11 +117,13 @@ Keep test harness timings separate from solver benchmarks.
 - Changing rank count with fixed `NSplitSize` can change the number of chains.
   Record total proposals, warmup and samples. For strong scaling keep the
   global workload fixed. Check actual MPI execution before using the ratio.
-- For real stored SR-CG with one chain per rank, check [sample-space
-  selection](../../benchmarks/README.md#stored-sr-columns) using the
-  global sample count. Compare measured CG iterations from `solvers`
-  with the configured cap. Even a small residual can accompany a
-  different optimization trajectory. Keep the strict same-method check.
+- For [automatic SR](../../benchmarks/README.md#stored-sr-columns),
+  check the logged factor order against the active dimension and
+  `samples × ranks × components`. Complex states double the column count,
+  while the number of samples stays fixed. Use `bench.py solvers` on
+  both trials. Compare actual CG iterations against the cap and report
+  retries separately. Keep the strict trajectory check even when the
+  residual is small.
 - Compare direct and CG memory with the active parameter count and the
   retained derivative columns. Record solver residuals and failed steps.
   A smaller final SR matrix need not reduce the cost of forming moments.

@@ -28,7 +28,16 @@ python3 "$check" build --tier edit --area pfaffian --area projection --run
 For SR-CG storage changes, the explicit `NSRCG_NStore_Compare` case above
 checks that changing `NStore` leaves both CG variants unchanged. Both
 settings use stored derivatives for CG. Compare the same sample columns,
-active map, residuals and final update. For projection compression add
+active map, residuals and final update.
+
+For solver selection, run `SR_StoredSolvers` and, in an MPI build,
+`SR_StoredSolvers_mpi`. Both compare real and complex updates with
+streaming direct SR. Check both orientations of the Gram matrix and
+the forced residual rejection. For direct retries compare all eight
+diagnostic fields. A CG retry must start from the original zero vector.
+Use `GCSize_Unit` for dimension, memory and work limits.
+
+For projection compression add
 `Spin_Compression` on a build without blocked updates.
 For a change to projected amplitudes, inspect a singular component and a
 true node separately with the [dimer reference](dimer.md). A changed
