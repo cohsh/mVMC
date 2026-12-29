@@ -4,9 +4,10 @@ These tests extend the optimization and separate its cost from the cost
 of estimating an observable. See the [benchmark tables](../BENCHMARKS.md)
 and the [standard](../docs/data/2026-12-28-standard-34b039538b7baf3e.json)
 and [large](../docs/data/2026-12-28-large-301999384ff64b33.json) records for
-the repeated runs. The following checks are supplemental runs on 28 December
-2026, with one timed execution per optimization and seed. They do not
-establish time to a converged variational state.
+the repeated runs on 28 December 2026. The supplemental checks below
+use one timed execution per optimization and seed. They do not establish
+time to a converged variational state. The [complex extension](#complex-orbital-parameters)
+uses a later revision.
 
 ## Conditions
 
@@ -98,3 +99,52 @@ time the target SE was reached is unknown. The [projection](../skills/mvmc-perfo
 holds optimization time fixed and multiplies observation time by the
 squared ratio of observed SE to target SE, assuming independent repetitions
 at unchanged efficiency. The ratios include all changes since upstream.
+
+## Complex orbital parameters
+
+On 29 December 2026 we repeated the [common-precision experiment](#cost-at-a-common-sampling-precision)
+with the [updated solver](https://github.com/cohsh/mVMC/commit/3296fb832350e06cae8d5c5a14e702f7efa79007)
+and the same unmodified upstream 1.5.0 reference. Use the [same CPU and
+software](../docs/data/environments/env-b0380bb2457155cb747fab4f.json),
+one serial process and one requested OpenMP and BLAS thread. Actual
+thread counts were unavailable. This is a separate diagnostic from the
+[real standard suite](../docs/data/2026-12-29-standard-bdc3706d02933544.json).
+
+In the 6 × 6 Expert input set `ComplexType` to 1 in `orbitalidx.def`.
+Keep the v2 initial amplitudes. Run upstream first, then the fork with
+`MVMC_SR_SOLVER=auto-direct`. Use the same 100 steps, averaging window,
+seed and 32 samples per step as above. Each step used 64 real columns
+and between 1,907 and 3,130 active directions. All 100 sample-space
+solves passed the original residual check, with a maximum norm of
+5.58e-12 or less. Optimization peak RSS fell from 335.21 to 28.02 MiB.
+
+The printed sampling counters and all eight `SRinfo` columns agreed
+throughout. The maximum absolute difference in a pre-update parameter
+was 5.11e-12 or less. Every trajectory comparison used less than 4.1%
+of the elementwise allowance. The median largest update over the last
+50 steps was 0.125. Optimization convergence remains undetermined.
+
+Freeze the upstream checkpoint for both executables and unset the SR
+selector. Use the 12 seeds and the observation protocol above. For
+each observable the two executables returned identical means on every
+matched seed. The paired differences have zero sample variance, so
+they cannot diagnose mixing. The uncertainty estimates below use the
+independent chains within each executable.
+
+| Observable | Mean | Replica SE | Median integrated autocorrelation time (bins) | Effective bins (sum) |
+|:---|---:|---:|---:|---:|
+| Total energy | 27.71182 | 0.03717 | 0.500 | 2,883 |
+| Hopping correlator | −0.003272 | 0.002031 | 0.506 | 2,876 |
+| Density correlator | 0.276306 | 0.002257 | 0.600 | 2,399 |
+
+| Solver cost | Upstream s | Fork s | Ratio |
+|:---|---:|---:|---:|
+| Optimization, 100 steps | 26.121 | 1.598 | 16.35× |
+| Fixed-state observations, 12 serial runs | 52.753 | 47.667 | 1.11× |
+| Measured sum, energy SE 0.03717 | 78.874 | 49.264 | 1.60× |
+| Projected sum, energy SE 0.025 | 142.71 | 106.94 | 1.33× |
+
+Observation dominated the fork's measured total. The last row uses the
+same inverse-square projection as above. The first time to a specified
+precision was not measured. These timings provide no estimate of the
+variational bias.
