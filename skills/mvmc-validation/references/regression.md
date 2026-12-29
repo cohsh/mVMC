@@ -132,3 +132,9 @@ For [SR-CG timings](../../../benchmarks/README.md#independent-timings), verify
 the solver path and the numerical trajectory separately. Check the first
 differing update, CG iteration count and sampling counters. A small true
 residual alone cannot certify the next step of an optimization.
+
+Use [the SR-CG comparison](../../../benchmarks/README.md#separating-arithmetic-drift-from-solver-error)
+to test the independent updates. Inspect the first product and normalized
+state after step one. Check the ordered profile against the sample-space
+solution as well as the ordered CPU solver. Report cross-order disagreements
+and nonconvergence, even when the ordered results are identical.

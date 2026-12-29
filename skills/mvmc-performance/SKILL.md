@@ -23,7 +23,10 @@ For [GPU SR-CG](../../benchmarks/README.md#independent-timings), use
 Check `device_steps` against `expected_steps` and inspect trajectory
 differences before quoting any ratio. Report host RSS separately from
 device buffers. Reserve `MVMC_CUDA_SR=1` for numerical diagnostics.
-Never time its CPU replay as GPU performance.
+Never time its CPU replay as GPU performance. Use
+[`cuda-sr-validate`](../../benchmarks/README.md#separating-arithmetic-drift-from-solver-error)
+to isolate product order. Its fixed-order CPU reference is for validation.
+Retain the original BLAS timings and withhold ratios on trajectory drift.
 
 For pair inversion, compare three runs of the same device-capable executable on eligible input.
 Use the default CPU path, then `MVMC_PAIR_DETERMINANT=1` alone and finally

@@ -41,8 +41,10 @@ The default build needs no CUDA toolkit. For a separate build of the same
 source, add `-DMVMC_CUDA=ON` to step 2 with CMake 3.17 or newer, the CUDA
 runtime and cuBLAS. Use `-DCUDAToolkit_ROOT` if discovery is ambiguous.
 With testing enabled, check the CPU fallback first. Run the CUDA group
-only on an allocated GPU. Leave both CUDA switches unset in the parent
-process.
+only on an allocated GPU. Leave CUDA and experimental SR switches unset in the parent process.
+For [fixed-order validation](../../benchmarks/README.md#separating-arithmetic-drift-from-solver-error),
+add `-DMVMC_CUDA_ORDERED=ON` with a CUDA compiler suitable for the device.
+Rebuild both test and solver executables before comparing results.
 
 ```sh
 python3 skills/mvmc-build/scripts/check_build.py build-cuda ProjectedDimer_NoDevice --run

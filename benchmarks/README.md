@@ -348,8 +348,8 @@ and device memory separately. Keep the projection rule fixed across arms.
 ### CUDA SR-CG verification
 
 Use one MPI rank, one visible GPU and a CUDA build. Leave the solver
-switches unset in the parent process. Both GPU modes use FP64 cuBLAS
-products and the same stopping criterion as the CPU.
+switches unset in the parent process. Both GPU modes use FP64. The default
+products use cuBLAS. The CPU owns the iteration and stopping rule.
 
 | Mode | Which update does the next step use? | Purpose |
 |---|---|---|
@@ -394,6 +394,72 @@ revalidate a complete run against its saved inputs, logs and outputs.
   Three SR steps cannot establish convergence or time to equal statistical
   precision. This experiment cannot replace the upstream CPU comparison.
 
+#### Separating arithmetic drift from solver error
+
+Use a CUDA compiler and configure with `-DMVMC_CUDA=ON` and
+`-DMVMC_CUDA_ORDERED=ON`. The latter builds the optional fixed-order
+products. Keep the default full-width CPU BLAS path as a separate control.
+
+~~~sh
+python3 benchmarks/bench.py cuda-sr-validate --build build-cuda --size 8 --diagonal --out check-8
+python3 benchmarks/bench.py cuda-sr-validate --build build-cuda --size 8 --diagonal --unit-tol --out strict-8
+~~~
+
+This is a numerical experiment. Use a fresh directory and inspect
+`validation.json`. The solver runs independently on each processor.
+Each arithmetic profile also runs a separate CPU replay to probe the first
+search direction before the iterates diverge. The command reports no
+timing ratio. It uses the same inputs as the paired timings and requires
+a sample-space factorization as an independent linear solver.
+
+- `profiles.blas` compares the host library with cuBLAS.
+  `profiles.ordered` compares a CPU reference with a CUDA kernel using
+  the same FP64 order. For the latter, every independent GPU update must
+  finish, the replay must reproduce every update bit for bit and all four
+  scientific output files must be byte-identical. Sampling counters and
+  iteration counts are checked in both profiles.
+- `sample_trajectories` compares the energies, intermediate states, final
+  checkpoint and sampling counters with sample-space SR. Factorization
+  has no CG iteration count. Only the first update starts from a guaranteed
+  common state. Its normalized parameter error is reported separately.
+  The factorization is a numerical reference for the shifted system.
+  It cannot establish variational accuracy or equilibration.
+  Each profile reports `matches` for CPU versus GPU and
+  `sample_agreement` for both against the factorization.
+- `cpu_order_change` and `ordered_gpu_against_blas_cpu` retain the
+  BLAS control at the selected tolerance. The overall result
+  remains inconclusive (exit 3) if any required comparison fails, even
+  when fixed-order CPU and GPU runs agree. Exit 2 signals an invalid or
+  failed experiment. Exit 0 requires every comparison to pass.
+
+To repeat the independent fixed-order GPU run on a validated Jacobi
+input, set `MVMC_SR_ORDERED=1 MVMC_SR_UNIT_TOL=1 MVMC_CUDA_SR=benchmark`
+for the solver process. The corresponding CPU reference uses the first
+two settings. Look for one ordered product plan and one scale per step
+in both logs, and `result=device` on every GPU step. Check each new
+problem with independent outputs before relying on this combination.
+
+For a single-rank full-width solve, `MVMC_SR_ORDERED=1` selects the
+shared [product order](../src/mVMC/include/sr_ordered.h). Each column
+uses 128 partial sums with explicit fused multiply-adds and a fixed binary
+tree. Rows visit columns in ascending order. The reference CPU cost is
+specific to this arithmetic. Agreement on one system does not imply
+bitwise agreement across different compiler flags, hardware or inputs.
+
+Let $n$ be the active dimension and $t$ the value of `DSROptCGTol`. The original recurrence
+tests its squared residual measure against $(nt)^2$. Jacobi CG uses the
+preconditioned measure. With `--unit-tol` the driver sets
+`MVMC_SR_UNIT_TOL=1` for the CG runs. This single-rank option solves
+$Hu=sg$ where $s$ is the smallest power of two at least $n$, then returns
+$x=u/s$. The recurrence bound in physical units becomes $(nt/s)^2$.
+Scaling helps keep the small denominators of late iterations above the
+existing breakdown guard. The solver checks the true residual against
+$t$ after restoring physical units, including the preconditioned check
+when applicable. The independent check always uses the original full-width
+CPU operator. Neither the diagonal shift nor the iteration cap changes.
+Plain CG may exhaust the cap. Record such a failure and test the Jacobi
+variant separately. This option leaves the published CPU benchmarks intact.
+
 #### Replay diagnostics
 
 For a numerical investigation, prepare two copies of the same Expert
@@ -407,6 +473,12 @@ python3 benchmarks/bench.py cuda-sr trial
 ~~~
 
 `trajectory` checks committed outputs. A fallback can pass this check.
+The first six checkpoint entries contain two energy moment triplets.
+Use `state_differences` to separate those from the variational parameters.
+Row two of the pre-update series contains the state after the first update.
+The first bit difference can be a signed zero. The first numeric difference
+can lie within tolerance. Only a threshold violation changes the continuous
+output comparison.
 `cuda-sr` audits execution. It counts independent GPU updates in
 `device_steps` and bitwise matches against CPU replay in `matched`.
 Exit 0 requires every step to succeed in the same mode. Missing,
