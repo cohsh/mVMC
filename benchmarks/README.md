@@ -252,6 +252,16 @@ sampling counters, all intermediate energies, parameter histories and CG
 iteration counts on the intended machine. A shorter solve with a different
 stopping point needs separate numerical review.
 
+In the [8×8 Hubbard comparison with OpenBLAS 0.3.15](../docs/data/2026-12-29-large-9d94ee3fac4e3ffe.json),
+the default SR-CG run failed the upstream energy check at step three.
+The iteration counts already differed at step one. The [preceding fork
+revision](../docs/data/2026-12-29-large-27be02620bd8bd29.json) reproduced
+the same discrepancy. For diagnosis, replay the same Expert inputs with
+`MVMC_CG_PANELS=0` and run `bench.py trajectory` against the upstream output.
+Both fork revisions matched upstream in that control. The default comparison
+remains invalid. The fixed-state measurement uses no SR solve and passed
+its separate checks of moments, density and Green functions.
+
 ### Streaming diagnostics
 
 Serial real SR automatically reuses the overlap, local energy and logarithmic
