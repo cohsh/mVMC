@@ -245,6 +245,23 @@ void PF_PATH(calculateNewPfMTwo_child_fsz)(int a, int s, int b, int t, PF_VALUE 
   out[q] = PF_PATH(ProposalForRows)(q, start+q, idx, spin, 2, rows, v, w, NULL);
 }
 
+/* Keep each partial sum in a register across adjacent inverse rows.
+ * Only independent output columns may be reordered. */
+static inline void PF_PATH(AccumulateRows)(int width, size_t n, int first,
+    const int *idx, const int *spin, const PF_VALUE *v,
+    const PF_VALUE *inverse, PF_VALUE *product) {
+  PF_VALUE entry[4];
+  for (int r = 0; r < width; ++r)
+    entry[r] = v[mvmc_occupied_orbital(first+r, Nsite, Ne, idx, spin)];
+  const PF_VALUE *line = inverse + (size_t)first*n;
+#pragma omp simd
+  for (size_t i = 0; i < n; ++i) {
+    PF_VALUE sum = product[i];
+    for (int r = 0; r < width; ++r) sum -= line[r*n+i] * entry[r];
+    product[i] = sum;
+  }
+}
+
 /* The accepted state uses the same skew updates for both scalar types.
  * Only regular endpoints reach these inverse kernels in ordinary VMC. */
 static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
@@ -272,13 +289,12 @@ static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
   }
 
   /* Form the matrix-vector product by rows using skew symmetry. */
-  const int first = paired ? opposite : 0, end = paired ? opposite + Ne : Nsize;
-  for (int j = first; j < end; ++j) {
-    const PF_VALUE entry = v[mvmc_occupied_orbital(j, Nsite, Ne, idx, spin)];
-    const PF_VALUE *line = inverse + (size_t)j*n;
-#pragma omp simd
-    for (size_t i = 0; i < n; ++i) product[i] -= line[i] * entry;
-  }
+  const int end = paired ? opposite + Ne : Nsize;
+  int first = paired ? opposite : 0;
+  for (; end-first >= 4; first += 4)
+    PF_PATH(AccumulateRows)(4, n, first, idx, spin, v, inverse, product);
+  for (; first < end; ++first)
+    PF_PATH(AccumulateRows)(1, n, first, idx, spin, v, inverse, product);
   const PF_VALUE ratio = -product[row];
   PF_PATH(PfM)[local] *= ratio;
   const PF_VALUE reciprocal = 1.0 / ratio;
