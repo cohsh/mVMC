@@ -79,6 +79,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
   const int length = NQPFull + maxNBodyG*Nsize;
   const int needNBodyRWork = !real && NNBodyG > 0 && NBodyGMaxN > 2;
   int invalid = 0;
+  const FixedGreenProducts products = prepareFixedGreenProducts(real, eleIdx, eleNum);
 
   RequestWorkSpaceThreadInt(Nsize+Nsite2+NProj+2*maxNBodyG);
   if (real) RequestWorkSpaceThreadDouble(length);
@@ -92,7 +93,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
   {
     /* A fresh copy per worker and sample. Only fixedSzGreenHops writes to
      * myEleNum after the copy, using 0 and 1 for both moves and restores. */
-    NBodyOccupationCheck checked = {0};
+    FixedSzObservation observation = {.products = &products};
     myEleIdx = GetWorkSpaceThreadInt(Nsize);
     myEleNum = GetWorkSpaceThreadInt(Nsite2);
     myProjCntNew = GetWorkSpaceThreadInt(NProj);
@@ -121,7 +122,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       rj = CisAjsIdx[idx][2];
       s  = CisAjsIdx[idx][3];
       tmp = fixedSzGreenShort((FixedSzHop){ri,rj,s},NULL,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked,NULL);
+                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&observation,NULL);
       LocalCisAjs[idx] = tmp;
     }
     #pragma omp master
@@ -147,12 +148,12 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       if (exchange && rj == rk) {
         tmp = myEleNum[rj+t*Nsite] ? 0.0 :
             fixedSzGreenShort((FixedSzHop){ri,rl,s},NULL,ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked,NULL);
+                       myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&observation,NULL);
       } else {
         tmp = fixedSzGreenShort((FixedSzHop){ri,exchange ? rl : rj,s},
                                 &(FixedSzHop){rk,exchange ? rj : rl,t},
                                ip,myEleIdx,eleCfg,myEleNum,eleProjCnt,
-                               myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&checked,NULL);
+                               myProjCntNew,rbmCnt,myRBMCntNew,realBuffer,myBuffer,&observation,NULL);
         if (exchange) tmp = -tmp;
       }
       LocalCisAjsCktAltDC[idx] = tmp;
@@ -226,7 +227,7 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
       }
       tmp = fixedSzGreenTerm(nbody,myRsi,myRsj,ip,myEleIdx,eleCfg,myEleNum,
                              eleProjCnt,myProjCntNew,rbmCnt,myRBMCntNew,
-                             realBuffer,myBuffer,myRWork,&checked,NULL);
+                             realBuffer,myBuffer,myRWork,&observation,NULL);
       PhysNBodyG[idx] += w*tmp;
       invalid |= !finite_complex(PhysNBodyG[idx]);
     }
@@ -235,6 +236,8 @@ int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int
     {StopTimer(54);}
   }
 
+  free(products.table);
+  free(products.column);
   ReleaseWorkSpaceThreadInt();
   if (!real) ReleaseWorkSpaceThreadComplex();
   if (real || needNBodyRWork) ReleaseWorkSpaceThreadDouble();

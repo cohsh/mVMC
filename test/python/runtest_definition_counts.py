@@ -1,12 +1,14 @@
 """Exercise definition counts and Green function spin labels through vmc.out."""
 from itertools import product
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 from nbodyg_exact_oracle import apply_ops, nbody_ops, state_from_sites
-from regression import update_modpara
+from regression import read_time, update_modpara
 from runtest_nbodyg import parse_complex_rows
 from runtest_varbin import prepare_case, write_def
 
@@ -34,13 +36,57 @@ def run(work, command, error=None):
                          f"{result.stdout}\n{result.stderr}")
 
 
+def prepare_green(work, complex_type, **settings):
+    prepare_case(work, complex_type, gutz_count=1, mode=1)
+    update_modpara(work / "modpara.def", dict(NVMCSample=8, NDataQtySmp=1, **settings))
+
+
+def direct_green(work, command, sites):
+    for key, n in (("OneBodyG", 2), ("TwoBodyG", 4)):
+        rows = [" ".join(map(str, row))
+                for row in product(sites, (0, 1), repeat=n)]
+        definition(work, key, len(rows), rows)
+    run(work, command)
+    one = parse_complex_rows(work / "output/zvo_cisajs_007.dat", 4)
+    two = parse_complex_rows(work / "output/zvo_cisajscktalt_007.dat", 8)
+    if len(one) != 8**2 or len(two) != 8**4:
+        raise AssertionError("incomplete set of direct Green functions")
+    return one, two
+
+
+def check_value(name, row, value, expected):
+    if not abs(value - expected) < 1e-11:
+        raise AssertionError(f"{name} {row}: {value} != {expected}")
+
+
+def check_green_products(root, command):
+    # Four electrons and four holes admit the batched products. The complete
+    # two-body table includes spin exchange and hops between four distinct sites.
+    def measure(enabled):
+        work = root / f"products-{enabled}"
+        prepare_green(work, complex_type=0, Ncond=4, NSPGaussLeg=4)
+        with patch.dict(os.environ, MVMC_GREEN_PRODUCTS=str(enabled)):
+            tables = direct_green(work, command, range(4))
+        output = work / "output"
+        counters = read_time(output / "zvo_time_007.dat")
+        return tables, counters, (output / "zvo_out_007.dat").read_bytes()
+
+    reference, control, energy = measure(0)
+    tables, counters, result = measure(1)
+    if counters != control or not energy or result != energy:
+        raise AssertionError("Green products changed sampling counters or energy")
+    for table, expected in zip(tables, reference):
+        for row, value in table.items():
+            check_value("products", row, value, expected[row])
+    if not any(len(set(row[::2])) == 4 and abs(value) > 1e-11
+               for row, value in tables[1].items()):
+        raise AssertionError("no nonzero two-row hop between four distinct sites")
+
+
 def check_direct_green(work, command, complex_type, local_count):
     # One up and one down electron. With two localized spins and real
     # orbitals the only populated sites form a singlet.
-    prepare_case(work, complex_type, gutz_count=1, mode=1)
-    update_modpara(work / "modpara.def", {
-        "Ncond": 2 - local_count, "NExUpdatePath": local_count,
-        "NVMCSample": 8, "NDataQtySmp": 1})
+    prepare_green(work, complex_type, Ncond=2 - local_count, NExUpdatePath=local_count)
     sites = range(4)
     write_def(work, "locspn.def", "NlocalSpin", local_count,
               [f"{i} {int(i < local_count)}" for i in sites])
@@ -54,19 +100,11 @@ def check_direct_green(work, command, complex_type, local_count):
         if all((i == k) + (j == k) == 1 for k in range(local_count)):
             states[state_from_sites(4, [i], [j])] = (i, j, value)
     (work / "initial.def").write_text(" ".join(fields) + "\n")
-    for key, n in (("OneBodyG", 2), ("TwoBodyG", 4)):
-        rows = [" ".join(map(str, row))
-                for row in product(sites, (0, 1), repeat=n)]
-        definition(work, key, len(rows), rows)
-    run(work, command)
+    one, two = direct_green(work, command, sites)
 
     # The diagonal two-body densities determine the sampled configuration
     # frequencies exactly. Apply each original operator in the Fock basis
     # on those same samples, independently of the production contraction.
-    one = parse_complex_rows(work / "output/zvo_cisajs_007.dat", 4)
-    two = parse_complex_rows(work / "output/zvo_cisajscktalt_007.dat", 8)
-    if len(one) != 8**2 or len(two) != 8**4:
-        raise AssertionError("incomplete set of direct Green functions")
     frequencies = {state: two[i, 0, i, 0, j, 1, j, 1]
                    for state, (i, j, _) in states.items()}
     if not abs(sum(frequencies.values()) - 1) < 1e-12:
@@ -81,8 +119,7 @@ def check_direct_green(work, command, complex_type, local_count):
                     target, sign = result
                     ratio = states[target][2] / states[state][2]
                     expected += frequency * sign * ratio.conjugate()
-            if not abs(value - expected) < 1e-11:
-                raise AssertionError(f"{work.name} {row}: {value} != {expected}")
+            check_value(work.name, row, value, expected)
 
 
 def check(root, command):
@@ -155,6 +192,7 @@ def check(root, command):
         for local_count in (0, 1, 2):
             check_direct_green(root / f"direct-{complex_type}-{local_count}",
                                command, complex_type, local_count)
+    check_green_products(root, command)
 
     for key, row, diagnostic in (
             ("OneBodyG", "0 0 0 1", "spin-conserving OneBodyG terms"),

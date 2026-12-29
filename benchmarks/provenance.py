@@ -30,6 +30,7 @@ SOLVER_OPTIONS = {
     "checked-fixed": ("MVMC_STREAM_FIXED", "checked"),
     "small-skew": ("MVMC_SMALL_SKEW", "1"),
     "cg-panels": ("MVMC_CG_PANELS", "1"),
+    "green-products": ("MVMC_GREEN_PRODUCTS", "1"),
     "fixed-field": ("MVMC_FIXED_FIELD", "1"),
     "fixed-real": ("MVMC_FIXED_REAL", "1"),
     "pair": ("MVMC_PAIR_DETERMINANT", "1"),

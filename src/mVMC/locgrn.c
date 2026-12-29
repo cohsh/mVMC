@@ -39,6 +39,12 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "pfupdate_two_fcmp.h"
 #include "qp.h"
 #include "sector_projection.h"
+#include "fixed_green_products.h"
+
+typedef struct {
+  NBodyOccupationCheck occupation;
+  const FixedGreenProducts *products;
+} FixedSzObservation;
 
 typedef struct {
   int create, destroy, spin;
@@ -59,7 +65,8 @@ static double complex fixedSzGreenHops(
     int n, const int *to, const int *from, int *rows, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer, double *rwork, const ProjectionTransfer *transfer) {
+    double *buffer, double complex *zbuffer, double *rwork, const ProjectionTransfer *transfer,
+    const FixedGreenProducts *products) {
   for (int k = 0; k < n; ++k) {
     const int electron = cfg[from[k]];
     if (electron < 0 || electron >= Ne) return NAN;
@@ -72,6 +79,11 @@ static double complex fixedSzGreenHops(
   const int useRBM = buffer ? rbm != NULL : FlagRBM;
   if (useRBM && (!rbm || !nextRbm)) return NAN;
   if (n != 1) transfer = NULL;
+  if (n != 2 || !products || !products->table) products = NULL;
+  /* Exchanging opposite spins leaves every charge and double occupancy
+   * unchanged. Spin-dependent correlators still need both updates. */
+  const int invariant = products && products->chargeOnly &&
+      to[0] % Nsite == from[1] % Nsite && to[1] % Nsite == from[0] % Nsite;
   unsigned *changed = transfer ? transfer->changed : NULL;
   const double *field = transfer ? transfer->field : NULL;
   double fieldRatio = 0.0;
@@ -83,7 +95,7 @@ static double complex fixedSzGreenHops(
     idx[rows[k]] = hop.create;
     num[from[k]] = 0;
     num[to[k]] = 1;
-    if (n <= 2) {
+    if (n <= 2 && !invariant) {
       if (field)
         fieldRatio = projectionFieldRatio(field, hop.destroy, hop.create, hop.spin, num);
       else
@@ -107,7 +119,7 @@ static double complex fixedSzGreenHops(
       MakeProjCnt(nextProj, num);
       if (useRBM) MakeRBMCnt(nextRbm, num);
     }
-    const double projection = field ? fieldRatio : projectionRatio(nextProj, proj, changed);
+    const double projection = invariant ? 1.0 : field ? fieldRatio : projectionRatio(nextProj, proj, changed);
     if (buffer) {
       double ratio = projection;
       if (useRBM) ratio *= creal(RBMRatio(nextRbm, rbm));
@@ -116,9 +128,11 @@ static double complex fixedSzGreenHops(
          * Hamiltonian already distributes operators across workers. */
         ProposeRows_real(order[0], -1, idx, NULL, 0, NQPFull, buffer, NULL, 0);
       } else {
-        for (int q = 0; q < NQPFull; ++q)
+        for (int q = 0; q < NQPFull; ++q) {
+          if (products && fixedGreenPair(products, q, order, to, from, buffer + q)) continue;
           buffer[q] = ClassicProposalComponent_real(
               q, q, idx, n, order, buffer + NQPFull, NULL);
+        }
       }
       CheckClassicTransition(idx, 0, NQPFull, buffer, NULL);
       value = ratio * CalculateIP_real(buffer, 0, NQPFull, MPI_COMM_SELF) / creal(ip);
@@ -148,7 +162,7 @@ static double complex fixedSzGreenTerm(
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
     double *buffer, double complex *zbuffer, double *rwork,
-    NBodyOccupationCheck *checked, const ProjectionTransfer *transfer) {
+    FixedSzObservation *observation, const ProjectionTransfer *transfer) {
   enum { inlineOrder = 8 };
   int local[3 * inlineOrder];
   if (n < 1 || !rsi || !rsj || !num || !cfg || !idx || (!buffer && !zbuffer) ||
@@ -167,7 +181,8 @@ static double complex fixedSzGreenTerm(
     for (int k = 0; k < n; ++k)
       if (num[rsi[k]] || !num[rsj[k]]) return 0.0;
     return fixedSzGreenHops(n, rsi, rsj, local, ip, idx, cfg, num, proj, nextProj,
-                            rbm, nextRbm, buffer, zbuffer, rwork, transfer);
+                            rbm, nextRbm, buffer, zbuffer, rwork, transfer,
+                            observation ? observation->products : NULL);
   }
   int *to = n <= inlineOrder ? local : malloc(3 * sizeof(int) * (size_t)n);
   if (!to) return NAN;
@@ -175,13 +190,14 @@ static double complex fixedSzGreenTerm(
   int *rows = from + n;
   NBodyReduction reduced;
   double complex value = NAN;
+  NBodyOccupationCheck *checked = observation ? &observation->occupation : NULL;
   if (ReduceNBodyTermImpl(n, rsi, rsj, num, Nsite2, to, from, n, &reduced, checked) == 0) {
     if (reduced.kind == NBODY_REDUCED_ZERO) value = 0.0;
     if (reduced.kind == NBODY_REDUCED_SCALAR) value = reduced.sign;
     if (reduced.kind == NBODY_REDUCED_HOPS)
       value = reduced.sign * fixedSzGreenHops(
           reduced.order, to, from, rows, ip, idx, cfg, num, proj, nextProj,
-          rbm, nextRbm, buffer, zbuffer, rwork, NULL);
+          rbm, nextRbm, buffer, zbuffer, rwork, NULL, NULL);
   }
   if (to != local) free(to);
   return value;
@@ -191,7 +207,7 @@ static inline double complex fixedSzGreenShort(
     FixedSzHop first, const FixedSzHop *second, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer, NBodyOccupationCheck *checked,
+    double *buffer, double complex *zbuffer, FixedSzObservation *observation,
     const ProjectionTransfer *transfer) {
   int to[2] = {first.create + first.spin * Nsite};
   int from[2] = {first.destroy + first.spin * Nsite};
@@ -200,7 +216,7 @@ static inline double complex fixedSzGreenShort(
     from[1] = second->destroy + second->spin * Nsite;
   }
   return fixedSzGreenTerm(second ? 2 : 1, to, from, ip, idx, cfg, num, proj, nextProj,
-                              rbm, nextRbm, buffer, zbuffer, NULL, checked, transfer);
+                              rbm, nextRbm, buffer, zbuffer, NULL, observation, transfer);
 }
 
 /* Keep the four public signatures and a single conversion to orbital

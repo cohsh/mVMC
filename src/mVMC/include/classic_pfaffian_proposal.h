@@ -105,6 +105,14 @@ static PF_VALUE PF_PATH(ClassicManyRowRatio)(
   return (n*(n-1)/2) % 2 ? -pfaff : pfaff;
 }
 
+/* Rank-two Pfaffian ratio. The direct and batched contractions must
+ * use the same row convention and the same sign for the cross term. */
+static inline PF_VALUE PF_PATH(ClassicPairRatio)(
+    PF_VALUE ab, PF_VALUE ba, PF_VALUE bilinear,
+    PF_VALUE pa, PF_VALUE pb, PF_VALUE qa, PF_VALUE qb) {
+  return ab*ba + ab*bilinear + pa*qb - pb*qa;
+}
+
 /* idx already contains all moves. A zero component has no inverse and may
  * become nonzero at the destination. Rebuild only that component, retaining
  * the fast ratios for the regular terms of the same projected state. */
@@ -156,7 +164,7 @@ static inline PF_VALUE PF_PATH(ProposalForRows)(
     qb += inv_b[i]*vec_b[i];
   }
   const PF_VALUE bMa = PF_PATH(InverseBilinear)(inv, vec_b, vec);
-  return (inv_a[b]*vec_b[a] + inv_a[b]*bMa + pa*qb - pb*qa)*pf;
+  return PF_PATH(ClassicPairRatio)(inv_a[b], vec_b[a], bMa, pa, pb, qa, qb)*pf;
 }
 
 static inline PF_VALUE PF_PATH(ClassicProposalComponent)(
