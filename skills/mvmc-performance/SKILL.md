@@ -55,7 +55,7 @@ python3 benchmarks/bench.py auto standard @settings.args \
 | Measure fixed-state storage | Compare `stream-fixed` and `checked-fixed` separately with the buffered control. Run `visits` for each bin series. Verify the full observable traces and counters. Check timer 40, wall time and peak RSS even when rebuild counts fall. |
 | Check slow mixing | Use [run mixing](../../benchmarks/README.md#charge-inversion-at-half-filling) for the half-filled v2 state. Report per-observable uncertainty and measured cost. Keep the altered sampling trajectory out of fixed-work ratios. |
 | Reanalyze | Use `report` on one campaign or `study` on several. Check costs, timers and target precision separately. The single-seed large run needs a separate [mixing check](../../benchmarks/README.md#fixed-state-mixing-check) for statistical claims. |
-| Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Verify scatter points against table medians and inspect generated files before publication. |
+| Maintain the site | [Archive and render](../../benchmarks/README.md#maintain-the-public-record) with `archive` and `pages`. Check the ten fixed cases against the full report. Verify scatter points, omitted-case warnings and environment boundaries before publication. |
 
 Label reused controls with their original dates. Reserve stable and
 pre-change controls for diagnosis. Never fill a missing upstream

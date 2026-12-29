@@ -12,7 +12,8 @@ from baseline import Stored, conditions, inventory
 from regression import sha256_file, write_initial_parameter
 from history import stream_ids, verify_streams
 from observables import agree, trajectory
-from pages import device_title, select_results, statistics_rows, tables_by_device
+from pages import (FEATURED, comparison_rows, device_title, select_results, site_comparison,
+                   site_group, statistics_rows, tables_by_device)
 from results import evaluate, scaling
 from scatter import scatter
 from workloads import check_interactions, opportunities, recipe, standard_input
@@ -300,6 +301,45 @@ class Protocol(BenchmarkCase):
         self.assertEqual(grouped.split("\n\n"),
                          ["### CPU A", "Build 1", "| 1 |", "Build 3", "| 3 |",
                           "### CPU B", "Build 2", "| 2 |"])
+
+        record = dict(environment="one", method="serial", base={"solver": "a"},
+                      candidate={"solver": "b"})
+        key = site_group("CPU A", record)
+        for change in (dict(environment="two"), dict(candidate_options=["reuse"]),
+                       dict(candidate={"solver": "c"}), dict(method="concurrent")):
+            self.assertNotEqual(key, site_group("CPU A", dict(record, **change)))
+
+    def test_site_selection(self):
+        def rows(suite, *items):
+            record = dict(suite=suite, version="2.0.0", rows=[])
+            for name, elapsed in items:
+                stage = "generation" if name.startswith("generate-") else "measurement"
+                row = dict(name=name, stage=stage, input=None, differences=[],
+                           status="invalid" if elapsed is None else "within_budget")
+                for arm, value in (("base", 1), ("candidate", elapsed)):
+                    row[arm] = dict(wall_seconds=[value], peak_rss_bytes=[1024])
+                record["rows"].append(row)
+            return suite, list(comparison_rows(record))
+
+        self.assertEqual(len(set(FEATURED)), 10)
+        standard = rows("standard", ("hubbard-6x6-direct", 2), ("hubbard-4x2-opt", 0.5),
+                        ("generate-example", 1.05))
+        large = rows("large", ("hubbard-8x8-cg", None))
+        smoke = rows("smoke", ("hubbard-dimer-singular", None),
+                     ("hubbard-backflow-complex", 1.01), ("heisenberg-4x4", 0.1))
+        page = site_comparison([smoke, large, standard])
+        self.assertEqual(page.count("<circle "), 2)
+        self.assertEqual(page.count("| Case |"), 1)
+        self.assertLess(page.index("4×2"), page.index("6×6"))
+        self.assertIn("| Hubbard 8×8 SR-CG | —", page)
+        self.assertIn("Not comparable", page)
+        self.assertIn("Hubbard dimer singular", page)
+        self.assertIn("Hubbard BackFlow complex (0.990×)", page)
+        self.assertNotIn("generate-example", page)
+        self.assertNotIn("Heisenberg-4×4", page)
+        self.assertNotIn("<svg", site_comparison([large]))
+        with self.assertRaisesRegex(ValueError, "Duplicate featured"):
+            site_comparison([standard, standard])
 
     def test_model_inputs(self):
         with self.assertRaises(ValueError):

@@ -15,6 +15,21 @@ OBS = {"energy": "Total energy", "green": "One-body Green function",
        "density": "Density correlation", "spin": "Spin structure factor",
        "double_occupancy": "Double occupancy", "final_energy": "Final optimization energy"}
 
+# Fixed before inspecting timings. Never fill an absent case with another
+# workload or replace an unsuccessful measurement with an earlier attempt.
+FEATURED = (
+    ("standard", "hubbard-4x2-opt"),
+    ("standard", "hubbard-6x6-direct"),
+    ("large", "hubbard-8x8-direct"),
+    ("large", "hubbard-8x8-cg"),
+    ("large", "hubbard-8x8-fixed"),
+    ("models", "hubbard-triangular-6x6"),
+    ("models", "hubbard-twist-6x6"),
+    ("models", "kondo-square-6x6"),
+    ("models", "heisenberg-kagome-30"),
+    ("models", "kitaev-honeycomb-12"),
+)
+
 
 def case_title(name):
     text = re.sub(r"(?<=\d)x(?=\d)", "×", name)
@@ -152,17 +167,24 @@ def option_label(record):
     return " · Requested on fork **" + ", ".join(options) + "**" if options else ""
 
 
-def caption(record, env, filename):
+def caption(sources, env):
+    filename, record = sources[0]
     a, b = [record[k]["revision"] for k in ARMS]
     note = ""
     if record["method"] == "paired-concurrent-seeds-wait4":
         note = (" · All site pairs, 64 momenta. Elapsed time for 12 concurrent chains "
                 "on distinct cores. Layout and peak RSS are per process.")
+    suite = record["suite"].title()
+    links = f"[Data](docs/data/{filename})"
+    dates = ", ".join(sorted({data["date"] for _, data in sources}))
+    if len(sources) > 1:
+        suite = "Selected cases"
+        links = " · ".join(f"[{data['suite'].title()}](docs/data/{name})" for name, data in sources)
     return (f"{environment_text(record, env)}{note}\n\n"
-            f"**{record['suite'].title()} {record['version']}**{option_label(record)} · {record['date']} UTC · "
+            f"**{suite} {record['version']}**{option_label(record)} · {dates} UTC · "
             f"Upstream 1.5.0 [{a[:10]}]({REPO}/commit/{a}) → "
             f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "
-            f"[Data](docs/data/{filename})")
+            f"{links}")
 
 
 def tables_by_device(entries):
@@ -173,12 +195,11 @@ def tables_by_device(entries):
     return "\n\n".join(f"### {model}\n\n" + "\n\n".join(items) for model, items in grouped.items())
 
 
-def compare_table(record, points=None):
+def comparison_rows(record):
     titles = labels(record)
-    lines = [f"| Case | Speedup | {record['reference'].title()} s | Fork s | "
-             f"{record['reference'].title()} MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
-             "|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for row in sorted(record["rows"], key=lambda item: item["stage"] == "generation"):
+        title = titles[row["name"]]
+        point = None
         work = layout = "—"
         if row["stage"] == "generation":
             work, layout = "1 input", "1 × 1"
@@ -190,8 +211,7 @@ def compare_table(record, points=None):
         cells = "— | — | — | — | — | — | —"
         if row["status"] != "invalid":
             x, y, speed, saved = stats(row)
-            if points is not None:
-                points.append((titles[row["name"]], x["wall_seconds"], y["wall_seconds"], speed))
+            point = (title, x["wall_seconds"], y["wall_seconds"], speed)
             maximum = max((d["maximum"] for d in row["differences"]), default=None)
             difference = "Identical" if row["stage"] == "generation" else fmt(maximum)
             cells = (f"{speed:.3f}× | {fmt(x['wall_seconds'])} | {fmt(y['wall_seconds'])} | "
@@ -207,8 +227,53 @@ def compare_table(record, points=None):
                 decision = "Convergence open"
             elif row["holds"] == ["precision"]:
                 decision = "Precision open"
-        lines.append(f"| {titles[row['name']]} | {cells} | {work} | {layout} | {decision} |")
-    return "\n".join(lines)
+        line = f"| {title} | {cells} | {work} | {layout} | {decision} |"
+        yield row, title, line, point
+
+
+def comparison_table(lines):
+    return "\n".join(["| Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | "
+                      "RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |",
+                      "|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|", *lines])
+
+
+def site_group(model, record):
+    """Only combine compatible runs after the revision and suite version checks."""
+    return (model, record["environment"], tuple(record.get("candidate_options", ())),
+            record["method"], *(record[arm]["solver"] for arm in ARMS))
+
+
+def site_comparison(suites):
+    """Reuse the full report's rows and medians, including negative results."""
+    chosen, notes = {}, defaultdict(list)
+    slow_inputs = 0
+    for suite, rows in suites:
+        for row, title, line, point in rows:
+            key = suite, row["name"]
+            if key in FEATURED:
+                require(key not in chosen, "Duplicate featured case")
+                chosen[key] = line, point
+            elif point is None:
+                notes["Not comparable"].append(title)
+            elif row["status"] == "regression":
+                notes["Regression"].append(f"{title} ({point[3]:.3f}×)")
+            elif point[3] < 1:
+                if row["stage"] == "generation":
+                    slow_inputs += 1
+                else:
+                    notes["Slower"].append(f"{title} ({point[3]:.3f}×)")
+
+    ordered = [chosen[key] for key in FEATURED if key in chosen]
+    parts = []
+    if ordered:
+        parts.append(scatter([point for _, point in ordered if point]))
+        parts.append(comparison_table([line for line, _ in ordered]))
+    if slow_inputs:
+        notes["Slower"].append(f"input generation ({slow_inputs} comparisons)")
+    if notes:
+        parts.append(" ".join(f"**{label}** — {', '.join(items)}." for label, items in notes.items()))
+    parts.append("[All cases, input timings and open checks](BENCHMARKS.md)")
+    return "\n\n".join(part for part in parts if part)
 
 
 def detailed(active, environments):
@@ -282,13 +347,14 @@ def site_text(summary, changes):
             url = BLOB + url
         return "](" + url + ")"
 
-    bullets = [line for line in changes.splitlines() if line.startswith("- ")]
+    bullets = [line for line in changes.split("\n## ", 1)[0].splitlines() if line.startswith("- ")]
     require(bullets, "Missing upstream changes")
     body = ("## Benchmark results\n\n"
             "Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). "
-            "[Repository](https://github.com/cohsh/mVMC) · [Conditions and history](BENCHMARKS.md) · "
+            "[Repository](https://github.com/cohsh/mVMC) · [Full results](BENCHMARKS.md) · "
             "[Reproduction](benchmarks/README.md)\n\n" + summary +
-            "\n\n## Key changes from upstream\n\n" + "\n".join(bullets) + "\n")
+            "\n\n## Key changes from upstream\n\n" + "\n".join(bullets) +
+            "\n\n[All highlights and supporting measurements](HIGHLIGHTS.md)\n")
     return """---
 layout: null
 title: mVMC benchmark results
@@ -298,6 +364,7 @@ title: mVMC benchmark results
 <title>mVMC benchmark results</title>
 <style>
 body { max-width: 82rem; margin: 1rem auto; padding: 0 1rem; background: white; color: black; font: 16px/1.5 system-ui, sans-serif }
+@media (max-width: 26rem) { body { padding: 0 .5rem } }
 h2 { font-size: 1.2rem; margin: 1em 0 .4em }
 h3 { font-size: 1.05rem; margin: 1em 0 .3em }
 p { margin: .45em 0 }
@@ -305,6 +372,7 @@ p { margin: .45em 0 }
 .timing svg { display: block; font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums }
 table { display: block; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums }
 td, th { border: 1px solid #aaa; padding: .3em; white-space: nowrap }
+td:first-child { white-space: normal; min-width: 11rem }
 </style>
 
 """ + re.sub(r"\]\(([^)]+)\)", site_link, body)
@@ -333,17 +401,15 @@ def render(candidate_id, repo, extra_revisions=(), *, refresh=False):
                     for name in changes.splitlines()), "A changed solver requires a new comparison")
         target = measured
     selected, coverage = select_results(records, target, policy)
-    direct = []
+    direct, rows, groups = [], [], defaultdict(list)
     for name, record in selected:
         env = environments[record["environment"]]
-        direct.append((device_title(record, env), caption(record, env, name), record))
-
-    rows, figures = [], []
-    for model, text, record in direct:
-        points = []
-        table = compare_table(record, points)
-        rows.append((model, text, table))
-        figures.append((model, text, scatter(points) + "\n\n" + table))
+        model = device_title(record, env)
+        text = caption([(name, record)], env)
+        direct.append((model, text, record))
+        cases = list(comparison_rows(record))
+        rows.append((model, text, comparison_table([line for _, _, line, _ in cases])))
+        groups[site_group(model, record)].append((name, record, cases))
     tables = [tables_by_device(rows)] if direct else []
     if any(record.get("candidate_options") for _, _, record in direct):
         tables.append("[Experimental options](benchmarks/README.md#isolate-an-experimental-algorithm) "
@@ -368,7 +434,12 @@ def render(candidate_id, repo, extra_revisions=(), *, refresh=False):
     entry = ROOT / "docs/index.md"
     require(set(entry.parent.glob("*")) <= {entry, HISTORY} and not entry.is_symlink(),
             "Unexpected Pages content")
-    if direct:
+    if groups:
+        figures = []
+        for (model, env_id, *_), group in groups.items():
+            text = caption([(name, data) for name, data, _ in group], environments[env_id])
+            body = site_comparison([(data["suite"], cases) for _, data, cases in group])
+            figures.append((model, text, body))
         tables[0] = tables_by_device(figures)
     page = site_text("\n\n".join(tables), (ROOT / "HIGHLIGHTS.md").read_text())
     (ROOT / "BENCHMARKS.md").write_text(report)

@@ -839,13 +839,22 @@ to the same `pages` command, keeping `--candidate-id` at the current
 the changes since the last measured upstream comparison. The report keeps
 the measured revision. A solver change requires a new measurement.
 
-The renderer uses one Markdown comparison table for the repository and
-GitHub Pages. Before each direct comparison table, the site plots its
+The [full report](../BENCHMARKS.md) keeps every suite row, including input
+generation and smoke tests. GitHub Pages uses the same formatted rows for
+the ten workloads in `FEATURED` in [pages.py](pages.py). The fixed list
+is independent of speedup. A missing case leaves a shorter table.
+Runs with different environments, solver binaries, timing methods or
+candidate options stay separate. The site names failed comparisons,
+regressions and slower solver cases outside the selection and summarizes
+slower input generation below each table.
+
+Before each direct comparison table, the site plots its
 valid wall-time medians on equally scaled logarithmic axes. Upstream time
 runs horizontally and fork time vertically. A point below the diagonal
 indicates shorter fork time. Guides show 1×, 2×, 5× and 10×. Failed
-comparisons remain in the table. The summary is followed by bullets from
-[the highlights](../HIGHLIGHTS.md). Matching environments share one record
+selected cases remain in the table without a plotted point. The summary
+uses the opening bullets from [the highlights](../HIGHLIGHTS.md).
+Matching environments share one record
 in the [immutable archive](../docs/data/), which retains all measurements
 including prior revisions, configurations and supplementary controls.
 The engine fingerprint covers the Python benchmark, regression and skill
