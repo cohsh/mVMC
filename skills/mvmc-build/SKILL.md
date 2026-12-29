@@ -52,8 +52,8 @@ python3 skills/mvmc-build/scripts/check_build.py build-cuda --area cuda --run
 For [SR-CG](../../benchmarks/README.md#cuda-sr-cg-verification),
 `SRCG_Product_CUDA` checks repeated products after overwriting the host
 columns. The dimer tests cover real and complex updates, both CG modes,
-the analytic solution and the CPU reference. Inspect the recorded
-decision even when the final outputs agree.
+the analytic solution and the CPU reference. Check both CPU replay
+and independent GPU updates, including the hidden-device fallback.
 
 Set `MVMC_CUDA_BATCH=1` for the solver process only. Start with a single
 rank, one visible GPU and real, fixed-particle, fixed-spin measurements at

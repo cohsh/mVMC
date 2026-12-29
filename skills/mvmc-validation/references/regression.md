@@ -128,3 +128,7 @@ and rank counts, including empty projection slices. Report disabled or
 missing variants and any untested dependency configuration explicitly.
 For CUDA changes, run the [fallback and device checks](../../mvmc-build/SKILL.md#check-optional-cuda-measurements)
 separately. A CPU release result provides no evidence of offload.
+For [SR-CG timings](../../../benchmarks/README.md#independent-timings), verify
+the solver path and the numerical trajectory separately. Check the first
+differing update, CG iteration count and sampling counters. A small true
+residual alone cannot certify the next step of an optimization.

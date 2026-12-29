@@ -347,14 +347,57 @@ and device memory separately. Keep the projection rule fixed across arms.
 
 ### CUDA SR-CG verification
 
-`MVMC_CUDA_SR=1` is an opt-in numerical experiment for a CUDA build.
-It runs the existing SR-CG recurrence with FP64 cuBLAS products and
-**always checks the update on the CPU**. Expect additional runtime.
-Use one MPI rank, one visible device and full-width CG products.
-Leave `MVMC_CG_PANELS`, `MVMC_SR_SOLVER` and `MVMC_CUDA_BATCH` unset.
-Use the same executable, Expert files, initial parameters, seed, thread
-counts and affinity in two fresh directories. Set the switch only in
-the GPU trial, saving standard output and standard error together.
+Use one MPI rank, one visible GPU and a CUDA build. Leave the solver
+switches unset in the parent process. Both GPU modes use FP64 cuBLAS
+products and the same stopping criterion as the CPU.
+
+| Mode | Which update does the next step use? | Purpose |
+|---|---|---|
+| Unset | CPU | Control |
+| `MVMC_CUDA_SR=benchmark` | GPU after the true residual passes | Measure an independent trajectory |
+| `MVMC_CUDA_SR=1` | CPU after a full replay | Diagnose rounding differences |
+
+#### Independent timings
+
+Run the following command inside an allocation. Select the GPU before
+starting the command. If more than one GPU is installed, expose one
+numeric ordinal through `CUDA_VISIBLE_DEVICES`.
+
+~~~sh
+python3 benchmarks/bench.py cuda-sr-bench --build build-cuda --size 8 --out pair-8
+~~~
+
+Use `--pin` with the [source manifest](#run-a-comparison-from-local-sources)
+for an archive build. Use a new directory for each experiment. Add
+`--resume` to check an interrupted run and finish missing pairs, or to
+revalidate a complete run against its saved inputs, logs and outputs.
+
+- Sizes 6 and 8 use the v2 standard and large Hubbard SR-CG inputs.
+  Size 12 extends the large case at half filling with 128 samples and
+  the default iteration limit. `--diagonal` sets `NSRCG=2` in both arms.
+  These variants are separate experiments.
+- Each pair launches the same executable twice in fresh directories.
+  The candidate alone requests GPU products. One warmup pair precedes
+  six measured pairs in alternating order. Wall time includes process
+  startup, sampling, CUDA initialization, copies, residuals and output.
+  Input generation and comparison run outside the timer.
+- `device.json` reports medians, median absolute deviations, host peak
+  RSS and GPU completion counts. Inspect `plan.json` for the input and
+  environment and `trials.jsonl` for each pair's iteration counts,
+  residuals, transfers, first differing rows and sampling counters.
+  Keep these local records private.
+- The benchmark withholds the ratio if any step falls back, a proposal
+  count changes or a trajectory fails the existing comparison, even in
+  warmup. The ratio is median CPU time divided by median GPU time.
+  Exit 3 means inconclusive, 2 invalid, 1 a timing regression
+  and 0 within the timing budget. A budget pass does not imply a speedup.
+  Three SR steps cannot establish convergence or time to equal statistical
+  precision. This experiment cannot replace the upstream CPU comparison.
+
+#### Replay diagnostics
+
+For a numerical investigation, prepare two copies of the same Expert
+inputs including the initial parameters and run
 
 ~~~sh
 (cd control && "$SOLVER" -e namelist.def initial.def >run.log 2>&1)
@@ -363,16 +406,12 @@ python3 benchmarks/bench.py trajectory control trial
 python3 benchmarks/bench.py cuda-sr trial
 ~~~
 
-The two checks answer different questions.
-
-- `trajectory` compares the committed outputs, including the CG iteration
-  count. A CPU fallback can pass this check.
-- `cuda-sr` reports each attempt as JSON. `matched` counts GPU candidates
-  that passed the independent residual check and reproduced both the
-  CPU iteration count and the entire update vector bit for bit. Exit 0
-  requires a match on every step. Exit 3 indicates missing device reports,
-  a skipped or rejected attempt, or a negative CG status. Exit 2 indicates
-  malformed or inconsistent evidence. A match does not imply a speedup.
+`trajectory` checks committed outputs. A fallback can pass this check.
+`cuda-sr` audits execution. It counts independent GPU updates in
+`device_steps` and bitwise matches against CPU replay in `matched`.
+Exit 0 requires every step to succeed in the same mode. Missing,
+skipped, rejected or failed attempts give exit 3 and inconsistent
+evidence gives exit 2. Never subtract replay time to estimate speedup.
 
 For $n$ active directions and $m$ local samples, the GPU receives $nm$
 doubles per real component once per solve. Complex derivatives have
@@ -380,10 +419,10 @@ two contiguous real blocks. For each product the GPU computes
 $A(A^T x)$ for each block in order and returns their sum. The CPU
 retains centering, the diagonal shift, preconditioning and the stopping
 criterion. A device error, failed iteration or excessive residual
-restarts the CPU solve from zero. After a residual pass, a CPU replay
-uses the original workspace. On a `trajectory` rejection the replay
-already provides the replacement update. No trial changes the Markov
-chain before this decision. Distributed products, active cache panels
+restarts the CPU solve from zero. Both modes use one full-width CPU
+product to check the residual of a completed GPU solve. Only mode `1`
+then repeats CG in the original workspace. A `trajectory` rejection
+keeps the CPU update. Distributed products, active cache panels
 and successful stored-column solves stay on the CPU.
 
 `matrix_bytes` counts the uploaded columns. `workspace_bytes` also includes

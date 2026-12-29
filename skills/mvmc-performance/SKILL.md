@@ -18,10 +18,12 @@ run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
 on each trial. A CPU fallback preserves the measurement but cannot
 demonstrate GPU throughput.
 
-For [GPU SR-CG verification](../../benchmarks/README.md#cuda-sr-cg-verification),
-run `trajectory` on the CPU and device pair and `cuda-sr` on the device
-directory. Report the number of matched updates and the total wall time
-including CPU replay. A fast rejected attempt cannot establish a speedup.
+For [GPU SR-CG](../../benchmarks/README.md#independent-timings), use
+`bench.py cuda-sr-bench --build build-cuda --size 8 --out pair-8`.
+Check `device_steps` against `expected_steps` and inspect trajectory
+differences before quoting any ratio. Report host RSS separately from
+device buffers. Reserve `MVMC_CUDA_SR=1` for numerical diagnostics.
+Never time its CPU replay as GPU performance.
 
 For pair inversion, compare three runs of the same device-capable executable on eligible input.
 Use the default CPU path, then `MVMC_PAIR_DETERMINANT=1` alone and finally
