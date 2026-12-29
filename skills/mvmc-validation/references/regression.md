@@ -44,6 +44,20 @@ true node separately with the [dimer reference](dimer.md). A changed
 numerical kernel also needs an independent result or a matched trajectory.
 Keep performance claims on the [fixed protocol](../../mvmc-performance/SKILL.md).
 
+For batched Green functions, run `Expert_Definition_Counts` and its MPI
+variant. The [four-electron fixture](../../../test/python/runtest_definition_counts.py)
+compares every one- and two-body entry with batching on and off. In its
+translation test, two of four components have zero Pfaffians on every
+sample. A hop can restore a nonzero amplitude. Check the energy and
+sampling counters as well as the Green tables.
+
+When auditing path selection, use a separate coverage build. Isolate the
+mixed case of `check_green_products` and start with fresh counters.
+In [the kernel](../../../src/mVMC/include/fixed_green_products.h), expect
+two product tables and two unavailable components per sample. Verify that
+`fixedGreenPair` returns a batched value for at least one term. Agreement
+alone can hide a run that used the direct path throughout.
+
 ## Measure the cost of the suite
 
 Use the same configuration and dependencies across revisions. Preserve

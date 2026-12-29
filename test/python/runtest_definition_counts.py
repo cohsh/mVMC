@@ -7,8 +7,10 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from nbodyg_exact_oracle import apply_ops, nbody_ops, state_from_sites
+from nbodyg_exact_oracle import apply_ops, nbody_ops, state_from_sites, write_initial
 from regression import read_time, update_modpara
+from runtest_lanczos2_projected_ed import TRANSLATIONS, write_translation_projection
+from runtest_lanczos2_real_ed import real_orbitals
 from runtest_nbodyg import parse_complex_rows
 from runtest_varbin import prepare_case, write_def
 
@@ -59,12 +61,20 @@ def check_value(name, row, value, expected):
         raise AssertionError(f"{name} {row}: {value} != {expected}")
 
 
-def check_green_products(root, command):
+def check_green_products(root, command, mixed):
     # Four electrons and four holes admit the batched products. The complete
     # two-body table includes spin exchange and hops between four distinct sites.
     def measure(enabled):
-        work = root / f"products-{enabled}"
-        prepare_green(work, complex_type=0, Ncond=4, NSPGaussLeg=4)
+        work = root / f"products-{mixed}-{enabled}"
+        projection = (dict(NMPTrans=len(TRANSLATIONS)) if mixed else dict(NSPGaussLeg=4))
+        prepare_green(work, complex_type=0, Ncond=4, **projection)
+        if mixed:
+            # Two of the four translations put an up electron on the
+            # zero row. Those components must be rebuilt after a hop.
+            orbital = real_orbitals()
+            orbital[0] = 0
+            write_initial(work, [0., *orbital.flat])
+            write_translation_projection(work)
         with patch.dict(os.environ, MVMC_GREEN_PRODUCTS=str(enabled)):
             tables = direct_green(work, command, range(4))
         output = work / "output"
@@ -92,14 +102,14 @@ def check_direct_green(work, command, complex_type, local_count):
               [f"{i} {int(i < local_count)}" for i in sites])
     definition(work, "Trans", 8, [f"{i} {s} {i} {s} 1 0"
                                   for i in sites for s in (0, 1)])
-    fields = ["0"] * 9  # two initial moments and a zero Gutzwiller parameter
+    parameters = [0.]  # zero Gutzwiller parameter
     states = {}
     for i, j in product(sites, repeat=2):
         value = complex(1, complex_type * (2*i-j) / 4)
-        fields.extend([str(value.real), str(value.imag), "0"])
+        parameters.append(value)
         if all((i == k) + (j == k) == 1 for k in range(local_count)):
             states[state_from_sites(4, [i], [j])] = (i, j, value)
-    (work / "initial.def").write_text(" ".join(fields) + "\n")
+    write_initial(work, parameters)
     one, two = direct_green(work, command, sites)
 
     # The diagonal two-body densities determine the sampled configuration
@@ -192,7 +202,8 @@ def check(root, command):
         for local_count in (0, 1, 2):
             check_direct_green(root / f"direct-{complex_type}-{local_count}",
                                command, complex_type, local_count)
-    check_green_products(root, command)
+    for mixed in (False, True):
+        check_green_products(root, command, mixed)
 
     for key, row, diagnostic in (
             ("OneBodyG", "0 0 0 1", "spin-conserving OneBodyG terms"),
