@@ -61,13 +61,21 @@ columns. The dimer tests cover real and complex updates, both CG modes,
 the analytic solution and the CPU reference. Check both CPU replay
 and independent GPU updates, including the hidden-device fallback.
 
-Set `MVMC_CUDA_BATCH=1` for the solver process only. Start with a single
-rank, one visible GPU and real, fixed-particle, fixed-spin measurements at
-fixed parameters. The experimental path batches double precision LU and
-inversion for occupied matrices whose same-spin blocks vanish. Sampling,
-projection, observables and accumulation stay on the CPU. Leave
-`MVMC_PAIR_DETERMINANT` and `MVMC_STREAM_FIXED` unset since both CPU
-options take precedence.
+For [single-hop products](../../benchmarks/README.md#cuda-hopping-products),
+add `-DMVMC_CUDA_HOPS=ON` and use immediate updates. The device tests
+compare both orientations of the inverse, singular configurations and
+the hidden-device path. Leave all device switches unset when running
+the test driver.
+
+For batched matrix reconstruction, set `MVMC_CUDA_BATCH=1` for the solver
+process only. Start with a single rank, one visible GPU and a real state
+with fixed particle number and spin. This option batches double precision
+LU and inversion when the occupied same-spin blocks vanish. It supports
+fixed parameters and direct SR with `NSRCG=0` and fixed translation
+weights. CG keeps the full skew reconstruction. With this switch alone,
+sampling, projection, observables and accumulation stay on the CPU.
+Leave `MVMC_PAIR_DETERMINANT` and `MVMC_STREAM_FIXED` unset since both
+CPU options take precedence.
 
 Check `accelerated` and `fallback` counts on standard error with the
 [batch audit](../../benchmarks/README.md#cuda-measurement-diagnostics). A successful

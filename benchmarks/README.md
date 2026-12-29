@@ -331,9 +331,11 @@ and the combined solver output as `run.log`. After a successful run, use
 python3 benchmarks/bench.py cuda-batches TRIAL_DIR ...
 ```
 
-The JSON array follows the input order. For each fixed-state bin, accepted
-GPU reconstructions plus CPU fallbacks must equal `NVMCSample`. The number
-of records must match `NDataQtySmp`. A missing report or zero GPU results
+The JSON array follows the input order. Each bin or step must account
+for all `NVMCSample` visits. Expect `NDataQtySmp` records for fixed
+measurements and `NSROptItrStep` records for optimization. The fallback
+count includes every visit without a device reconstruction, including
+reused states. A missing report or zero GPU results
 in any trial gives exit 3. A partial or inconsistent report gives exit 2.
 Exit 0 confirms some GPU use in every trial. It says nothing about speed
 or numerical agreement. A singular component can require a CPU rebuild
@@ -344,6 +346,103 @@ the CPU control. Include setup, transfers and cleanup in elapsed time.
 Check the CPU determinant option separately to isolate the cost of the
 device from the benefit of reducing the matrix dimension. Report host RSS
 and device memory separately. Keep the projection rule fixed across arms.
+
+The same batched LU path can rebuild matrices during conventional real
+direct SR (`NSRCG=0`) without optimized translations. The occupied
+same-spin blocks must vanish exactly. A single singular or unresolved
+projection sends the entire configuration back to the full CPU path.
+The existing restriction on determinant reduction in SR-CG remains
+in force. Check update histories in addition to the offload counts.
+
+### CUDA hopping products
+
+Build with `-DMVMC_CUDA=ON -DMVMC_CUDA_HOPS=ON`, a CUDA compiler and a
+single visible GPU. Use `-DPFAFFIAN_BLOCKED=OFF` for the paired trials.
+Start with the [device tests](../skills/mvmc-build/SKILL.md#check-optional-cuda-measurements).
+The experimental kernels target ordinary real, fixed-spin runs on one
+rank. Both SR and fixed-parameter measurements use the same implementation.
+
+| `MVMC_CUDA_HOPS` | Accepted single hops | Local energy transfers |
+|---|---|---|
+| Unset | Original CPU | Original CPU |
+| `cpu` | Ordered CPU | Ordered CPU |
+| `sample` | CUDA | Ordered CPU |
+| `measure` | Ordered CPU | CUDA |
+| `both` | CUDA | CUDA |
+
+For a prepared Expert input, run the solver from the input directory.
+Set the variable on the solver process only. Leave it unset when
+running the benchmark driver.
+
+~~~sh
+MVMC_CUDA_HOPS=both vmc.out -e namelist.def initial.def >run.log 2>&1
+~~~
+
+The CPU generates proposals and random draws and decides acceptance.
+For an accepted single-electron hop, the GPU computes the negative
+product of the transposed inverse and the new occupied row. The CPU
+applies the skew correction. Two-row moves, singular
+transitions, block updates and selective repair retain the CPU update.
+
+For each measured configuration, eligible hopping terms are grouped
+across projections. The GPU contracts the corresponding inverse rows
+with the Slater rows at the destinations. The CPU keeps sector checks,
+correlation factors, cancellation repair, projection weights, term
+accumulation and other observables. A zero Pfaffian component has no
+inverse, so that configuration uses the existing CPU treatment.
+
+The Slater table stays on the device for a chain or a measurement pass.
+Each call transfers the current inverse and occupied orbitals. A failed
+device call discards the scratch results and uses the host path. This
+transfer cost can dominate short products and small projection grids.
+The ordered CPU path uses the same FP64 dot product as CUDA. Use the
+native CPU control for performance comparisons. A working device can
+increase elapsed time and host memory use, especially when each accepted
+move requires a separate transfer.
+
+~~~sh
+python3 benchmarks/bench.py cuda-hops-bench --build build-cuda --size 8 \
+  --samples 128 --threads 8 --blas-threads 8 --control native --phase both --out hops-native
+python3 benchmarks/bench.py cuda-hops-bench --build build-cuda --size 8 \
+  --samples 128 --threads 8 --blas-threads 8 --control ordered --phase measure --out hops-measure
+python3 benchmarks/bench.py cuda-hops-bench --fixed --build build-cuda --size 12 \
+  --samples 512 --threads 8 --blas-threads 8 --out hops-fixed
+python3 benchmarks/bench.py cuda-hops TRIAL_DIR
+~~~
+
+Use `--phase sample`, `measure` and `both` with `--control ordered`
+to isolate stages. The default trial uses the same three-step Hubbard inputs
+and numerical safeguards as [sample-space SR](#cuda-sample-space-sr).
+Both arms keep the Gram matrix on the CPU.
+
+With `--fixed`, the driver instead uses the v2 large fixed-state Hubbard
+input, with four spin quadrature points, 64 warmup sweeps and two bins.
+`--samples` applies to each bin. Compare the energy moments, selected
+one-body Green function, density correlation and sampling counters in
+both bins. Neither mode uses batched LU. One warmup pair precedes six
+alternating pairs of fresh solver processes. The elapsed time includes
+initialization, transfers and output. Numerical comparisons follow the
+timed solver calls. These repetitions use one random stream and cannot
+establish an improvement in time to a target statistical error.
+
+Use `--pin` for an archive build and `--resume` to verify an
+existing run. Check the complete wall time, sampling timer 3 and
+measurement timer 4. Times for nested stages overlap.
+
+`cuda-hops` reads the combined solver log `run.log` from each trial.
+It expects one record per stage per SR update or measurement bin.
+A sampling call is an eligible accepted update. A measurement call is
+one configuration with a nonempty transfer batch. `terms` counts hops
+before expansion over projections. `skipped` includes work outside the
+kernel and reused visits. `fallback` records host recovery after requested
+GPU execution. Exit 0 of this standalone audit requires device work and
+no fallback in both stages of every record. A single-stage experiment
+therefore returns 3 here. The paired command checks the selected stage
+and the SR trajectory or fixed-state observables before computing a
+ratio. In `device.json`, `device_steps` counts updates or bins that
+used every requested phase. See `arms.candidate.hops` for actual
+calls, skipped work, term counts and device workspace bytes. The
+workspace excludes the CUDA context and other allocations.
 
 ### CUDA sample-space SR
 

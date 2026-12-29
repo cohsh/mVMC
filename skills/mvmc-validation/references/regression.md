@@ -144,3 +144,10 @@ compare two CPU trajectories at the chosen thread layout first. Check
 the ordered real transfer sum, the compensated correction, the true
 residual and the fallback with hidden devices. A successful CPU retry
 must invalidate the offload comparison.
+
+For [hopping products](../../../benchmarks/README.md#cuda-hopping-products),
+test both a regular and a partially singular projected dimer. Check the
+accepted single-hop count separately from the number of measured states.
+Compare the original CPU path and the ordered CPU reference with the
+device. Confirm the hidden-device and unsupported-update paths before
+using a larger input.

@@ -15,8 +15,16 @@ device and experimental SR switches unset in the parent process. A device experi
 assignment, actual offload, fallback counts, transfers and device memory.
 After the [device checks](../mvmc-build/SKILL.md#check-optional-cuda-measurements),
 run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
-on each trial. A CPU fallback preserves the measurement but cannot
-demonstrate GPU throughput.
+on trials with `MVMC_CUDA_BATCH=1`. A CPU fallback can preserve the
+measurement but cannot demonstrate GPU throughput.
+
+For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
+start with `cuda-hops-bench --control native --phase both` and use the
+ordered control for stage isolation. Add `--fixed` for measurements at
+fixed parameters. Use `cuda-hops` to audit both stages in a trial
+directory. Count completed and skipped work per phase. Include the
+cost of copying each inverse. Check the output history, even when
+all selected kernels ran.
 
 For [sample-space SR](../../benchmarks/README.md#cuda-sample-space-sr), use
 `bench.py cuda-sr-gram` with explicit sample, OpenMP and BLAS counts.
