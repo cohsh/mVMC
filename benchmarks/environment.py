@@ -9,7 +9,7 @@ import sys
 
 from metadata_schema import CPU, ENVIRONMENT, FLAG, GPU, LIBRARIES, UNKNOWN, VERSION, validate
 from provenance import digest, output, require
-from regression import sha256_file
+from regression import cmake_fields, cmake_enabled, sha256_file
 
 
 def query(*cmd):
@@ -107,17 +107,12 @@ def build_fields(build, *, cuda=False):
     selected.update("CMAKE_CACHE_" + part + "_VERSION" for part in ("MAJOR", "MINOR", "PATCH"))
     selected.update("CMAKE_" + lang + "_FLAGS" + suffix
                     for lang in ENVIRONMENT["compilers"] for suffix in ("", "_RELEASE"))
-    cache = {}
-    with (build / "CMakeCache.txt").open() as source:
-        for line in source:
-            name = line.partition(":")[0]
-            if name in selected:
-                cache[name] = line.partition("=")[2].strip()
+    cache = cmake_fields(build, selected)
     # Existing suites describe CPU execution only. Keep the same identity
     # for older builds without this option and new builds with it disabled.
     option = cache.pop("MVMC_CUDA", "OFF").upper()
     if cuda:
-        require(option in ("ON", "YES", "TRUE", "1"), "CUDA diagnostics require a CUDA build")
+        require(cmake_enabled(option), "CUDA diagnostics require a CUDA build")
     else:
         require(option in ("OFF", "NO", "FALSE", "0"),
                 "CPU benchmarks require a build without CUDA support")

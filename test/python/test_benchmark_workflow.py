@@ -192,6 +192,17 @@ class Workflow(BenchmarkCase):
         log.write_text(skipped + device)
         self.assertEqual(cuda_sr(work)["device_steps"], 1)
         history.write_text(header + cg_step * 2)
+        order = "MVMC_SR_ORDERED active=12 samples=8 lanes=128\n"
+        probe = "MVMC_SR_FIRST_PRODUCT max_abs=0 reference_max=2.5\n"
+        log.write_text((order + probe + accepted) * 2)
+        diagnostic = cuda_sr(work)
+        self.assertEqual(diagnostic["ordered_steps"], 2)
+        self.assertEqual(diagnostic["steps"][0]["first_product"]["reference_max"], 2.5)
+        for invalid in (probe + device, order.replace("128", "129") + device,
+                        probe * 2 + accepted, probe.replace("2.5", "nan") + accepted):
+            log.write_text(invalid + accepted)
+            with self.assertRaises(ValueError):
+                cuda_sr(work)
         log.write_text(device * 2)
         report = cuda_sr(work)
         self.assertEqual((report["device_steps"], report["matched"]), (2, 0))

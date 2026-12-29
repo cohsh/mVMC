@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-valida
 import hubbard_dimer as dimer
 from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
-from regression import charge_inversions, check_mpi_size, cuda_batches, cuda_sr, read_time, sr_solvers
+from regression import (charge_inversions, check_mpi_size, cmake_enabled, cmake_fields,
+                        cuda_batches, cuda_sr, read_time, sr_solvers)
 
 
 SEED = 11
@@ -171,38 +172,43 @@ def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
     print(f"{label}: {total - fallback} CUDA measurements, {fallback} CPU fallbacks")
 
 
-def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device):
+def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, ordered):
     kind, parts = ("complex", 2) if np.iscomplexobj(pair) else ("real", 1)
+    suffix = "-ordered" if ordered else ""
 
     def solve(backend, mode):
-        work = directory / f"{backend}-sr-{kind}-{cg}"
-        with patch.dict(os.environ, MVMC_CUDA_SR=mode, MVMC_CG_PANELS="0", MVMC_SR_SOLVER="cg"):
+        work = directory / f"{backend}-sr-{kind}-{cg}{suffix}"
+        with patch.dict(os.environ, MVMC_CUDA_SR=mode, MVMC_SR_ORDERED=str(int(ordered)),
+                        MVMC_CG_PANELS="0", MVMC_SR_SOLVER="cg"):
             run_case(solver, work, pair, procs, cg, store=1)
         return work, check_update(work, pair, local), cuda_sr(work)
 
     control, reference, cpu = solve("cpu", "0")
-    if cpu["mode"] != "unreported":
+    if cpu["mode"] != "unreported" or cpu.get("ordered_steps", 0) != int(ordered):
         raise AssertionError(f"{control.name}: CUDA ran in the CPU control")
     for backend, mode in (("cuda", "1"), ("device", "benchmark")):
         work, rows, report = solve(backend, mode)
         step, = report["steps"]
         files = ["zvo_out_001.dat", "zvo_SRinfo.dat"]
-        if mode == "benchmark" and not no_device:
+        if no_device:
+            valid = step["result"] == "setup"
+        elif mode == "benchmark":
             valid = (report["device_steps"] == 1 and step["result"] == "device" and
                      step["replay_seconds"] == 0 and step["cpu_info"] is None)
-            # The independently committed update can differ in its last bits.
+        else:
+            expected = ("accepted",) if ordered else ("accepted", "trajectory")
+            valid = (step["result"] in expected and step["iterations"] == step["cpu_info"] and
+                     step["max_delta"] <= dimer.IDENTITY_TOLERANCE and
+                     step["first_product"]["max_abs"] <= (0 if ordered else dimer.IDENTITY_TOLERANCE))
+        if (not valid or report["ordered_steps"] != int(ordered) or
+                step["parts"] != parts or step["scaled"] != (cg == 2)):
+            raise AssertionError((work.name, step))
+        if mode == "benchmark" and not no_device and not ordered:
+            # Only independently committed library products can differ in their last bits.
             np.testing.assert_allclose(rows, reference, rtol=0, atol=dimer.IDENTITY_TOLERANCE,
                                        equal_nan=False, err_msg=work.name)
         else:
             files.append("zqp_opt.dat")
-            if no_device:
-                valid = step["result"] == "setup"
-            else:
-                valid = (step["result"] in ("accepted", "trajectory") and
-                         step["iterations"] == step["cpu_info"] and
-                         step["max_delta"] <= dimer.IDENTITY_TOLERANCE)
-        if not valid or step["parts"] != parts or step["scaled"] != (cg == 2):
-            raise AssertionError((work.name, step))
         check_records([control / "output", work / "output"], files)
         print(work.name, step)
 
@@ -221,10 +227,13 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
         for label, pair in cases.items():
             check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
-        for phase in (1, 1j):
-            for cg in (1, 2):
-                check_cuda_sr(solver, directory, phase * cases["mixed"], local, procs, cg,
-                              no_device=no_device)
+        settings = cmake_fields(build, {"MVMC_CUDA_ORDERED"})
+        ordered = cmake_enabled(settings.get("MVMC_CUDA_ORDERED", "OFF"))
+        for fixed_order in ((False, True) if ordered else (False,)):
+            for phase in (1, 1j):
+                for cg in (1, 2):
+                    check_cuda_sr(solver, directory, phase * cases["mixed"], local, procs, cg,
+                                  no_device=no_device, ordered=fixed_order)
         return
     if not procs:
         with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHARGE_INVERSION="1"):

@@ -23,6 +23,9 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #ifdef MVMC_SRCG_REAL
 #ifdef MVMC_CUDA
 #include "cuda_sr.h"
+#ifdef MVMC_CUDA_ORDERED
+#include "sr_ordered.h"
+#endif
 static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
                               double *residual);
 #endif
@@ -34,6 +37,7 @@ typedef struct {
   int distributed, width;
 #ifdef MVMC_CUDA
   CudaSR *device;
+  int ordered, inspect;
 #endif
 } SRCGProduct;
 
@@ -42,11 +46,31 @@ static SRCGProduct SRCGPlanProduct(int n, MPI_Comm comm, int allowPanels) {
   MPI_Comm_size(comm, &size);
   SRCGProduct plan = {.comm = comm, .distributed = size > 1,
                       .width = SRCGProductWidth(n, NVMCSample, size, allowPanels)};
+#ifdef MVMC_CUDA_ORDERED
+  /* Keep the residual check on the independent full-width BLAS operator. */
+  plan.ordered = allowPanels && !plan.distributed && plan.width == NVMCSample &&
+                 mvmcOptionEnabled("MVMC_SR_ORDERED");
+  if (plan.ordered)
+    fprintf(stderr, "MVMC_SR_ORDERED active=%d samples=%d lanes=%d\n",
+            n, NVMCSample, SR_ORDERED_LANES);
+#endif
   if (plan.width < NVMCSample)
     fprintf(stderr, "MVMC_CG_PANELS active=%d samples=%d width=%d\n",
             n, NVMCSample, plan.width);
   return plan;
 }
+
+#ifdef MVMC_CUDA
+static double SRCGMaxDelta(int n, const double *a, const double *b) {
+  double largest = 0.0;
+  for (int i = 0; i < n; ++i) {
+    const double diff = fabs(a[i] - b[i]);
+    if (!isfinite(diff)) return INFINITY;
+    if (diff > largest) largest = diff;
+  }
+  return largest;
+}
+#endif
 
 static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *work,
                             SRCGProduct plan) {
@@ -71,6 +95,12 @@ static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *wo
 #endif
     const double *columns = part ? work->imag : work->real;
     double *y = part ? work->yImag : work->yReal;
+#ifdef MVMC_CUDA_ORDERED
+    if (plan.ordered) {
+      srOrderedProduct(n, NVMCSample, columns, x, y, local, part);
+      continue;
+    }
+#endif
     for (int j = 0; j < NVMCSample; ) {
       const int left = NVMCSample - j;
       const int count = left < plan.width ? left : plan.width;
@@ -92,6 +122,18 @@ static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *wo
     z[i] += SRDiagonalShift(work->diagonal[i]) * x[i];
   );
   StopTimer(53);
+#ifdef MVMC_CUDA
+  /* Probe the same first search direction before either CG trajectory
+   * changes it. The scaled iteration first evaluates the zero vector. */
+  if (plan.inspect && plan.device && plan.device->products == 1u + (useDiagScale != 0)) {
+    plan.device = NULL;
+    double *reference = work->partialSum;
+    SRCGApplyProduct(n, x, reference, work, plan);
+    const double delta = SRCGMaxDelta(n, reference, z);
+    fprintf(stderr, "MVMC_SR_FIRST_PRODUCT max_abs=%.17g reference_max=%.17g\n",
+            delta, get_absmax(0, n, reference));
+  }
+#endif
   return 1;
 }
 
@@ -114,6 +156,8 @@ static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan,
   else if (!cudaSRCreate(&device, n, NVMCSample, parts, work->real)) reason = "setup";
   else {
     setup = timerSeconds() - start;
+    device.ordered = plan.ordered;
+    plan.inspect = !benchmark;
     plan.device = &device;
     steps = SRCGIterate(n, work, plan, useDiagScale);
     cudaSRDestroy(&device);
@@ -134,17 +178,7 @@ static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan,
     memcpy(work->partialSum, work->x, bytes);
     plan.device = NULL;
     *info = SRCGIterate(n, work, plan, useDiagScale);
-    if (*info >= 0) {
-      difference = 0;
-      for (int i = 0; i < n; ++i) {
-        const double error = fabs(work->x[i] - work->partialSum[i]);
-        if (!isfinite(error)) {
-          difference = INFINITY;
-          break;
-        }
-        if (error > difference) difference = error;
-      }
-    }
+    if (*info >= 0) difference = SRCGMaxDelta(n, work->x, work->partialSum);
     if (*info != steps || memcmp(work->x, work->partialSum, bytes) != 0)
       reason = "trajectory";
   }

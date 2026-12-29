@@ -224,9 +224,24 @@ def _visit_counts(work, prefixes, schemas):
     return dict(mode=mode, **totals)
 
 
+def cmake_fields(build, selected):
+    """Read only the explicitly requested build fields."""
+    cache = {}
+    with (build / "CMakeCache.txt").open() as source:
+        for line in source:
+            name = line.partition(":")[0]
+            if name in selected:
+                cache[name] = line.partition("=")[2].strip()
+    return cache
+
+
+def cmake_enabled(value):
+    return value.upper() in ("ON", "YES", "TRUE", "1")
+
+
 def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
-    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR"):
+    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 
@@ -236,8 +251,28 @@ def cuda_sr(work):
     fields, history, cg = sr_run(work)
     records = []
     replayed = ("accepted", "trajectory")
+    ordered = []
+    probe = None
     with (work / "run.log").open() as log:
         for line in log:
+            if line.startswith("MVMC_SR_ORDERED"):
+                order = re.fullmatch(r"MVMC_SR_ORDERED active=(\d+) samples=(\d+) lanes=(\d+)", line.strip())
+                if not order or not cg or len(ordered) >= len(history):
+                    raise ValueError("Invalid fixed-order SR report")
+                n, m, lanes = map(int, order.groups())
+                if (n != history[len(ordered)][1] or m != int(fields["NVMCSample"]) or
+                        lanes <= 0 or lanes & (lanes - 1) or (ordered and lanes != ordered[0])):
+                    raise ValueError("Inconsistent fixed-order SR dimensions")
+                ordered.append(lanes)
+                continue
+            if line.startswith("MVMC_SR_FIRST_PRODUCT"):
+                item = re.fullmatch(r"MVMC_SR_FIRST_PRODUCT max_abs=(\S+) reference_max=(\S+)", line.strip())
+                if not item or probe is not None:
+                    raise ValueError("Invalid SR product probe")
+                probe = dict(max_abs=float(item[1]), reference_max=float(item[2]))
+                if not all(0 <= v < math.inf for v in probe.values()):
+                    raise ValueError("Nonfinite or negative SR product probe")
+                continue
             if not line.startswith("MVMC_CUDA_SR"):
                 continue
             if not cg or len(records) >= len(history):
@@ -245,7 +280,7 @@ def cuda_sr(work):
             row = history[len(records)]
             skipped = re.fullmatch(r"MVMC_CUDA_SR skipped=(stored|distributed|inactive)", line.strip())
             if skipped:
-                if (skipped[1] == "inactive") != (row[1] == 0):
+                if probe is not None or (skipped[1] == "inactive") != (row[1] == 0):
                     raise ValueError("CUDA SR skip disagrees with active dimension")
                 records.append(dict(result=skipped[1]))
                 continue
@@ -268,6 +303,8 @@ def cuda_sr(work):
                     (not started and (count or steps or setup))):
                 raise ValueError("Inconsistent CUDA SR transfer or allocation")
             device = result == "device"
+            if probe is not None and (device or count <= scaled):
+                raise ValueError("Unexpected product probe in GPU solve")
             if device or result in replayed:
                 if (m <= 0 or steps < 0 or count == 0 or count != steps + steps//20 + scaled or
                         not math.isfinite(residual) or residual < 0 or
@@ -285,14 +322,20 @@ def cuda_sr(work):
                                 replay_seconds=replay, cpu_info=None if device else int(row[8]),
                                 max_delta=delta if math.isfinite(delta) else None,
                                 residual=residual if math.isfinite(residual) else None))
+            if probe is not None:
+                records[-1]["first_product"] = probe
+                probe = None
+    if probe is not None:
+        raise ValueError("Orphan SR product probe")
+    order = dict(ordered_steps=len(ordered), lanes=ordered[0] if ordered else None)
     if not records:
-        return {"mode": "unreported"}
+        return dict(mode="unreported", **order) if ordered else {"mode": "unreported"}
     if len(records) != len(history):
         raise ValueError("Incomplete CUDA SR history")
     device_steps = sum(r["result"] == "device" for r in records)
     if device_steps and any(r["result"] in replayed for r in records):
         raise ValueError("Mixed CUDA SR device and replay reports")
-    return dict(mode="MVMC_CUDA_SR", device_steps=device_steps,
+    return dict(mode="MVMC_CUDA_SR", device_steps=device_steps, **order,
                 matched=sum(r["result"] == "accepted" for r in records),
                 cg=cg_counts([int(row[8]) for row, entry in zip(history, records)
                               if entry["result"] not in ("stored", "inactive")]), steps=records)

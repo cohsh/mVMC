@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include "cuda_workspace.h"
 #include "include/cuda_sr.h"
+#ifdef MVMC_CUDA_ORDERED
+#include "include/sr_ordered.h"
+#endif
 
 typedef struct CudaSRStorage {
   CudaWorkspace workspace;
@@ -47,19 +50,32 @@ int cudaSRCreate(CudaSR *sr, int n, int samples, int parts, const double *column
   return 1;
 }
 
+static int applyProduct(CudaSR *sr, const double *a, int part) {
+  CudaSRStorage *d = sr->device;
+  const int n = d->n, m = d->samples;
+  if (sr->ordered) {
+#ifdef MVMC_CUDA_ORDERED
+    return cudaSROrderedProduct(n, m, a, d->x, d->y, d->z, part);
+#else
+    return 0;
+#endif
+  }
+  const double one = 1, zero = 0;
+  cublasHandle_t handle = d->workspace.handle;
+  return cublasDgemv(handle, CUBLAS_OP_T, n, m, &one, a, n, d->x, 1, &zero, d->y, 1)
+             == CUBLAS_STATUS_SUCCESS &&
+         cublasDgemv(handle, CUBLAS_OP_N, n, m, &one, a, n, d->y, 1, part ? &one : &zero,
+                     d->z, 1) == CUBLAS_STATUS_SUCCESS;
+}
+
 int cudaSRComponent(CudaSR *sr, int part, const double *x, double *z) {
   CudaSRStorage *d = sr->device;
   if (!d || sr->failed || part < 0 || part >= d->parts) return 0;
   const int n = d->n, m = d->samples;
   const size_t bytes = (size_t)n * sizeof(double);
   const double *a = d->workspace.data + (size_t)part * n * m;
-  const double one = 1, zero = 0;
-  cublasHandle_t handle = d->workspace.handle;
   if ((!part && cudaMemcpy(d->x, x, bytes, cudaMemcpyHostToDevice) != cudaSuccess) ||
-      cublasDgemv(handle, CUBLAS_OP_T, n, m, &one, a, n, d->x, 1, &zero, d->y, 1)
-          != CUBLAS_STATUS_SUCCESS ||
-      cublasDgemv(handle, CUBLAS_OP_N, n, m, &one, a, n, d->y, 1, part ? &one : &zero,
-                  d->z, 1) != CUBLAS_STATUS_SUCCESS) {
+      !applyProduct(sr, a, part)) {
     sr->failed = 1;
     return 0;
   }

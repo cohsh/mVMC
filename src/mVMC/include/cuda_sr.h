@@ -10,7 +10,7 @@ typedef struct {
   struct CudaSRStorage *device;
   size_t matrix_bytes, workspace_bytes;
   unsigned long long products;
-  int failed;
+  int failed, ordered;
 } CudaSR;
 
 /* Initialize a zeroed workspace. The two real blocks of a complex

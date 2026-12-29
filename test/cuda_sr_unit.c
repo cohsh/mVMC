@@ -2,14 +2,19 @@
 /* Independent rank-one identities with exactly representable integer sums.
  * Exercise odd dimensions and repeated use after the host columns change. */
 #include <limits.h>
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "cuda_sr.h"
+#ifdef MVMC_CUDA_ORDERED
+#include "sr_ordered.h"
+#endif
 
 static double left(int i, int k) { return k ? i % 5 - 2 : i % 7 - 3; }
 
-static int check(int n, int m, int parts) {
+static int check(int n, int m, int parts, int ordered) {
   const size_t entries = (size_t)n * m * parts;
   double *columns = malloc(entries * sizeof(double));
   double *x = malloc((size_t)n * sizeof(double)), *z = malloc((size_t)n * sizeof(double));
@@ -26,6 +31,7 @@ static int check(int n, int m, int parts) {
     }
   }
   if (!cudaSRCreate(&state, n, m, parts, columns)) goto done;
+  state.ordered = ordered;
   memset(columns, 0, entries * sizeof(double));
   for (int pass = 1; pass <= 3; ++pass) {
     double dot[2] = {0};
@@ -50,11 +56,55 @@ done:
   return ok;
 }
 
+#ifdef MVMC_CUDA_ORDERED
+/* An independent extended-precision sum bounds the error of both products.
+ * Odd dimensions, cancellation and non-binary fractions expose differences
+ * that exactly representable rank-one columns cannot detect. */
+static int compareOrdered(void) {
+  enum { n = 257, m = 19, parts = 2 };
+  double a[parts*m*n], x[n], host[n], device[n], y[m];
+  long double reference[n] = {0}, magnitude[n] = {0};
+  CudaSR state = {0};
+  for (int i = 0; i < n; ++i) x[i] = (i % 11 - 5) / 7.0;
+  for (int k = 0; k < parts; ++k) {
+    for (int j = 0; j < m; ++j) {
+      double *column = a + (k*m + j)*n;
+      long double dot = 0, scale = 0;
+      for (int i = 0; i < n; ++i) {
+        column[i] = ((7*i + 3*j + k) % 29 - 14) / (11.0 + j);
+        long double term = (long double)column[i] * x[i];
+        dot += term;
+        scale += fabsl(term);
+      }
+      for (int i = 0; i < n; ++i) {
+        reference[i] += column[i] * dot;
+        magnitude[i] += fabs(column[i]) * scale;
+      }
+    }
+    srOrderedProduct(n, m, a + k*m*n, x, y, host, k);
+  }
+  if (!cudaSRCreate(&state, n, m, parts, a)) return 0;
+  state.ordered = 1;
+  int ok = 1;
+  for (int k = 0; k < parts; ++k)
+    if (!cudaSRComponent(&state, k, x, device)) ok = 0;
+  cudaSRDestroy(&state);
+  if (!ok || memcmp(host, device, sizeof(host))) return 0;
+  for (int i = 0; i < n; ++i)
+    if (!isfinite(host[i]) || fabsl(reference[i] - host[i]) >
+        2 * DBL_EPSILON * (n + parts*m) * magnitude[i]) return 0;
+  return 1;
+}
+#endif
+
 int main(void) {
   CudaSR state = {0};
   double dummy = 0;
   if (cudaSRCreate(&state, INT_MAX, INT_MAX, 2, &dummy) || state.device ||
-      !check(4099, 129, 1) || !check(4099, 129, 2)) {
+#ifdef MVMC_CUDA_ORDERED
+      !compareOrdered() || !check(4099, 129, 1, 1) || !check(4099, 129, 2, 1) ||
+#endif
+      !check(4099, 129, 1, 0) || !check(4099, 129, 2, 0)) {
     fprintf(stderr, "CUDA SR product check failed\n");
     return 1;
   }
