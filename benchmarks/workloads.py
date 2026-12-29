@@ -166,8 +166,12 @@ def prepare(case, seed, directory, template, checker):
     settings = report["settings"]
     if "backflow" in case:
         require(settings["NProjBF"] > 0, "Expected active BackFlow parameters")
-    for key, value in dict(case["expect"], **fields).items():
-        if key in case["expect"] or key in settings:
+    expected = dict(case["expect"], **fields)
+    # The Expert reader expands the NSRCG=2 shorthand before --check.
+    if fields["NSRCG"] == 2:
+        expected.update(NSRCG=1, useDiagScale=1)
+    for key, value in expected.items():
+        if key in case["expect"] or key in settings or key in ("NSRCG", "useDiagScale"):
             require(settings.get(key) == value,
                     f"Unexpected {key}: {settings.get(key)}, expected {value}")
     require(settings["NSplitSize"] == case["ranks"], "Expected one Markov chain")

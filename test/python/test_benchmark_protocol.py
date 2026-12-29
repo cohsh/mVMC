@@ -2,6 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -46,6 +47,45 @@ class Protocol(BenchmarkCase):
 
     def evaluate(self):
         return evaluate(self.plan, self.block, self.pairs)
+
+    def test_cuda_sr_fixed_work(self):
+        from device_cg import selection, summarize
+        for size, suite in ((6, "standard"), (8, "large")):
+            self.assertEqual(selection(size, False)["recipe_id"], digest(recipe("v2", suite)))
+        plan = selection(12, True)
+        plan["build"] = dict(revision="a"*40)
+        case, = plan["cases"]
+        self.assertEqual(case["fields"]["NSRCG"], 2)
+        self.assertEqual(case["standard"]["nelec"], 144)
+        self.assertEqual(plan["suite"], "cuda-sr")
+        seed, = case["seeds"]
+        case.update(placement=self.block["placement"], inputs=[dict(seed=seed, input_id=digest(seed))])
+        pairs = [p for p in self.pairs if p["seed"] == self.block["seeds"][0]]
+        for pair in pairs:
+            pair.update(seed=seed, input_id=digest(seed), trajectory={"matches": True})
+            pair["base"].update(cuda_sr=dict(mode="unreported"), sr={})
+            steps = [dict(result="device", scaled=1, parts=1, residual=1e-13) for _ in range(3)]
+            pair["candidate"].update(cuda_sr=dict(device_steps=3, cg=dict(failed_or_retried=0),
+                                                  steps=steps), sr={})
+        report = summarize(plan, pairs)
+        self.assertEqual((report["wall_ratio"], report["device_steps"]), (2, 18))
+        self.assertEqual(report["arms"]["candidate"]["placement"]["gpu_count"], 1)
+        self.assertEqual(case["placement"]["gpu_count"], 0)
+        self.assertEqual(report["outcomes"], {"device": 18})
+        self.assertEqual(report["max_device_residual"], 1e-13)
+        with self.assertRaisesRegex(ValueError, "preconditioner"):
+            with patch.dict(steps[-1], scaled=0):
+                summarize(plan, pairs)
+        for data, field, value in ((pairs[0]["candidate"]["cuda_sr"], "device_steps", 0),
+                                   (pairs[1]["trajectory"], "matches", False),
+                                   (pairs[2]["errors"]["moments"], "tolerance_fraction", 2)):
+            old, data[field] = data[field], value
+            held = summarize(plan, pairs)
+            self.assertIsNone(held["wall_ratio"])
+            self.assertEqual(held["status"], "inconclusive")
+            data[field] = old
+        with self.assertRaises(ValueError):
+            summarize(plan, pairs[:-1])
 
     def test_candidate_options(self):
         options = ["spin", "sr-auto"]
@@ -483,6 +523,7 @@ class Protocol(BenchmarkCase):
         history.write_text(prefix + "2\n")
         result = trajectory(base, candidate, "v2")
         self.assertFalse(result["matches"])
+        self.assertEqual(result["iterations"], {"base": [1, 1], "candidate": [1, 2]})
         self.assertEqual(result["errors"]["iterations"]["first_row"], 2)
         history.write_text(prefix + "-2\n")
         with self.assertRaisesRegex(ValueError, "Negative CG"):

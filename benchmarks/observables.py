@@ -84,8 +84,12 @@ def trajectory(base, candidate, version):
             errors["iterations"]["first_row"] = int(different[0]) + 1
     counter = next((a["step"] for a, b in zip(before, after) if a != b), None)
     match = counter is None and all(e["first_row"] is None for e in errors.values())
-    return dict(steps=steps, version=policy["version"], errors=errors,
-                first_counter_difference=counter, matches=match, convergence="undetermined")
+    result = dict(steps=steps, version=policy["version"], errors=errors,
+                  first_counter_difference=counter, matches=match, convergence="undetermined")
+    if cg:
+        result["iterations"] = {"base": left["iterations"].astype(int).tolist(),
+                                "candidate": right["iterations"].astype(int).tolist()}
+    return result
 
 
 def channel(table, labels):

@@ -19,8 +19,8 @@ from metadata_schema import load_unique
 from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, exclusive, tree_digest
 from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
-from observables import agree, observe
-from regression import charge_inversions, mpi_command, require_cuda_unset, sha256_file, sr_visits
+from observables import agree, observe, trajectory
+from regression import charge_inversions, cuda_sr, mpi_command, require_cuda_unset, sha256_file, sr_visits
 
 MEASURE = ROOT / "skills/mvmc-performance/scripts/measure.py"
 
@@ -210,6 +210,9 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     env = environment(plan["policy"], case["threads"])
     options = plan.get("candidate_options", [])
     settings = candidate_settings(options)
+    device = plan.get("cuda_sr")
+    if device:
+        settings["MVMC_CUDA_SR"] = "benchmark"
     mixing = plan["suite"] == "mixing"
     if mixing:
         settings["MVMC_CHARGE_INVERSION"] = "1"
@@ -281,24 +284,40 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                     require(visits["mode"] == mode, "Fixed streaming inactive")
                     data["visits"] = visits
             pair[arm] = dict(data, cost=cost)
+            if device:
+                pair[arm]["cuda_sr"] = cuda_sr(work)
             if arm == "candidate" and options:
                 pair[arm]["options"] = options
-        if not mixing:
+        if device:
+            directories = dict(zip(arms, paths))
+            comparison = trajectory(directories["base"], directories["candidate"], device)
+            pair["errors"] = comparison.pop("errors")
+            pair["trajectory"] = comparison
+        elif not mixing:
             pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
 
 
 def start(args, out):
     require_cuda_unset()
-    resume = getattr(args, "resume", False)
-    with exclusive(out, resume):
-        run(args, out, resume)
-
-
-def run(args, out, resume):
     require("MVMC_CHARGE_INVERSION" not in os.environ,
             "Unset MVMC_CHARGE_INVERSION for matched-trajectory benchmarks")
     require(not any(name in os.environ for name, _ in SOLVER_OPTIONS.values()),
             "Unset experimental solver variables and use --candidate-option")
+    resume = getattr(args, "resume", False)
+    with exclusive(out, resume):
+        if getattr(args, "action", None) == "cuda-sr-bench":
+            from device_cg import measure
+            return measure(args, out)
+        run(args, out, resume)
+
+
+def engine_files():
+    return {str(path.relative_to(ROOT)): sha256_file(path)
+            for pattern in ("benchmarks/*.py", "test/python/*.py", "skills/*/scripts/*.py")
+            for path in ROOT.glob(pattern)}
+
+
+def run(args, out, resume):
     candidate_settings(args.candidate_option)
     plan = recipe(args.version, args.suite)
     if args.suite == "mixing":
@@ -337,9 +356,7 @@ def run(args, out, resume):
             save(out / "mismatch.json", dict(builds=descriptions, environments=environments,
                                             differences=differences, status="invalid"))
         raise ValueError("Conditions differ: " + ", ".join(differences))
-    engine = {str(path.relative_to(ROOT)): sha256_file(path)
-              for pattern in ("benchmarks/*.py", "test/python/*.py", "skills/*/scripts/*.py")
-              for path in ROOT.glob(pattern)}
+    engine = engine_files()
     plan.update(reference=args.reference, expected=expected, target=target, builds=descriptions,
                 started=datetime.now(timezone.utc).isoformat(), environments=environments,
                 engine=engine, recipe_id=digest(plan))
@@ -394,6 +411,10 @@ def run(args, out, resume):
     require(system == hardware(), "Environment changed during run")
     if verify_only:
         return
+    finish(out, plan)
+
+
+def finish(out, plan):
     if "finished" not in plan:
         plan.update(finished=datetime.now(timezone.utc).isoformat(),
                     trials_digest=sha256_file(out / "trials.jsonl"))

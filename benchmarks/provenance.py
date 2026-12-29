@@ -166,9 +166,9 @@ def verified_build(build, cache, pin_path):
     return source, pin, files
 
 
-def describe_build(build, environments, machine, pin_path=None):
+def describe_build(build, environments, machine, pin_path=None, *, cuda=False):
     from environment import build_fields, metadata
-    cache = build_fields(build)
+    cache = build_fields(build, cuda=cuda)
     source, pin, files = verified_build(build, cache, pin_path)
     environment, signature = metadata(build, files["vmc.out"], cache, machine)
     identifier = "env-" + digest(environment)[:24]
