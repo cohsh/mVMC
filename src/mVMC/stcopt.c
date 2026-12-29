@@ -31,6 +31,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <float.h>
 #include "stcopt.h"
 #include "gc_size.h"
+#include "stcopt_cg_layout.h"
 
 /* OO and HO form one contiguous reduction, followed by a native O vector.
  * The derivative kernels also need 2*SROptSize complex entries for a real
@@ -46,13 +47,42 @@ static inline int SRRows(void) {
   return AllComplexFlag == 0 ? SROptSize : 2*SROptSize;
 }
 
-static const char *SRSolverMode(void) {
+enum { SR_DEFAULT, SR_AUTO, SR_SAMPLE, SR_DIRECT, SR_AUTO_DIRECT };
+static int srChoice;
+
+static int SRRequestedSolver(void) {
   const char *mode = getenv("MVMC_SR_SOLVER");
-  return mode && *mode ? mode : "cg";
+  if (!mode || !*mode || !strcmp(mode, "cg")) return SR_DEFAULT;
+  if (!strcmp(mode, "auto")) return SR_AUTO;
+  if (!strcmp(mode, "auto-direct")) return SR_AUTO_DIRECT;
+  if (!strcmp(mode, "sample")) return SR_SAMPLE;
+  if (!strcmp(mode, "direct")) return SR_DIRECT;
+  return -1;
 }
 
 static int SRGramSupported(void) {
   return !AllComplexFlag && !FlagGrandCanonical && NSplitSize == 1;
+}
+
+static int SRGramColumns(int ranks) {
+  return NVMCSample > 0 && NVMCSample <= INT_MAX / ranks ? NVMCSample * ranks : 0;
+}
+
+/* Screen both the storage decision and the actual active map. The
+ * sample factor is replicated, while the measured columns are local. */
+static const char *SRGramRestriction(int n, int ranks, int sample, int automatic, int limit) {
+  const int m = SRGramColumns(ranks);
+  const int order = sample ? m : n, inner = sample ? n : m;
+  if (!SRGramSupported() || (ranks > 1 && !sample)) return "unsupported";
+  if (order < 1 || order > inner || (automatic && order > inner / 2)) return "dimensions";
+  if (ranks > 1) {
+    const int block = n / ranks + (n % ranks != 0);
+    if ((long long)m * (m + 1LL) > INT_MAX || (long long)block * NVMCSample > INT_MAX)
+      return "dimensions";
+    if (automatic && (long long)m * m > (long long)n * NVMCSample) return "cost";
+  }
+  if (automatic && NSRCG && !SRAutoGramFits(order, inner, sample, limit)) return "cost";
+  return NULL;
 }
 
 static int SRPositiveShift(void) {
@@ -64,21 +94,23 @@ static int SRPositiveShift(void) {
 static int srCompactDirect;
 static const char *srDirectReason;
 
-static const char *SRDirectRestriction(MPI_Comm comm) {
-  int size;
-  MPI_Comm_size(comm, &size);
-  if (size != 1 || !SRGramSupported() || reweight || SRFlag) return "unsupported";
+static const char *SRDirectRestriction(int size) {
+  if (reweight || SRFlag) return "unsupported";
   if (NStoreO != 1) return "storage";
   /* The conventional diagonal is variance * (1 + shift). A shift
    * rounded away in this sum cannot regularize the direct system. */
   if (!SRPositiveShift() || 1.0 + DSROptStaDel == 1.0) return "shift";
-  if (NVMCSample < 1 || NVMCSample > NPara / 2) return "dimensions";
-  return NULL;
+  return SRGramRestriction(NPara, size, 1, 1, 0);
 }
 
 static void SRConfigureStorage(MPI_Comm comm) {
-  const int requested = !NSRCG && !strcmp(SRSolverMode(), "auto-direct");
-  srDirectReason = requested ? SRDirectRestriction(comm) : NULL;
+  int size;
+  MPI_Comm_size(comm, &size);
+  /* All ranks must agree on the layout before the first reduction. */
+  srChoice = SRRequestedSolver();
+  if (size > 1) MPI_Bcast(&srChoice, 1, MPI_INT, 0, comm);
+  const int requested = !NSRCG && (srChoice == SR_AUTO_DIRECT || srChoice == SR_AUTO);
+  srDirectReason = requested ? SRDirectRestriction(size) : NULL;
   srCompactDirect = requested && !srDirectReason;
 }
 
@@ -263,7 +295,7 @@ static void SRStoredRealProduct(double *oo, double *o, int rows, int count) {
           o, &rows, &zero, oo, &rows);
 }
 
-static void SRNormalizeReal(double *out, const double *sum, size_t n, MPI_Comm comm);
+static void SRReduceMoments(size_t count, MPI_Comm comm);
 static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI_Comm comm);
 
 static SRActiveSet SRSelectDirect(double *diagonal, int compact) {
@@ -282,12 +314,12 @@ static SRActiveSet SRSelectDirect(double *diagonal, int compact) {
 /* Scalar sums and DGEMM need not round alike. Allow for errors in both
  * the selected variance and the maximum that sets the cutoff. A virtual
  * imaginary slot has no stored column and must never reach the packer. */
-static int SRUncertainSelection(const SRActiveSet *set, const double *diagonal) {
+static int SRUncertainSelection(const SRActiveSet *set, const double *diagonal, int samples) {
   const double threshold = SRThreshold(set);
   double largest = 0.0;
   for (int row = 1; row < SRRows(); ++row)
     largest = fmax(largest, SRDirectMoment((size_t)SRRows() + row));
-  const double margin = 16.0 * DBL_EPSILON * NVMCSample * largest
+  const double margin = 16.0 * DBL_EPSILON * samples * largest
                         * (1.0 + fabs(DSROptRedCut));
   if (!isfinite(threshold) || !isfinite(margin)) return 1;
   for (int pi = 0; pi < 2*NPara; ++pi) {
@@ -308,9 +340,11 @@ int StochasticOpt(MPI_Comm comm) {
   int info = 0;
   if (srCompactDirect) {
     StartTimer(51);
-    if (NVMCSample > set.count / 2) reason = "dimensions";
-    else if (SRUncertainSelection(&set, update)) reason = "cutoff";
-    else reason = SRTryDirectSample(&set, update, comm);
+    int size;
+    MPI_Comm_size(comm, &size);
+    reason = SRGramRestriction(set.count, size, 1, 1, 0);
+    if (!reason && SRUncertainSelection(&set, update, SRGramColumns(size))) reason = "cutoff";
+    if (!reason) reason = SRTryDirectSample(&set, update, comm);
     StopTimer(51);
   }
   if (!srCompactDirect || reason) {
@@ -323,7 +357,7 @@ int StochasticOpt(MPI_Comm comm) {
       const size_t count = GCCheckedMulSize(rows, rows);
       SROptOO_real = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(double)), "direct SR retry");
       SRStoredRealProduct(SROptOO_real, SROptO_Store_real, rows, NVMCSample);
-      SRNormalizeReal(SROptOO_real, SROptOO_real, count, comm);
+      SRReduceMoments(count, comm);
       set = SRSelectDirect(update, 0);
     }
     if (reason && rank == 0)

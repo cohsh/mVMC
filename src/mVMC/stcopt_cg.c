@@ -20,7 +20,6 @@ You should have received a copy of the GNU General Public License
 along with this program. If not, see http://www.gnu.org/licenses/. 
 */
 
-#include "stcopt_cg_layout.h"
 #include "work_loop.h"
 
 typedef struct {
@@ -180,7 +179,7 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
  * Reuse CG's packed matrix for B and its residual vector for D^(-1/2). */
 static const char *SRSolveGram(const SRActiveSet *set, int sample,
                                const SRCGWorkspace *work, MPI_Comm comm, int size) {
-  const int n = set->count, m = NVMCSample * size, inc = 1;
+  const int n = set->count, m = SRGramColumns(size), inc = 1;
   const int order = sample ? m : n;
   const double one = 1.0, zero = 0.0, minus = -1.0;
   double *b = work->real, *x = work->x, *scale = work->r;
@@ -299,7 +298,7 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
   int size, rank;
   MPI_Comm_size(comm, &size);
   MPI_Comm_rank(comm, &rank);
-  const int n = set->count, m = NVMCSample * size;
+  const int n = set->count, m = SRGramColumns(size);
   StartTimer(53);
   const char *reason = SRSolveGram(set, sample, work, comm, size);
   SRPackColumns(set, work, NULL, work->real, set->count);
@@ -320,7 +319,13 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
 
 static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI_Comm comm) {
   const SRCGWorkspace work = SRCGAllocate(set->count, 0);
-  if (!work.x) return "allocation";
+  int failed = !work.x, size;
+  MPI_Comm_size(comm, &size);
+  if (size > 1) MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm);
+  if (failed) {
+    if (work.x) SRCGRelease(&work);
+    return "allocation";
+  }
   SRInitMoments(set, &work);
   const char *reason = SRAttemptGram(set, &work, comm, 1);
   if (!reason) memcpy(update, work.x, (size_t)set->count * sizeof(*update));
@@ -332,38 +337,14 @@ static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI
  * by CG, or by both. Return one only for an accepted dense update. */
 static int SRPrepareStoredSolve(const SRActiveSet *set, const SRCGWorkspace *work,
                                 MPI_Comm comm, int rank, int size, int limit) {
-  const char *mode = SRSolverMode();
-  /* All ranks must enter the same collectives, even when only the
-   * parent process received an explicit solver option. */
-  enum { CG, AUTO, SAMPLE, DIRECT };
-  int choice = CG;
-  if (!strcmp(mode, "auto")) choice = AUTO;
-  else if (!strcmp(mode, "sample")) choice = SAMPLE;
-  else if (!strcmp(mode, "direct")) choice = DIRECT;
-  else if (strcmp(mode, "cg") && strcmp(mode, "auto-direct")) choice = -1;
-  if (size > 1) MPI_Bcast(&choice, 1, MPI_INT, 0, comm);
-  const int requested = choice != CG, automatic = choice == AUTO;
-  const int n = set->count, m = NVMCSample > INT_MAX / size ? 0 : NVMCSample * size;
-  const int sample = automatic ? m < n : choice == SAMPLE;
-  const int order = sample ? m : n, inner = sample ? n : m;
-  const char *reason = NULL;
-  /* A forced method retains its existing size guard. Only auto compares
-   * arithmetic estimates with the configured CG iteration budget. */
-  if (!requested) reason = "default";
-  else if (choice < 0) reason = "unknown-mode";
-  else if (!SRGramSupported() || (size > 1 && !sample))
-    reason = "unsupported";
-  else if (order < 1 || order > inner) reason = "dimensions";
-  else if (size > 1 && ((long long)m * (m + 1LL) > INT_MAX ||
-           (long long)(n / size + (n % size != 0)) * NVMCSample > INT_MAX))
-    reason = "dimensions";
-  else if (size > 1 && automatic && (long long)m * m > (long long)n * NVMCSample)
-    reason = "cost";
-  else if (automatic && !SRAutoGramFits(order, inner, sample, limit))
-    reason = "cost";
-  else if (!SRPositiveShift())
-    reason = "shift";
-  else if (!isfinite(creal(Wc)) || creal(Wc) <= 0.0 || cimag(Wc) != 0.0)
+  const int requested = srChoice != SR_DEFAULT && srChoice != SR_AUTO_DIRECT;
+  const int automatic = srChoice == SR_AUTO;
+  const int n = set->count, m = SRGramColumns(size);
+  const int sample = automatic ? m < n : srChoice == SR_SAMPLE;
+  const char *reason = !requested ? "default" : srChoice < 0 ? "unknown-mode"
+      : SRGramRestriction(n, size, sample, automatic, limit);
+  if (!reason && !SRPositiveShift()) reason = "shift";
+  if (!reason && (!isfinite(creal(Wc)) || creal(Wc) <= 0.0 || cimag(Wc) != 0.0))
     reason = "weight";
   if (!reason) {
     reason = SRAttemptGram(set, work, comm, sample);

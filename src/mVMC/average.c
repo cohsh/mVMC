@@ -171,45 +171,41 @@ void WeightAverageWE(MPI_Comm comm) {
   }
 }
 
-static void SRNormalizeReal(double *out, const double *sum, size_t n, MPI_Comm comm) {
-  const double invW = 1.0 / Wc;
-  int invalid = 0;
-#pragma omp parallel for reduction(|:invalid)
-  for (size_t i = 0; i < n; ++i) {
-    out[i] = sum[i] * invW;
-    invalid |= !isfinite(out[i]);
-  }
-  if (invalid) invalidAverage(comm, "normalized SR moment");
-}
-
-/* Normalize OO and HO together. A finite input can still overflow in
- * a product, in the global sum or during normalization. */
-void WeightAverageSROpt(MPI_Comm comm) {
+/* A dense retry needs only OO. HO was normalized before selecting
+ * the active map. Limit temporary storage to one MPI chunk. */
+static void SRReduceMoments(size_t count, MPI_Comm comm) {
   const int real = AllComplexFlag == 0;
-  const int n = SRBufferLayout().moments;
   const double invW = 1.0 / Wc;
-  double *realSum = SROptOO_real;
-  double complex *complexSum = SROptOO;
   int size, invalid = 0;
   MPI_Comm_size(comm, &size);
+  const size_t chunk = size > 1 && count > D_MpiSendMax ? D_MpiSendMax : count;
+  double *sum = NULL;
+  double complex *zsum = NULL;
   if (size > 1) {
     if (real) {
-      RequestWorkSpaceDouble(n);
-      realSum = GetWorkSpaceDouble(n);
-      SafeMpiAllReduce(SROptOO_real, realSum, n, comm);
+      RequestWorkSpaceDouble((int)chunk);
+      sum = GetWorkSpaceDouble((int)chunk);
     } else {
-      RequestWorkSpaceComplex(n);
-      complexSum = GetWorkSpaceComplex(n);
-      SafeMpiAllReduce_fcmp(SROptOO, complexSum, n, comm);
+      RequestWorkSpaceComplex((int)chunk);
+      zsum = GetWorkSpaceComplex((int)chunk);
     }
   }
-  if (real) {
-    SRNormalizeReal(SROptOO_real, realSum, n, comm);
-  } else {
+  for (size_t first = 0; first < count; first += chunk) {
+    const size_t n = count - first < chunk ? count - first : chunk;
+    if (size > 1) {
+      if (real) SafeMpiAllReduce(SROptOO_real + first, sum, (int)n, comm);
+      else SafeMpiAllReduce_fcmp(SROptOO + first, zsum, (int)n, comm);
+    } else if (real) sum = SROptOO_real;
+    else zsum = SROptOO;
 #pragma omp parallel for reduction(|:invalid)
-    for (int i = 0; i < n; ++i) {
-      SROptOO[i] = complexSum[i] * invW;
-      invalid |= !finite_complex(SROptOO[i]);
+    for (size_t i = 0; i < n; ++i) {
+      if (real) {
+        SROptOO_real[first+i] = sum[i] * invW;
+        invalid |= !isfinite(SROptOO_real[first+i]);
+      } else {
+        SROptOO[first+i] = zsum[i] * invW;
+        invalid |= !finite_complex(SROptOO[first+i]);
+      }
     }
   }
   if (size > 1) {
@@ -217,6 +213,10 @@ void WeightAverageSROpt(MPI_Comm comm) {
     else ReleaseWorkSpaceComplex();
   }
   if (invalid) invalidAverage(comm, "normalized SR moment");
+}
+
+void WeightAverageSROpt(MPI_Comm comm) {
+  SRReduceMoments(SRBufferLayout().moments, comm);
 }
 
 /* calculate average of Green functions */

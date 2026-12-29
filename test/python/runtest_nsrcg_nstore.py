@@ -197,11 +197,13 @@ def stored_solvers(rootdir, refdir, workroot):
             raise AssertionError("{} changed direct SR diagnostics".format(name))
 
     if ranks > 1:
-        fallback("unsupported", stored, "auto-direct")
         parallel = dict(base, NVMCSample=3)
         reference, before, _ = step("sample_reference", parallel, 0)
         for cg, mode in ((1, "sample"), (2, "auto")):
             solved("sample", parallel, cg, mode, reference, before)
+        distributed = dict(parallel, NStore=1, reweight=0)
+        solved("sample", distributed, 0, "auto-direct", reference, before)
+        fallback("residual", dict(distributed, DSROptCGTol=1e-30), "auto-direct")
         fallback("residual", dict(one_iteration, NVMCSample=3))
         return
 
