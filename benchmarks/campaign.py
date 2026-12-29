@@ -213,12 +213,12 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     device = plan.get("cuda_sr")
     if plan.get("cuda_gram"):
         env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
-        if plan.get("hops"):
-            if plan["hops"]["control"] == "ordered":
-                env["MVMC_CUDA_HOPS"] = "cpu"
-            settings["MVMC_CUDA_HOPS"] = plan["hops"]["phase"]
-        else:
-            settings["MVMC_CUDA_GRAM"] = "1"
+    if plan.get("hops"):
+        if plan["hops"]["control"] == "ordered":
+            env["MVMC_CUDA_HOPS"] = "cpu"
+        settings["MVMC_CUDA_HOPS"] = plan["hops"]["phase"]
+    elif plan.get("cuda_gram"):
+        settings["MVMC_CUDA_GRAM"] = "1"
     elif device:
         settings["MVMC_CUDA_SR"] = "benchmark"
     mixing = plan["suite"] == "mixing"
@@ -294,10 +294,10 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
             pair[arm] = dict(data, cost=cost)
             if plan.get("cuda_gram"):
                 pair[arm]["solver"] = sr_solvers(work)
-                if plan.get("hops"):
-                    pair[arm]["hops"] = cuda_hops(work)
             elif device:
                 pair[arm]["cuda_sr"] = cuda_sr(work)
+            if plan.get("hops"):
+                pair[arm]["hops"] = cuda_hops(work)
             if arm == "candidate" and options:
                 pair[arm]["options"] = options
         if device:

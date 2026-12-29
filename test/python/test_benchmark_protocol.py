@@ -49,21 +49,27 @@ class Protocol(BenchmarkCase):
     def evaluate(self):
         return evaluate(self.plan, self.block, self.pairs)
 
+    def device_pairs(self, plan):
+        plan["build"] = dict(revision="a"*40)
+        case, = plan["cases"]
+        seed, = case["seeds"]
+        case.update(placement=self.block["placement"], inputs=[dict(seed=seed, input_id=digest(seed))])
+        pairs = [p for p in self.pairs if p["seed"] == self.block["seeds"][0]]
+        for pair in pairs:
+            pair.update(seed=seed, input_id=digest(seed))
+        return case, pairs
+
     def test_cuda_sr_fixed_work(self):
         from device_cg import selection, summarize
         for size, suite in ((6, "standard"), (8, "large")):
             self.assertEqual(selection(size, False)["recipe_id"], digest(recipe("v2", suite)))
         plan = selection(12, True)
-        plan["build"] = dict(revision="a"*40)
-        case, = plan["cases"]
+        case, pairs = self.device_pairs(plan)
         self.assertEqual(case["fields"]["NSRCG"], 2)
         self.assertEqual(case["standard"]["nelec"], 144)
         self.assertEqual(plan["suite"], "cuda-sr")
-        seed, = case["seeds"]
-        case.update(placement=self.block["placement"], inputs=[dict(seed=seed, input_id=digest(seed))])
-        pairs = [p for p in self.pairs if p["seed"] == self.block["seeds"][0]]
         for pair in pairs:
-            pair.update(seed=seed, input_id=digest(seed), trajectory={"matches": True})
+            pair["trajectory"] = {"matches": True}
             pair["base"].update(cuda_sr=dict(mode="unreported"), sr={})
             steps = [dict(result="device", scaled=1, parts=1, residual=1e-13) for _ in range(3)]
             pair["candidate"].update(cuda_sr=dict(device_steps=3, cg=dict(failed_or_retried=0),
@@ -114,13 +120,13 @@ class Protocol(BenchmarkCase):
         self.assertEqual(summarize(plan, pairs)["device_steps"], 15)
 
     def test_hop_phases(self):
-        from device_cg import hop_steps
+        from device_cg import hop_steps, selection, summarize
         def record(mode):
             data = dict(mode="MVMC_CUDA_HOPS")
             for phase in ("sample", "measure"):
                 use_gpu = mode in ("both", phase)
                 row = dict(calls=3, host=0 if use_gpu else 3, fallback=0,
-                           device=3 if use_gpu else 0, terms=3, skipped=1)
+                           device=3 if use_gpu else 0, terms=3, skipped=1, workspace_bytes=64 if use_gpu else 0)
                 data[phase] = [row]
             return dict(hops=data)
 
@@ -138,6 +144,24 @@ class Protocol(BenchmarkCase):
             phase = "measure" if mode == "both" else mode
             pair["candidate"]["hops"][phase][0].update(device=2, fallback=1)
             self.assertEqual(hop_steps(pair, spec, 1), 0)
+
+        options = SimpleNamespace(samples=4, threads=1, blas_threads=1,
+                                  phase="both", fixed=True, control="native")
+        plan = selection(12, True, gram=options)
+        self.assertNotIn("cuda_gram", plan)
+        self.assertNotIn("cuda_sr", plan)
+        case, pairs = self.device_pairs(plan)
+        self.assertEqual((case["expect"]["NQPFull"], case["standard"]["nelec"]), (4, 144))
+        for pair in pairs:
+            gpu = record("both")["hops"]
+            for phase in ("sample", "measure"):
+                gpu[phase] *= case["fields"]["NDataQtySmp"]
+            pair["base"].update(hops=dict(mode="unreported"), counters_id="same")
+            pair["candidate"].update(hops=gpu, counters_id="same")
+        result = summarize(plan, pairs)
+        self.assertEqual((result["wall_ratio"], result["device_steps"]), (2, 12))
+        pairs[0]["candidate"]["counters_id"] = "changed"
+        self.assertIsNone(summarize(plan, pairs)["wall_ratio"])
 
     def test_candidate_options(self):
         options = ["spin", "sr-auto"]

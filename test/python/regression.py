@@ -198,7 +198,7 @@ def charge_inversions(work):
 
 
 def measurement_steps_key(fields):
-    key = {"0": "NSROptItrStep", "1": "NDataQtySmp"}.get(fields["NVMCCalMode"])
+    key = {"0": "NSROptItrStep", "1": "NDataQtySmp"}.get(str(fields["NVMCCalMode"]))
     if key not in fields or int(fields[key]) <= 0:
         raise ValueError("Expected an SR or fixed-state measurement count")
     return key

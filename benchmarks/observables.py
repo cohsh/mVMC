@@ -197,7 +197,7 @@ def observe(case, directory, tools, env, diagnostic, seed, *, stored=False):
     else:
         rows = read_time(counters)
         result["acceptance"] = acceptance_rows(rows)
-        if case.get("all_spin"):
+        if case.get("all_spin") or case.get("check_counters"):
             result["counters_id"] = digest(rows)
         require(result["acceptance"]["steps"] == fields["NDataQtySmp"], "Incomplete sampling")
         if "dimer" in case:

@@ -1,4 +1,4 @@
-"""Time CPU and CUDA SR trajectories in independent solver processes."""
+"""Time CPU and CUDA measurements and SR trajectories in independent solver processes."""
 from collections import Counter
 from datetime import datetime, timezone
 import os
@@ -9,7 +9,7 @@ from campaign import (configured, engine_files, environment, finish, simulations
                       stage_solver_input, timed)
 from history import archived, verify_streams
 from observables import trajectory
-from regression import cmake_enabled, cmake_fields, cuda_sr, sha256_file, sr_solvers
+from regression import cmake_enabled, cmake_fields, cuda_sr, measurement_steps_key, sha256_file, sr_solvers
 from check_input import check
 from environment import hardware, placement
 from provenance import describe_build, digest, require
@@ -22,30 +22,41 @@ from workloads import prepare, recipe, standard_input
 def selection(size, diagonal, *, gram=None):
     plan = recipe("v2", "standard" if size == 6 else "large")
     identity = digest(plan)
-    case, = [c for c in plan["cases"] if c["fields"]["NSRCG"] == 1]
+    fixed = getattr(gram, "fixed", False)
+    if fixed:
+        case, = [c for c in plan["cases"] if c["stage"] == "measurement"]
+        case["check_counters"] = True
+    else:
+        case, = [c for c in plan["cases"] if c["fields"]["NSRCG"] == 1]
     if size >= 12:
         case["standard"].update(L=size, W=size, Lsub=size, Wsub=size, nelec=size**2)
         case["expect"].update(Nsite=size**2, electrons=size**2, NPara=size**2 * (3 * size**2 + 1) // 2)
-        case["fields"]["NSROptCGMaxIter"] = 0
-        case["name"] = case["workload"] = f"hubbard-{size}x{size}-cg"
-    if diagonal:
+        if not fixed:
+            case["fields"]["NSROptCGMaxIter"] = 0
+        suffix = "cg"
+    if diagonal and not fixed:
         case["fields"]["NSRCG"] = 2
     if gram:
         require(min(gram.samples, gram.threads, gram.blas_threads) > 0,
                 "Expected positive sample and thread counts")
         case["fields"]["NVMCSample"] = gram.samples
         case["threads"] = gram.threads
-        case["name"] = case["workload"] = f"hubbard-{size}x{size}-gram"
+        suffix = "gram"
         plan["policy"]["blas_threads"] = gram.blas_threads
-        plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
+        if not fixed:
+            plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
         if hasattr(gram, "phase"):
             plan["hops"] = dict(phase=gram.phase, control=gram.control)
-            case["name"] = case["workload"] = f"hubbard-{size}x{size}-hops"
+            suffix = "fixed-hops" if fixed else "hops"
+    if size >= 12 or gram:
+        case["name"] = case["workload"] = f"hubbard-{size}x{size}-{suffix}"
     if size >= 12 or diagonal or gram:
         # Derived experiments must never stand in for a fixed CPU suite.
-        plan.update(suite="cuda-sr", cases=[case])
+        plan.update(suite="cuda-hops" if fixed else "cuda-sr", cases=[case])
         identity = digest(plan)
-    plan.update(cases=[case], recipe_id=identity, cuda_sr="v2")
+    plan.update(cases=[case], recipe_id=identity)
+    if not fixed:
+        plan["cuda_sr"] = "v2"
     return plan
 
 
@@ -85,7 +96,7 @@ def measure(args, out):
             standard.write_text(standard_input(case))
             with configured(environment(plan["policy"], case["threads"])):
                 require(check(build, template, standard=standard)["status"] == "passed",
-                        "Failed to generate a valid SR-CG template")
+                        "Failed to generate a valid benchmark template")
         if validation:
             result = validate_products(build, out, plan, template)
         else:
@@ -242,20 +253,25 @@ def summarize(plan, pairs):
         check_pairs(plan, case, pairs)
     except NumericalMismatch as error:
         reasons.append(str(error))
-    steps = case["fields"]["NSROptItrStep"]
+    fields = case["fields"]
+    steps = fields[measurement_steps_key(fields)]
     gram = plan.get("cuda_gram")
     hops = plan.get("hops")
     completed = 0
     for pair in pairs:
+        if hops:
+            count = hop_steps(pair, hops, steps)
+            if count != steps:
+                reasons.append("Incomplete hop execution")
+            if pair["round"] >= 0:
+                completed += count
+            if case["stage"] == "measurement":
+                if pair["base"]["counters_id"] != pair["candidate"]["counters_id"]:
+                    reasons.append("Different sampling counters")
+                continue
         if not pair["trajectory"]["matches"]:
             reasons.append("Different trajectories")
         if gram:
-            if hops:
-                count = hop_steps(pair, hops, steps)
-                if count != steps:
-                    reasons.append("Incomplete hop execution")
-                if pair["round"] >= 0:
-                    completed += count
             for arm, backend in (("base", "cpu"), ("candidate", "cpu" if hops else "device")):
                 runs = pair[arm]["solver"].get("gram_steps", [])
                 if len(runs) != steps or any(
@@ -285,12 +301,11 @@ def summarize(plan, pairs):
         attempts = [s for p in scored for s in p["candidate"]["solver"].get("gram_steps", [])]
         key = "gram"
         complete = sum(s.get(key) == "device" for s in attempts)
-    else:
+    elif not hops:
         trials = [p["candidate"]["cuda_sr"] for p in scored]
         complete = sum(t.get("device_steps", 0) for t in trials)
         attempts = [step for trial in trials for step in trial.get("steps", [])]
         key = "result"
-    residuals = [s["residual"] for s in attempts if s.get(key) == "device"]
     if hops:
         complete = completed
         for phase in ("sample", "measure"):
@@ -305,13 +320,14 @@ def summarize(plan, pairs):
                                   gpu_assignment=[0] if complete else [])
     result = dict(name=case["name"], arms=arms, status="inconclusive", wall_ratio=None,
                   device_steps=complete, expected_steps=len(scored) * steps,
-                  outcomes=dict(Counter(s.get(key, "skipped") for s in attempts)),
-                  max_device_residual=max(residuals, default=None),
                   reasons=sorted(set(reasons)), convergence="undetermined",
                   input_id=case["inputs"][0]["input_id"], revision=plan["build"]["revision"])
     if hops:
         result.update(hops=hops, outcomes=dict(completed=completed, incomplete=len(scored)*steps-completed))
-        del result["max_device_residual"]
+    else:
+        residuals = [s["residual"] for s in attempts if s.get(key) == "device"]
+        result.update(outcomes=dict(Counter(s.get(key, "skipped") for s in attempts)),
+                      max_device_residual=max(residuals, default=None))
     if not reasons:
         result["wall_ratio"], result["host_memory_reduction"] = ratios(base, candidate)
         timing = budget(base["wall"]["values"], candidate["wall"]["values"],

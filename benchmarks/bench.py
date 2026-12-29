@@ -76,6 +76,8 @@ def main():
             device.add_argument("--blas-threads", type=int, required=True, help="Requested BLAS workers")
             device.set_defaults(diagonal=True)
             if name == "cuda-hops-bench":
+                device.add_argument("--fixed", action="store_true",
+                                    help="Measure two bins at fixed parameters with four spin points")
                 device.add_argument("--phase", choices=("sample", "measure", "both"), default="both")
                 device.add_argument("--control", choices=("native", "ordered"), default="native")
         else:
