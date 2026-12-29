@@ -37,7 +37,7 @@ Release builds with testing enabled and submodule updates disabled, times
 the runs, verifies the numerical outputs and writes `study.md` and
 `study.json`. The directory `release/standard-default` contains the paired
 report and evidence. Use that child as `paired-standard` in the examples
-below. Change the suite to `smoke`, `large` or `scaling` as needed. For
+below. Change the suite to `smoke`, `large`, `models` or `scaling` as needed. For
 scaling, remove the MPI exclusion, provide a working MPI toolchain and
 follow the [launcher instructions](#what-each-suite-measures).
 
@@ -83,7 +83,9 @@ committed paths and parallel directives against the first parent or
 supply repository-relative paths with repeated `--changed` arguments.
 The heuristic always includes standard. It adds smoke for special physics
 paths, large for matrix, sampling and SR changes, and scaling for parallel
-changes. It selects entire versioned suites. Review resource requirements
+changes. In v2 it also selects `models` for changes to Standard examples,
+the model definitions, input readers and Hamiltonian kernels. It selects
+entire versioned suites. Review resource requirements
 before `auto focus`. To constrain a sweep, specify one suite directly.
 
 `--sweep` includes defaults, each individual option and every compatible
@@ -500,6 +502,7 @@ versions in a performance trend.
 | [standard](v1/standard.json) | Half-filled 4 × 2 Hubbard optimization for 500 steps, a 6 × 6 real direct SR and SR-CG pair, and independent measurements of a fixed 4 × 2 state |
 | [smoke](v1/smoke.json) | Regular and partially singular projected Hubbard dimers with real and complex amplitudes, a Heisenberg square, a Kondo chain, nonidentity BackFlow and first-step Lanczos |
 | [large](v1/large.json) | An 8 × 8 Hubbard system with a full pairing matrix, direct and iterative SR, and a separate fixed-state measurement with selected Green functions |
+| [models](v2/models.json) | Seventeen fixed-state v2 cases spanning itinerant electrons, local moments, frustrated magnets and spin anisotropy |
 | [spin-correlations](spin_correlations.py) | Additional v2 measurement of every spin pair and lattice momentum in a frozen 8 × 8 Heisenberg state |
 | [scaling](v1/scaling.json) | A fixed 6 × 6 state and one global chain across MPI ranks, OpenMP threads and hybrid layouts |
 
@@ -534,6 +537,44 @@ records the peak resident size of each process. Launcher and wrapper startup
 are included in end-to-end MPI time. Never sum independent rank peaks to
 estimate a simultaneous node peak. Scaling uses the one-worker timing of
 the same executable and workload. CPU measurements imply no GPU speedup.
+
+## Model coverage
+
+Run `standard` first. Use `models` to check how the same solver change
+performs across Hamiltonians. For [prepared builds](#use-prepared-builds),
+use a new output directory for each comparison.
+
+~~~sh
+python3 benchmarks/bench.py run models --version v2 --reference upstream \
+  --base control --candidate candidate --candidate-id "$CANDIDATE_ID" --out paired-models
+python3 benchmarks/bench.py report paired-models --candidate-id "$CANDIDATE_ID"
+~~~
+
+| Group | Fixed cases | What to check |
+|---|---|---|
+| Square Hubbard, 6 × 6 | Half filling, four holes, attractive interaction, nearest-neighbor repulsion, 90° boundary twist | Particle count, interaction tables and complex arithmetic for the twist |
+| Hubbard on other lattices | 32-site chain, 4 × 4 honeycomb cells, 6 × 6 triangular | Connectivity and hopping terms |
+| Kondo lattice | 6 × 6 square, 36 conduction electrons and 36 local moments | Both hopping and exchange moves, conduction propagator and local–itinerant density correlation |
+| Frustrated Heisenberg magnets | Square J1–J2 at J2/J1 = 0.5, triangular, 30-site kagome | Diagonal bonds, coordination and multiple sites per cell |
+| Spin chains | 32-site Heisenberg, Majumdar–Ghosh and easy-axis XXZ | Next-neighbor exchange and anisotropy |
+| Variable spin projection | 12-site honeycomb Kitaev and 16-site transverse-field Ising chain | Equal-spin pairing, spin-changing terms and complex amplitudes |
+
+The [recipe](v2/models.json) fixes the Standard edits, active interaction
+counts, spin and particle sectors, projection sizes and operator indices.
+The pairing seed is 1729. The twisted, Kitaev and Ising cases draw both
+components of each complex pair amplitude. The remaining cases use real
+amplitudes. The spin observables use the local up occupation and a
+two-site up-density product. The runner checks each bin's energy moments
+and both components of the selected Green-function outputs against the
+matching control.
+
+Each case uses one chain with seed 123456789, 64 equilibration sweeps and
+two bins of 256 samples at unit interval. Timed repetitions test fixed
+work. They cannot establish mixing, ground-state accuracy or time to a
+target standard error. A fixed trial state can yield the same sampled
+configurations under different Hamiltonians. For instance, changing the
+sign of the on-site interaction changes the local energy while leaving
+the sampling weight unchanged. Interpret ratios within each case only.
 
 ## All-site spin correlations
 

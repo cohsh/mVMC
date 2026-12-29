@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmark_case import BenchmarkCase
-from provenance import candidate_settings, protocol
+from provenance import CORE_SUITES, candidate_settings, protocol
 from regression import charge_inversions, cuda_batches, sr_solvers, sr_visits
 import spin_correlations as spin
 import workflow
@@ -46,7 +46,10 @@ class Workflow(BenchmarkCase):
     def test_focus(self):
         self.assertEqual(workflow.focus(None, changed=["README.md"])["suites"], ["standard"])
         selection = workflow.focus(None, changed=["src/mVMC/stcopt_pdposv.c", "src/mVMC/qp.c"])
-        self.assertEqual(tuple(selection["suites"]), workflow.SUITES)
+        self.assertEqual(tuple(selection["suites"]), CORE_SUITES)
+        model = ["src/mVMC/calham.c"]
+        self.assertIn("models", workflow.focus(None, changed=model)["suites"])
+        self.assertNotIn("models", workflow.focus(None, changed=model, version="v1")["reasons"])
         with self.assertRaises(ValueError):
             workflow.focus(None, changed=["../other"])
         repo = self.workspace()

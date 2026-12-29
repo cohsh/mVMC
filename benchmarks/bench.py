@@ -34,11 +34,15 @@ def selection(parser):
     parser.add_argument("--sweep", action="store_true", help="Include defaults and every compatible subset")
 
 
+def version(parser):
+    parser.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
+
+
 def measurement(run, suites):
     run.add_argument("--resume", action="store_true", help="Verify and extend an interrupted trial journal")
     run.add_argument("suite", choices=suites)
     algorithms(run)
-    run.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
+    version(run)
     run.add_argument("--reference", choices=("upstream", "stable", "before"), default="upstream")
     for name in ("base", "candidate"):
         run.add_argument("--" + name + "-pin", type=Path, help="Source pin for an archive build")
@@ -67,6 +71,7 @@ def main():
     plan = actions.add_parser("focus", help="Plan focused suites and algorithm variants without running")
     plan.add_argument("--repo", type=Path, default=ROOT)
     plan.add_argument("--until", default="HEAD")
+    version(plan)
     selection(plan)
     algorithms(plan)
     keep = actions.add_parser("retain", help="Preserve an earlier upstream build beside its trials")
@@ -76,7 +81,7 @@ def main():
     trace = actions.add_parser("trajectory", help="Compare matching direct SR or SR-CG optimization histories")
     trace.add_argument("base", type=Path)
     trace.add_argument("candidate", type=Path)
-    trace.add_argument("--version", choices=VERSIONS, default=VERSIONS[-1])
+    version(trace)
     for name, reader, detail in (("visits", sr_visits, "measurement rebuild counts"),
                                  ("solvers", sr_solvers, "SR solver choices and residuals"),
                                  ("cuda-batches", cuda_batches, "GPU and CPU measurement counts")):
@@ -112,7 +117,7 @@ def main():
             return EXIT["inconclusive"]
         return 0
     if args.action == "focus":
-        print(encoded(dict(focus(args.repo, args.since, args.until, args.changed),
+        print(encoded(dict(focus(args.repo, args.since, args.until, args.changed, version=args.version),
                            variants=variants(args.candidate_option, args.sweep))))
         return 0
     if args.action == "pin":

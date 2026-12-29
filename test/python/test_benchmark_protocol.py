@@ -15,7 +15,7 @@ from observables import agree, trajectory
 from pages import device_title, select_results, statistics_rows, tables_by_device
 from results import evaluate, scaling
 from scatter import scatter
-from workloads import opportunities, recipe
+from workloads import check_interactions, opportunities, recipe, standard_input
 
 
 class Protocol(BenchmarkCase):
@@ -301,6 +301,35 @@ class Protocol(BenchmarkCase):
                          ["### CPU A", "Build 1", "| 1 |", "Build 3", "| 3 |",
                           "### CPU B", "Build 2", "| 2 |"])
 
+    def test_model_inputs(self):
+        with self.assertRaises(ValueError):
+            recipe("v1", "models")
+        plan = recipe("v2", "models")
+        cases = {case["name"]: case for case in plan["cases"]}
+        self.assertEqual(len(cases), 17)
+        self.assertEqual(len({standard_input(c) for c in cases.values()}), len(cases))
+        for c in cases.values():
+            self.assertEqual(c["stage"], "measurement")
+            self.assertEqual(c["orbital_seed"], plan["policy"]["orbital_seed"])
+            self.assertEqual(c["seeds"], [plan["policy"]["single_seed"]])
+            self.assertTrue(c["interactions"])
+            self.assertEqual(bool(c.get("complex_pairs")), bool(c["expect"]["complex_arithmetic"]))
+        self.assertIn("nelec = 32\n", standard_input(cases["hubbard-doped-6x6"]))
+        self.assertIn("J' = 0.5\n", standard_input(cases["majumdar-ghosh-32"]))
+        xxz = standard_input(cases["xxz-chain-32"])
+        self.assertNotIn("J =", xxz)
+        self.assertIn("Jz = 1.5\n", xxz)
+        for key, value in (("J", 1), ("Jz", float("inf")), ("unknown", 0)):
+            with self.assertRaises(ValueError):
+                standard_input(dict(cases["heisenberg-chain-32"], add={key: value}))
+        root = self.workspace()
+        (root / "namelist.def").write_text("Exchange bonds.def\n")
+        (root / "bonds.def").write_text("NExchange 32\n")
+        check_interactions(root, {"Exchange": 32})
+        for counts in ({"Exchange": 31}, {"Hund": 32}):
+            with self.assertRaises(ValueError):
+                check_interactions(root, counts)
+
     def test_full_pair_matrix(self):
         with TemporaryDirectory(dir=".") as tmp:
             root = Path(tmp)
@@ -321,6 +350,16 @@ class Protocol(BenchmarkCase):
                         self.assertEqual(np.linalg.matrix_rank(matrix), n)
                     self.assertEqual(starts[n], out.read_bytes())
             self.assertEqual(set(starts), {36, 64})
+            (root / "orbitalidx.def").write_text("NOrbitalIdx 4\n")
+            (root / "parallel.def").write_text("NOrbitalIdx 3\n")
+            (root / "namelist.def").write_text("# OrbitalParallel disabled.def\nOrbitalParallel parallel.def\n")
+            with self.assertRaises(ValueError):
+                write_initial_parameter(out, root, complex_pairs=True)
+            write_initial_parameter(out, root, orbital_seed=123, complex_pairs=True)
+            pairs = np.loadtxt(out)[6:].reshape(-1, 3)
+            self.assertEqual(len(pairs), 4 + 2 * 3)
+            self.assertTrue(np.all(pairs[:, 1] != 0))
+            self.assertTrue(np.all(pairs[:, 2] == 0))
 
     def test_stored_upstream(self):
         upstream = self.plan["policy"]["upstream"]

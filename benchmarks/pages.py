@@ -30,12 +30,15 @@ def case_title(name):
 def labels(record):
     plan, _, _, generators = catalog(record["suite"], record["version"])
     titles = {r["name"]: case_title(r["name"]) for r in record["rows"]}
+    model_titles = {c["workload"]: c["title"] for c in plan["cases"] if "title" in c}
     for case in plan["cases"]:
+        if case["workload"] in model_titles:
+            titles[case["name"]] = model_titles[case["workload"]]
         if case["name"].endswith("-opt") and case["name"] in titles:
             titles[case["name"]] += " (SR-CG)" if case["fields"]["NSRCG"] else " (direct SR)"
     for key, workload in generators.items():
         model = re.sub(r"-(?:opt|direct|cg|fixed)$", "", workload)
-        titles[key] = case_title(model) + " input"
+        titles[key] = model_titles.get(workload, case_title(model)) + " input"
     return titles
 
 

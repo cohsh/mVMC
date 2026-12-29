@@ -4,18 +4,18 @@ from itertools import product
 from pathlib import Path
 import re
 
-from provenance import (CORE_SUITES, SOLVER_OPTIONS, candidate_settings, commit_id, digest, encoded,
-                        output, require)
+from provenance import (SOLVER_OPTIONS, VERSIONS, candidate_settings, commit_id, digest, encoded,
+                        output, public_suites, require)
 
-SUITES = CORE_SUITES
 FOCUS = {
     "smoke": r"pfaff|pfupdate|matrix|spin|projection|/qp|green|grn|ham|sampl|backflow|lanczos|krylov|gc_|dimer|readdef|vmcmake|vmccal|gauleg|legendre",
     "large": r"pfaff|pfupdate|matrix|/sr|stcopt|stoch|sampl|vmcmake|vmccal|memory|workspace|slater|deriv|storage|woodbury",
     "scaling": r"mpi|openmp|thread|collective|parallel|distributed|communicat|scalapack|/omp|pdposv|splitloop",
+    "models": r"models\.json|samples/standard/|stdface|readdef|hamiltonian|calham|locspin|kondo|interall",
 }
 
 
-def focus(repo, since=None, until="HEAD", changed=()):
+def focus(repo, since=None, until="HEAD", changed=(), *, version=VERSIONS[-1]):
     """Return recommendations without exposing filenames or patch contents."""
     reasons = {"standard": "fixed upstream comparison"}
     parallel = False
@@ -40,7 +40,8 @@ def focus(repo, since=None, until="HEAD", changed=()):
                 reasons[suite] = "changed workload or solver path"
     if parallel:
         reasons["scaling"] = "parallel code changed"
-    return dict(suites=[k for k in SUITES if k in reasons], reasons=reasons)
+    suites = [k for k in public_suites(version) if k in reasons]
+    return dict(suites=suites, reasons={k: reasons[k] for k in suites})
 
 
 def variants(options, sweep):
@@ -84,7 +85,7 @@ def automate(args):
     options = variants(args.candidate_option, args.sweep)
     if args.suite == "focus":
         selection = focus(args.candidate_source, args.since,
-                          "HEAD" if args.changed else args.candidate_id, args.changed)
+                          "HEAD" if args.changed else args.candidate_id, args.changed, version=args.version)
         suites = selection["suites"]
     else:
         require(not (args.since or args.changed), "Use auto focus to select by change")

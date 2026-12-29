@@ -1,17 +1,19 @@
 """Expand a versioned suite and prepare one immutable Expert input per stream."""
+import math
 import re
 import shutil
 
-from provenance import ROOT, digest, protocol, read, require
+from provenance import ROOT, digest, protocol, public_suites, read, require
 from check_input import check
-from regression import (copy_defs, modpara_values, sha256_file, sha256_text, update_modpara,
-                        write_initial_parameter)
+from regression import (copy_defs, modpara_values, read_definition_count, sha256_file, sha256_text,
+                        update_modpara, write_initial_parameter)
 
 
 def recipe(version, suite):
+    if suite != "mixing":
+        require(suite in public_suites(version), f"Unsupported {suite} suite for {version}")
     if suite == "spin-correlations":
         import spin_correlations
-        require(version == "v2", "Spin correlations require the v2 fixed state")
         return spin_correlations.recipe(recipe(version, "standard"), recipe(version, "smoke"))
     if suite == "mixing":
         require(version == "v2", "The mixing diagnostic requires the v2 fixed state")
@@ -22,7 +24,7 @@ def recipe(version, suite):
                     targets=dict(energy=0.8, green=0.015, density=0.015))
         plan.update(suite=suite, cases=[case], sampler="MVMC_CHARGE_INVERSION")
         return plan
-    directory = ROOT / "benchmarks/v1"
+    directory = ROOT / "benchmarks" / ("v2" if suite == "models" else "v1")
     policy = protocol(version)
     description = read(directory / (suite + ".json"))
     require(len(set(policy["seeds"])) == len(policy["seeds"]) >= policy["minimum_replicas"],
@@ -31,9 +33,11 @@ def recipe(version, suite):
             "Need a warmup and balanced pairs of measured rounds")
     patterns, cases = {}, []
     for entry in description["cases"]:
-        parent = patterns[entry["inherit"]] if "inherit" in entry else {}
+        parent = patterns[entry["inherit"]] if "inherit" in entry else description.get("defaults", {})
         case = dict(parent, **entry)
-        for key in ("fields", "expect"):
+        for key in ("fields", "expect", "standard"):
+            if key == "standard" and key not in case:
+                continue
             case[key] = dict(parent.get(key, {}), **entry.get(key, {}))
         name = case["name"]
         require(name not in patterns and re.fullmatch("[a-z0-9-]+", name), "Invalid case name")
@@ -56,16 +60,41 @@ def recipe(version, suite):
 
 
 def standard_input(case):
-    """Apply only named replacements to an existing, versioned sample."""
+    """Edit existing keys explicitly. Only named numeric additions are allowed."""
     lines = (ROOT / case["input"]).read_text().splitlines(keepends=True)
     edits = dict(case.get("standard", {}))
+    additions = case.get("add", {})
+    seen = set()
     for i, line in enumerate(lines):
         name, separator, _ = line.partition("=")
         name = name.strip()
-        if separator and name in edits:
-            lines[i] = f"{name} = {edits.pop(name)}\n"
+        if not separator or name.startswith(("//", "#")):
+            continue
+        key = name.casefold()
+        require(key not in seen, f"Duplicate Standard key {name}")
+        seen.add(key)
+        if name in edits:
+            value = edits.pop(name)
+            lines[i] = "" if value is None else f"{name} = {value}\n"
     require(not edits, f"Unmatched Standard settings {sorted(edits)}")
+    for name, value in additions.items():
+        require(name in {"V", "J", "J'", "Jx", "Jy", "Jz", "phase0", "ComplexType", "Gamma"}
+                and name.casefold() not in seen and type(value) in (int, float) and math.isfinite(value),
+                f"Invalid Standard addition {name}")
+        if lines and not lines[-1].endswith("\n"):
+            lines.append("\n")
+        lines.append(f"{name} = {value}\n")
     return "".join(lines)
+
+
+def check_interactions(directory, counts):
+    """Check the active Expert tables, including spin and bond multiplicities."""
+    entries = modpara_values(directory / "namelist.def")
+    for key, expected in counts.items():
+        require(key in entries, f"Missing Hamiltonian term {key}")
+        keyword = "NTransfer" if key == "Trans" else "N" + key
+        count = read_definition_count(directory / entries[key], keyword)
+        require(count == expected, f"Unexpected {key} count {count}, expected {expected}")
 
 
 def generator_id(text):
@@ -110,7 +139,10 @@ def prepare(case, seed, directory, template, checker):
         shutil.copyfile(fixture / "zqp_opt.dat", initial)
     else:
         copy_input(template, directory)
-        write_initial_parameter(initial, directory, orbital_seed=case.get("orbital_seed"))
+        if "interactions" in case:
+            check_interactions(directory, case["interactions"])
+        write_initial_parameter(initial, directory, orbital_seed=case.get("orbital_seed"),
+                                complex_pairs=case.get("complex_pairs", False))
     if case.get("all_spin"):
         from spin_correlations import write_operators
         write_operators(directory)

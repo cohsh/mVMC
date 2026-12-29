@@ -35,12 +35,20 @@ def parse_norbitalidx(path):
     return read_definition_count(path, "NOrbitalIdx")
 
 
-def write_initial_parameter(path, workdir, projector_scale=0.08, *, orbital_seed=None):
-    """Deterministic real trial state for Standard antiparallel pairing."""
+def write_initial_parameter(path, workdir, projector_scale=0.08, *, orbital_seed=None,
+                            complex_pairs=False):
+    """Deterministic Standard pairing, including both equal-spin sectors when enabled."""
     directory = Path(workdir)
     projectors = sum(read_definition_count(directory / name, key) for name, key in (
         ("gutzwilleridx.def", "NGutzwillerIdx"), ("jastrowidx.def", "NJastrowIdx")))
     orbitals = parse_norbitalidx(directory / "orbitalidx.def")
+    namelist = directory / "namelist.def"
+    if namelist.is_file():
+        for key, value, *_ in definition_fields(namelist):
+            if key.casefold() == "orbitalparallel":
+                orbitals += 2 * parse_norbitalidx(directory / value)
+    if complex_pairs and orbital_seed is None:
+        raise ValueError("Complex pair amplitudes need a fixed orbital seed")
     values = [0.0] * 6
     for i in range(projectors):
         values.extend((projector_scale * math.sin(0.31 * (i + 1)), 0.0, 0.0))
@@ -50,7 +58,7 @@ def write_initial_parameter(path, workdir, projector_scale=0.08, *, orbital_seed
     for i in range(orbitals):
         amplitude = (2 * rng.random() - 1 if rng is not None else
                      math.sin(0.37 * (i + 1)) + 0.23 * math.cos(0.19 * (i + 2)))
-        values.extend((amplitude, 0.0, 0.0))
+        values.extend((amplitude, 2 * rng.random() - 1 if complex_pairs else 0.0, 0.0))
     Path(path).write_text(" ".join("{:.18e}".format(v) for v in values) + "\n")
 
 

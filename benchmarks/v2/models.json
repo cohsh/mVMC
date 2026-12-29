@@ -1,0 +1,137 @@
+{
+  "defaults": {
+    "stage": "measurement",
+    "fields": {"NSPGaussLeg": 4, "NVMCWarmUp": 64, "NVMCSample": 256, "NDataQtySmp": 2},
+    "expect": {"NGrandCanonical": 0, "general_orbitals": 0, "complex_arithmetic": 0, "NQPFull": 4, "2Sz": 0},
+    "selected_green": true,
+    "green": [0, 0, 0, 0],
+    "density": [0, 0, 0, 0, 1, 0, 1, 0]
+  },
+  "cases": [
+    {
+      "name": "hubbard-square-6x6", "title": "Square Hubbard 6×6, half filled",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "standard": {"W": 6, "L": 6, "Wsub": 6, "Lsub": 6, "nelec": 36},
+      "interactions": {"Trans": 288, "CoulombIntra": 36},
+      "expect": {"Nsite": 36, "NLocalSpin": 0, "electrons": 36, "NExUpdatePath": 0},
+      "green": [0, 0, 1, 0]
+    },
+    {
+      "name": "hubbard-doped-6x6", "title": "Square Hubbard 6×6, four holes",
+      "inherit": "hubbard-square-6x6",
+      "standard": {"nelec": 32},
+      "expect": {"electrons": 32}
+    },
+    {
+      "name": "hubbard-attractive-6x6", "title": "Attractive Hubbard 6×6",
+      "inherit": "hubbard-square-6x6",
+      "standard": {"U": -4}
+    },
+    {
+      "name": "hubbard-extended-6x6", "title": "Extended Hubbard 6×6",
+      "inherit": "hubbard-square-6x6",
+      "add": {"V": 1},
+      "interactions": {"Trans": 288, "CoulombIntra": 36, "CoulombInter": 72}
+    },
+    {
+      "name": "hubbard-triangular-6x6", "title": "Triangular Hubbard 6×6",
+      "inherit": "hubbard-square-6x6",
+      "input": "samples/Standard/Hubbard/triangular/StdFace.def",
+      "interactions": {"Trans": 432, "CoulombIntra": 36}
+    },
+    {
+      "name": "hubbard-honeycomb-4x4", "title": "Honeycomb Hubbard 4×4, 32 sites",
+      "inherit": "hubbard-square-6x6",
+      "standard": {"W": 4, "L": 4, "Wsub": 4, "Lsub": 4, "nelec": 32, "lattice": "\"Honeycomb\""},
+      "interactions": {"Trans": 192, "CoulombIntra": 32},
+      "expect": {"Nsite": 32, "electrons": 32}
+    },
+    {
+      "name": "hubbard-chain-32", "title": "Hubbard chain, 32 sites",
+      "input": "test/python/data/HubbardChain/StdFace.def",
+      "standard": {"L": 32, "Lsub": 32, "Ncond": 32},
+      "interactions": {"Trans": 128, "CoulombIntra": 32},
+      "expect": {"Nsite": 32, "NLocalSpin": 0, "electrons": 32, "NExUpdatePath": 0},
+      "green": [0, 0, 1, 0]
+    },
+    {
+      "name": "hubbard-twist-6x6", "title": "Twisted Hubbard 6×6",
+      "inherit": "hubbard-square-6x6",
+      "add": {"phase0": 90, "ComplexType": 1},
+      "complex_pairs": true,
+      "expect": {"complex_arithmetic": 1}
+    },
+    {
+      "name": "kondo-square-6x6", "title": "Square Kondo lattice 6×6",
+      "input": "samples/Standard/Hubbard/square/StdFace.def",
+      "standard": {"W": 6, "L": 6, "Wsub": 6, "Lsub": 6, "nelec": 36, "U": 0, "model": "\"Kondolattice\""},
+      "add": {"J": 4},
+      "interactions": {"Trans": 288, "Exchange": 36},
+      "expect": {"Nsite": 72, "NLocalSpin": 36, "electrons": 72, "NExUpdatePath": 1},
+      "green": [36, 0, 37, 0],
+      "density": [0, 0, 0, 0, 36, 0, 36, 0]
+    },
+    {
+      "name": "j1-j2-square-6x6", "title": "Square J1–J2 Heisenberg 6×6",
+      "input": "samples/Standard/Spin/HeisenbergSquare/StdFace.def",
+      "standard": {"W": 6, "L": 6, "Wsub": 6, "Lsub": 6},
+      "add": {"J'": 0.5},
+      "interactions": {"Exchange": 144},
+      "expect": {"Nsite": 36, "NLocalSpin": 36, "electrons": 36, "NExUpdatePath": 2}
+    },
+    {
+      "name": "heisenberg-triangular-6x6", "title": "Triangular Heisenberg 6×6",
+      "inherit": "j1-j2-square-6x6",
+      "standard": {"lattice": "\"triangular\""},
+      "interactions": {"Exchange": 108},
+      "add": {}
+    },
+    {
+      "name": "heisenberg-kagome-30", "title": "Kagome Heisenberg, 30 sites",
+      "input": "samples/Standard/Spin/Kagome/StdFace.def",
+      "standard": {},
+      "interactions": {"Exchange": 60},
+      "expect": {"Nsite": 30, "NLocalSpin": 30, "electrons": 30, "NExUpdatePath": 2}
+    },
+    {
+      "name": "heisenberg-chain-32", "title": "Heisenberg chain, 32 sites",
+      "input": "samples/Standard/Spin/HeisenbergChain/StdFace.def",
+      "standard": {"L": 32, "Lsub": 32},
+      "interactions": {"Exchange": 32},
+      "expect": {"Nsite": 32, "NLocalSpin": 32, "electrons": 32, "NExUpdatePath": 2}
+    },
+    {
+      "name": "majumdar-ghosh-32", "title": "Majumdar–Ghosh chain, 32 sites",
+      "inherit": "heisenberg-chain-32",
+      "add": {"J'": 0.5},
+      "interactions": {"Exchange": 64}
+    },
+    {
+      "name": "xxz-chain-32", "title": "XXZ chain, 32 sites",
+      "inherit": "heisenberg-chain-32",
+      "standard": {"J": null},
+      "add": {"Jx": 1, "Jy": 1, "Jz": 1.5},
+      "fields": {"NSPGaussLeg": 1},
+      "expect": {"NQPFull": 1}
+    },
+    {
+      "name": "kitaev-honeycomb-12", "title": "Honeycomb Kitaev, 12 sites",
+      "input": "samples/Standard/Spin/Kitaev/StdFace.def",
+      "standard": {},
+      "interactions": {"InterAll": 48, "Hund": 6},
+      "complex_pairs": true,
+      "fields": {"NSPGaussLeg": 1},
+      "expect": {"Nsite": 12, "NLocalSpin": 12, "electrons": 12, "NExUpdatePath": 2,
+                 "general_orbitals": 1, "complex_arithmetic": 1, "NQPFull": 6, "2Sz": -1}
+    },
+    {
+      "name": "ising-transverse-16", "title": "Transverse-field Ising, 16 sites",
+      "inherit": "kitaev-honeycomb-12",
+      "input": "samples/Standard/Spin/HeisenbergChain/StdFace.def",
+      "standard": {"Lsub": 16, "model": "\"SpinGC\"", "2Sz": null, "J": null},
+      "add": {"Jz": -1, "Gamma": 0.5},
+      "interactions": {"Hund": 16, "Trans": 32},
+      "expect": {"Nsite": 16, "NLocalSpin": 16, "electrons": 16, "NQPFull": 1}
+    }
+  ]
+}

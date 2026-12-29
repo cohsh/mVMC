@@ -9,7 +9,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = ("v1", "v2")
 CORE_SUITES = ("standard", "smoke", "large", "scaling")
-PUBLIC_SUITES = (*CORE_SUITES, "spin-correlations")
+PUBLIC_SUITES = (*CORE_SUITES, "spin-correlations", "models")
+
+
 for directory in ("test/python", "skills/mvmc-performance/scripts", "skills/mvmc-sampling/scripts",
                   "skills/mvmc-validation/scripts", "skills/mvmc-input/scripts",
                   "skills/mvmc-analysis/scripts"):
@@ -20,6 +22,11 @@ from regression import sha256_file, sha256_text
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def public_suites(version):
+    require(version in VERSIONS, "Unknown suite version")
+    return CORE_SUITES if version == "v1" else PUBLIC_SUITES
 
 
 # Explicit candidate experiments leave the base executable untouched.
