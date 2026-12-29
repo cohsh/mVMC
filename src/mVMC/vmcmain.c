@@ -45,7 +45,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
 int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2);
 int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2);
-static void outputData(size_t lanczosSampleCount);
+static void outputData(size_t lanczosSampleCount, const char *fixedParameters);
 void printUsageError();
 void printOption();
 void printVersionRank0();
@@ -1323,7 +1323,7 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
     StopTimer(21);
     StartTimer(22);
     /* output zvo_out and zvo_var */
-    if(rank==0) outputData(0);
+    if(rank==0) outputData(0, NULL);
     StopTimer(22);
 
 #ifdef _DEBUG_DUMP_SROPTO_STORE
@@ -1414,11 +1414,44 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
   return 0;
 }
 
+/* The same parameter records go to the SR stream or a reusable bin suffix.
+ * A truncated suffix is discarded before any of it reaches the output. */
+static int formatParameters(FILE *stream, char *text, size_t capacity) {
+  static const char format[] = "% .18e % .18e 0.0 ";
+  for (int i = 0; i < NPara; ++i) {
+    const double re = creal(Para[i]), im = cimag(Para[i]);
+    if (stream) {
+      fprintf(stream, format, re, im);
+    } else {
+      const int n = snprintf(text, capacity, format, re, im);
+      if (n < 0 || (size_t)n >= capacity) return 0;
+      text += n;
+      capacity -= (size_t)n;
+    }
+  }
+  return 1;
+}
+
+static char *fixedParameterText(void) {
+  /* Two signed binary64 fields with three-digit exponents, plus separators. */
+  const size_t recordBytes = 64;
+  if (FlagBinary || NDataQtySmp < 2 || NPara <= 0 ||
+      (size_t)NPara > (SIZE_MAX - 1) / recordBytes) return NULL;
+  const size_t capacity = (size_t)NPara * recordBytes + 1;
+  char *text = malloc(capacity);
+  if (text && !formatParameters(NULL, text, capacity)) {
+    free(text);
+    return NULL;
+  }
+  return text;
+}
+
 /*-- VMC Physical Quantity Calculation --*/
 int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2) {
   int ismp;
   int correctedInfo;
   int rank;
+  char *fixedParameters = NULL;
   MPI_Comm_rank(comm_parent, &rank);
 
   if(rank==0) fprintf(stdout, "Start: UpdateSlaterElm.\n");
@@ -1443,7 +1476,10 @@ int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
       correctedInfo = RunPowerLanczosStabilized(
           ismp + NDataIdxStart, rank, comm_parent, comm_child1);
       CloseFilePhysCal(rank);
-      if (correctedInfo != 0) return correctedInfo;
+      if (correctedInfo != 0) {
+        free(fixedParameters);
+        return correctedInfo;
+      }
       continue;
     }
     sampleAndMeasure(comm_parent, comm_child1, rank, ismp);
@@ -1457,13 +1493,17 @@ int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
     StopTimer(21);
     StartTimer(22);
     /* output zvo_out and green functions */
-    if(rank==0) outputData(lanczosSampleCount);
+    if (rank == 0) {
+      if (ismp == 0) fixedParameters = fixedParameterText();
+      outputData(lanczosSampleCount, fixedParameters);
+    }
     CloseFilePhysCal(rank);
 
     StopTimer(22);
     StopTimer(5);
   }
 
+  free(fixedParameters);
   SamplerRepairFinalize();
   if(rank==0) OutputTime(NDataQtySmp);
 
@@ -1471,7 +1511,7 @@ int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
 }
 
 
-static void outputData(size_t lanczosSampleCount) {
+static void outputData(size_t lanczosSampleCount, const char *fixedParameters) {
   int i, k, offset;
   int lanczosStatus;
 
@@ -1491,9 +1531,9 @@ static void outputData(size_t lanczosSampleCount) {
   /* zvo_var.dat */
   if (FlagBinary == 0) { /* formatted output*/
     fprintf(FileVar, "% .18e % .18e 0.0 % .18e % .18e 0.0 ", creal(Etot), cimag(Etot), creal(Etot2), cimag(Etot2));
-    for (i = 0; i < NPara; i++) fprintf(FileVar, "% .18e % .18e 0.0 ", creal(Para[i]), cimag(Para[i]));
+    if (fixedParameters) fputs(fixedParameters, FileVar);
+    else formatParameters(FileVar, NULL, 0);
     fprintf(FileVar, "\n");
-    //for(i=0;i<NPara;i++)  printf("DEBUG:i=%d: % .18e % .18e  \n",i, creal(Para[i]),cimag(Para[i]));
   } else { /* binary output */
     fwrite(Para, sizeof(*Para), NPara, FileVar);
   }
