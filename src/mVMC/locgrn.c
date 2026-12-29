@@ -59,7 +59,7 @@ static double complex fixedSzGreenHops(
     int n, const int *to, const int *from, int *rows, double complex ip,
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
-    double *buffer, double complex *zbuffer, double *rwork, unsigned *changed) {
+    double *buffer, double complex *zbuffer, double *rwork, const ProjectionTransfer *transfer) {
   for (int k = 0; k < n; ++k) {
     const int electron = cfg[from[k]];
     if (electron < 0 || electron >= Ne) return NAN;
@@ -71,7 +71,10 @@ static double complex fixedSzGreenHops(
   }
   const int useRBM = buffer ? rbm != NULL : FlagRBM;
   if (useRBM && (!rbm || !nextRbm)) return NAN;
-  if (n != 1) changed = NULL;
+  if (n != 1) transfer = NULL;
+  unsigned *changed = transfer ? transfer->changed : NULL;
+  const double *field = transfer ? transfer->field : NULL;
+  double fieldRatio = 0.0;
 
   /* Apply the rightmost operator first, retaining the incremental updates
    * for one and two hops. Longer products need only the final counts. */
@@ -81,8 +84,11 @@ static double complex fixedSzGreenHops(
     num[from[k]] = 0;
     num[to[k]] = 1;
     if (n <= 2) {
-      updateProjection(hop.destroy, hop.create, hop.spin, hop.spin, nextProj,
-                       k == n - 1 ? proj : nextProj, num, changed);
+      if (field)
+        fieldRatio = projectionFieldRatio(field, hop.destroy, hop.create, hop.spin, num);
+      else
+        updateProjection(hop.destroy, hop.create, hop.spin, hop.spin, nextProj,
+                         k == n - 1 ? proj : nextProj, num, changed);
       if (useRBM)
         UpdateRBMCnt(hop.destroy, hop.create, hop.spin, nextRbm, k == n - 1 ? rbm : nextRbm, num);
     }
@@ -101,7 +107,7 @@ static double complex fixedSzGreenHops(
       MakeProjCnt(nextProj, num);
       if (useRBM) MakeRBMCnt(nextRbm, num);
     }
-    const double projection = projectionRatio(nextProj, proj, changed);
+    const double projection = field ? fieldRatio : projectionRatio(nextProj, proj, changed);
     if (buffer) {
       double ratio = projection;
       if (useRBM) ratio *= creal(RBMRatio(nextRbm, rbm));
@@ -142,7 +148,7 @@ static double complex fixedSzGreenTerm(
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
     double *buffer, double complex *zbuffer, double *rwork,
-    NBodyOccupationCheck *checked, unsigned *changed) {
+    NBodyOccupationCheck *checked, const ProjectionTransfer *transfer) {
   enum { inlineOrder = 8 };
   int local[3 * inlineOrder];
   if (n < 1 || !rsi || !rsj || !num || !cfg || !idx || (!buffer && !zbuffer) ||
@@ -161,7 +167,7 @@ static double complex fixedSzGreenTerm(
     for (int k = 0; k < n; ++k)
       if (num[rsi[k]] || !num[rsj[k]]) return 0.0;
     return fixedSzGreenHops(n, rsi, rsj, local, ip, idx, cfg, num, proj, nextProj,
-                            rbm, nextRbm, buffer, zbuffer, rwork, changed);
+                            rbm, nextRbm, buffer, zbuffer, rwork, transfer);
   }
   int *to = n <= inlineOrder ? local : malloc(3 * sizeof(int) * (size_t)n);
   if (!to) return NAN;
@@ -186,7 +192,7 @@ static inline double complex fixedSzGreenShort(
     int *idx, const int *cfg, int *num, const int *proj, int *nextProj,
     const double complex *rbm, double complex *nextRbm,
     double *buffer, double complex *zbuffer, NBodyOccupationCheck *checked,
-    unsigned *changed) {
+    const ProjectionTransfer *transfer) {
   int to[2] = {first.create + first.spin * Nsite};
   int from[2] = {first.destroy + first.spin * Nsite};
   if (second) {
@@ -194,7 +200,7 @@ static inline double complex fixedSzGreenShort(
     from[1] = second->destroy + second->spin * Nsite;
   }
   return fixedSzGreenTerm(second ? 2 : 1, to, from, ip, idx, cfg, num, proj, nextProj,
-                              rbm, nextRbm, buffer, zbuffer, NULL, checked, changed);
+                              rbm, nextRbm, buffer, zbuffer, NULL, checked, transfer);
 }
 
 /* Keep the four public signatures and a single conversion to orbital

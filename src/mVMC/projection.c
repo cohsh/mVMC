@@ -29,6 +29,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "math.h"
 #include "projection.h"
 #include <fenv.h>
+#include <float.h>
 #include <limits.h>
 #include <string.h>
 
@@ -38,16 +39,47 @@ static inline int projectionWords(void) {
   return NProj / projectionWordBits + (NProj % projectionWordBits != 0);
 }
 
+/* Projection coefficients enter the amplitude through their real parts. */
+static inline double projectionParameter(int p) {
+  return creal(Proj[p]);
+}
+
+/* For a spin-preserving hop, each active channel contributes two rows
+ * and an endpoint correction. Include both on-site terms. Either the
+ * grouped count sum or the field contraction has absolute term sum at
+ * most k*peak and at most k rounding steps along a term's path. Keep
+ * their combined absolute log-ratio error below 1e-11 even in cancellation,
+ * with ample exponent range for exp. Otherwise retain the count order. */
+static inline int projectionFieldSize(double peak) {
+  const int channels = (NJastrowIdx != 0) + (NSpinJastrowIdx != 0);
+  if (!channels || Nsite <= 0 || Nsite > INT_MAX / channels) return 0;
+  const int size = channels * Nsite;
+  const double k = 2.0 * size + 2.0;
+  if (peak > 1e-11 / (2.0 * DBL_EPSILON * k * k) ||
+      peak > (0.5 * log(DBL_MAX)) / k) return 0;
+  return size;
+}
+
 /* One transfer touches at most two pairs per other site and Jastrow
  * channel. Reserve the mask for large, weakly shared parameter tables.
  * Shell factors require a full recount. Even an unchanged count must
  * contribute 0 * Inf or 0 * NaN in the presence of nonfinite parameters. */
-static inline int projectionTransferWords(void) {
+static inline int projectionTransferPlan(int *fieldSize) {
+  if (fieldSize) *fieldSize = 0;
   if (NDoublonHolon2siteIdx || NDoublonHolon4siteIdx ||
       NProj <= 4LL * Nsite || fegetround() != FE_TONEAREST) return 0;
-  for (int p = 0; p < NProj; ++p)
-    if (!isfinite(creal(Proj[p]))) return 0;
+  double peak = 0.0;
+  for (int p = 0; p < NProj; ++p) {
+    const double value = projectionParameter(p);
+    if (!isfinite(value)) return 0;
+    if (fieldSize && fabs(value) > peak) peak = fabs(value);
+  }
+  if (fieldSize) *fieldSize = projectionFieldSize(peak);
   return projectionWords();
+}
+
+static inline int projectionTransferWords(void) {
+  return projectionTransferPlan(NULL);
 }
 
 /* Called only for nonzero words. */
@@ -64,11 +96,10 @@ static inline int firstProjectionBit(unsigned word) {
 #endif
 }
 
-/* Projection coefficients enter the amplitude through their real parts. */
 static inline double addProjectionTerm(double value, int p, const int *counts,
                                        const int *previous) {
   const int delta = counts[p] - (previous ? previous[p] : 0);
-  return value + creal(Proj[p]) * (double)delta;
+  return value + projectionParameter(p) * (double)delta;
 }
 
 /* Read or commit only initialized scratch entries. Shared indices occur
@@ -151,14 +182,36 @@ static inline int jastrowValue(const int *up, const int *down, int i, int spin) 
   return spin ? up[i] - down[i] : up[i] + down[i] - 1;
 }
 
-static inline void countJastrow(int *counts, int **index, const int *up,
-                                const int *down, int spin) {
+/* Visit each upper-triangular pair once, either binning its product or
+ * distributing the two contributions to h = V x (zero diagonal). */
+static inline void accumulateJastrow(int *counts, double *field, int offset,
+                                     int **index, const int *up, const int *down, int spin) {
+  if (field) memset(field, 0, (size_t)Nsite * sizeof(*field));
   for (int i = 0; i < Nsite; ++i) {
     const int xi = jastrowValue(up, down, i, spin);
-    if (!xi) continue;
-    for (int j = i + 1; j < Nsite; ++j)
-      counts[index[i][j]] += xi * jastrowValue(up, down, j, spin);
+    if (!field && !xi) continue;
+    for (int j = i + 1; j < Nsite; ++j) {
+      const int xj = jastrowValue(up, down, j, spin);
+      const int p = offset + index[i][j];
+      if (field) {
+        const double v = projectionParameter(p);
+        field[i] += v * xj;
+        field[j] += v * xi;
+      } else {
+        counts[p] += xi * xj;
+      }
+    }
   }
+}
+
+static inline void projectJastrow(int *counts, double *field, const int *num) {
+  if (NJastrowIdx) {
+    accumulateJastrow(counts, field, NGutzwillerIdx, JastrowIdx, num, num + Nsite, 0);
+    if (field) field += Nsite;
+  }
+  if (NSpinJastrowIdx)
+    accumulateJastrow(counts, field, NGutzwillerIdx + NJastrowIdx,
+                      SpinJastrowIdx, num, num + Nsite, 1);
 }
 
 void MakeProjCnt(int *counts, const int *eleNum) {
@@ -169,16 +222,43 @@ void MakeProjCnt(int *counts, const int *eleNum) {
   if (NGutzwillerIdx)
     for (int i = 0; i < Nsite; ++i)
       counts[GutzwillerIdx[i]] += up[i] * down[i];
-  if (NJastrowIdx)
-    countJastrow(counts + NGutzwillerIdx, JastrowIdx, up, down, 0);
-  if (NSpinJastrowIdx)
-    countJastrow(counts + spinStart, SpinJastrowIdx, up, down, 1);
+  projectJastrow(counts, NULL, eleNum);
   if (NDoublonHolon2siteIdx || NDoublonHolon4siteIdx)
     countDoublonHolon(counts, up, down);
 }
 
 static inline int pairIndex(int **index, int i, int k) {
   return i < k ? index[i][k] : index[k][i];
+}
+
+typedef struct {
+  int source, target;
+} GutzwillerChange;
+
+static inline GutzwillerChange gutzwillerChange(int i, int j, const int *up, const int *down) {
+  return (GutzwillerChange){-(up[i] + down[i]), up[j] * down[j]};
+}
+
+/* The field belongs to the initial configuration. For a legal hop i -> j,
+ * dx = sign * (e_j - e_i), so dx^T h + dx^T V dx / 2 contains -V_ij
+ * once for each channel. On-site occupancies are read AFTER the hop. */
+static inline double projectionFieldRatio(const double *field, int i, int j,
+                                          int spin, const int *num) {
+  double exponent = 0.0;
+  if (NGutzwillerIdx) {
+    const GutzwillerChange d = gutzwillerChange(i, j, num, num + Nsite);
+    exponent = d.source * projectionParameter(GutzwillerIdx[i])
+             + d.target * projectionParameter(GutzwillerIdx[j]);
+  }
+  if (NJastrowIdx) {
+    exponent += field[j] - field[i]
+              - projectionParameter(NGutzwillerIdx + pairIndex(JastrowIdx, i, j));
+    field += Nsite;
+  }
+  if (NSpinJastrowIdx)
+    exponent += (1 - 2 * spin) * (field[j] - field[i])
+              - projectionParameter(NGutzwillerIdx + NJastrowIdx + pairIndex(SpinJastrowIdx, i, j));
+  return exp(exponent);
 }
 
 typedef struct {
@@ -241,8 +321,9 @@ static inline void updateProjection(int i, int j, int s, int t, int *counts,
                   i, j, 2*s - 1, 1 - 2*t);
   if (i == j) return;
   if (NGutzwillerIdx) {
-    addProjectionCount(update, GutzwillerIdx[i], -(up[i] + down[i]));
-    addProjectionCount(update, GutzwillerIdx[j], up[j] * down[j]);
+    const GutzwillerChange d = gutzwillerChange(i, j, up, down);
+    addProjectionCount(update, GutzwillerIdx[i], d.source);
+    addProjectionCount(update, GutzwillerIdx[j], d.target);
   }
   if (NJastrowIdx)
     updateJastrow(update, NGutzwillerIdx, JastrowIdx, up, down, 0, i, j, -1, 1);

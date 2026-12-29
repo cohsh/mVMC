@@ -43,12 +43,12 @@ static void configure_ring(void) {
 }
 
 static int check_move(int mask, int from, int to, const int *num, const int *before,
-                      int sparse) {
+                      const double *field) {
   const int i = from % sites, j = to % sites;
   const int s = from / sites, t = to / sites;
   int expected[sparseCounts], result[sparseCounts];
   MakeProjCnt(expected, num);
-  if (sparse) {
+  if (field) {
     unsigned changed[4];
     memset(changed, 0xff, sizeof(changed));
     memset(result, 0x55, sizeof(result));
@@ -62,10 +62,17 @@ static int check_move(int mask, int from, int to, const int *num, const int *bef
     }
     const double reference = LogProjRatio(expected, before);
     const double actual = projectionExponent(result, before, changed);
+    const double ratio = ProjRatio(expected, before);
     if (memcmp(&actual, &reference, sizeof(actual)) != 0 ||
-        projectionRatio(result, before, changed) != ProjRatio(expected, before)) {
+        projectionRatio(result, before, changed) != ratio) {
       fprintf(stderr, "mask=%x move=%d->%d log ratio %a expected %a\n",
               mask, from, to, actual, reference);
+      return 1;
+    }
+    const double fromField = projectionFieldRatio(field, i, j, s, num);
+    if (!(fabs(fromField - ratio) <= 64 * DBL_EPSILON * ratio)) {
+      fprintf(stderr, "mask=%x move=%d->%d field ratio %a expected %a\n",
+              mask, from, to, fromField, ratio);
       return 1;
     }
     int accepted[sparseCounts];
@@ -94,16 +101,21 @@ static int check_move(int mask, int from, int to, const int *num, const int *bef
 
 static int check_ring(int sparse) {
   int num[orbitals], before[sparseCounts];
+  double field[orbitals];
+  int fieldSize = 0;
+  if (sparse && (projectionTransferPlan(&fieldSize) != 4 ||
+      fieldSize != sites * ((NJastrowIdx != 0) + (NSpinJastrowIdx != 0)))) return 1;
   for (int mask = 0; mask < (1 << orbitals); ++mask) {
     for (int i = 0; i < orbitals; ++i) num[i] = (mask >> i) & 1;
     MakeProjCnt(before, num);
+    if (fieldSize) projectJastrow(NULL, field, num);
     for (int from = 0; from < orbitals; ++from) {
       if (!num[from]) continue;
       num[from] = 0;
       for (int to = 0; to < orbitals; ++to) {
         if (num[to] || (sparse && (from == to || from / sites != to / sites))) continue;
         num[to] = 1;
-        if (check_move(mask, from, to, num, before, sparse)) return 1;
+        if (check_move(mask, from, to, num, before, fieldSize ? field : NULL)) return 1;
         num[to] = 0;
       }
       num[from] = 1;
@@ -127,7 +139,8 @@ int main(void) {
     fprintf(stderr, "Incorrect counts for the reference ring\n");
     return 1;
   }
-  if (projectionTransferWords() || check_ring(0)) return 1;
+  int fieldSize = -1;
+  if (projectionTransferPlan(&fieldSize) || fieldSize || check_ring(0)) return 1;
 
   /* Nonmonotonic shared classes straddle a word boundary and leave a
    * whole word untouched. Spin factors occupy the partial final word. */
@@ -135,21 +148,38 @@ int main(void) {
   Proj = coefficients;
   NDoublonHolon2siteIdx = NDoublonHolon4siteIdx = 0;
   NProj = NGutzwillerIdx + NJastrowIdx + NSpinJastrowIdx;
-  if (projectionTransferWords()) return 1;
+  if (projectionTransferPlan(&fieldSize) || fieldSize) return 1;
   NProj = sparseCounts;
   NJastrowIdx = NProj - NGutzwillerIdx - NSpinJastrowIdx;
   const int index[] = {projectionWordBits, projectionWordBits - 1, 2 * projectionWordBits - 1};
   for (int i = 0; i < sites; ++i)
     for (int j = i + 1; j < sites; ++j)
       JastrowIdx[i][j] = index[JastrowIdx[i][j]] - NGutzwillerIdx;
-  for (int p = 0; p < NProj; ++p) Proj[p] = 0.1 * (p % 11 - 5);
+  for (int p = 0; p < NProj; ++p) Proj[p] = 0.1 * (p % 11 - 5) + 0.03 * I;
   if (projectionTransferWords() != 4 || check_ring(1)) return 1;
 
+  /* Exercise each field independently, including a spin field at offset zero. */
+  NSpinJastrowIdx = 0;
+  NJastrowIdx = NProj - NGutzwillerIdx;
+  if (check_ring(1)) return 1;
+  NGutzwillerIdx = NJastrowIdx = 0;
+  NSpinJastrowIdx = NProj;
+  if (check_ring(1)) return 1;
+
+  /* An unsafe finite coefficient still permits the ordered mask path. */
+  Proj[0] = DBL_MAX;
+  if (projectionTransferPlan(&fieldSize) != 4 || fieldSize) return 1;
+  Proj[0] = 0.1;
+#ifdef FE_DOWNWARD
+  if (fesetround(FE_DOWNWARD) == 0) {
+    if (projectionTransferPlan(&fieldSize) || fieldSize || fesetround(FE_TONEAREST)) return 1;
+  }
+#endif
   MakeProjCnt(before, sample);
   const double invalid[] = {NAN, INFINITY, -INFINITY};
   for (int k = 0; k < 3; ++k) {
     Proj[2 * projectionWordBits] = invalid[k];
-    if (projectionTransferWords() || !isnan(ProjRatio(before, before))) {
+    if (projectionTransferPlan(&fieldSize) || fieldSize || !isnan(ProjRatio(before, before))) {
       fprintf(stderr, "An unchanged nonfinite coefficient was skipped\n");
       return 1;
     }

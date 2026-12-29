@@ -1,6 +1,13 @@
 #ifndef _PROJECTION_
 #define _PROJECTION_
 
+/* A transfer can borrow an immutable field for the original configuration
+ * or mark changed counts in private scratch. Null pointers select dense counts. */
+typedef struct {
+  const double *field;
+  unsigned *changed;
+} ProjectionTransfer;
+
 extern inline double LogProjVal(const int *projCnt);
 extern inline double LogProjRatio(const int *projCntNew, const int *projCntOld);
 extern inline double ProjRatio(const int *projCntNew, const int *projCntOld);

@@ -27,8 +27,11 @@ along with this program. If not, see http://www.gnu.org/licenses/.
  *-------------------------------------------------------------*/
 #include <limits.h>
 #include "calham.h"
+#include "canonical_config.h"
 #include "gc_size.h"
 #include "hamiltonian_diagonal.h"
+#include "mvmc_options.h"
+#include "projection.h"
 
 #pragma once
 
@@ -71,6 +74,7 @@ typedef struct {
   double complex ip;
   const int *eleIdx, *eleCfg, *eleProjCnt;
   const double complex *rbmCnt;
+  const double *field;
   int maskWords, rbmSize, bufferSize, nBodyOrder;
 } FixedSzHamiltonianInput;
 
@@ -80,13 +84,14 @@ static inline double complex hamiltonianTransferSum(
     double complex energy, const FixedSzHamiltonianInput *input, int threaded,
     int *eleIdx, int *eleNum, int *projCntNew, double complex *rbmCntNew,
     double *buffer, double complex *zbuffer) {
-  unsigned *changed = input->maskWords ? (unsigned *)GetWorkSpaceThreadInt(input->maskWords) : NULL;
+  const ProjectionTransfer transfer = {
+      input->field, input->maskWords ? (unsigned *)GetWorkSpaceThreadInt(input->maskWords) : NULL};
   MVMC_HAMILTONIAN_TERMS(threaded, NTransfer, "omp for schedule(dynamic) nowait",
     const HamiltonianTransfer hop = hamiltonianTransfer(idx);
     const double complex value = fixedSzGreenShort(
         (FixedSzHop){hop.ri, hop.rj, hop.t}, NULL, input->ip, eleIdx, input->eleCfg,
         eleNum, input->eleProjCnt, projCntNew, input->rbmCnt, rbmCntNew,
-        buffer, zbuffer, NULL, changed);
+        buffer, zbuffer, NULL, &transfer);
     energy -= buffer ? creal(ParaTransfer[idx]) * creal(value) : ParaTransfer[idx] * value;
   );
   return energy;
@@ -177,8 +182,23 @@ static double complex fixedSzHamiltonian(FixedSzHamiltonianMode mode, double com
       GCCheckedAddSize(GCCheckedAddSize(Nsize, Nsite2),
                        GCCheckedAddSize(NProj, GCCheckedMulSize(2, nBodyOrder))),
       "Hamiltonian integer workspace");
-  const int needed = mode != FIXED_SZ_PAIR_ONLY && NTransfer ? projectionTransferWords() : 0;
-  const int maskWords = needed <= INT_MAX - base ? needed : 0;
+  const int hasTransfers = mode != FIXED_SZ_PAIR_ONLY && NTransfer;
+  const int tryField = hasTransfers && (real || mode == FIXED_SZ_COMPLEX) &&
+      ordinaryCanonical(1) && !useRbm && WorkSpaceDoubleNow == WorkSpaceDouble &&
+      mvmcOptionEnabled("MVMC_FIXED_FIELD");
+  int fieldSize = 0;
+  const int needed = hasTransfers ? projectionTransferPlan(tryField ? &fieldSize : NULL) : 0;
+  /* Borrow the unoccupied serial workspace until all transfer workers join.
+   * Each worker still has separate proposed counts for multi-hop terms. */
+  double *field = NULL;
+  if (fieldSize) {
+    RequestWorkSpaceDouble(fieldSize);
+    if (WorkSpaceDouble) {
+      field = GetWorkSpaceDouble(fieldSize);
+      projectJastrow(NULL, field, eleNum);
+    }
+  }
+  const int maskWords = !field && needed <= INT_MAX - base ? needed : 0;
   const int complexSize = GCCheckedSizeToInt(
       GCCheckedAddSize(rbmSize, real ? 0 : bufferSize), "Hamiltonian complex workspace");
   const int realSize = real ? bufferSize : (nBodyOrder > 2 ? LapackLWork : 0);
@@ -187,12 +207,13 @@ static double complex fixedSzHamiltonian(FixedSzHamiltonianMode mode, double com
   if (complexSize) RequestWorkSpaceThreadComplex(complexSize);
 
   const FixedSzHamiltonianInput input = {
-      mode, ip, eleIdx, eleCfg, eleProjCnt, rbmCnt, maskWords, rbmSize, bufferSize, nBodyOrder};
+      mode, ip, eleIdx, eleCfg, eleProjCnt, rbmCnt, field, maskWords, rbmSize, bufferSize, nBodyOrder};
   const double complex energy = fixedSzHamiltonianSum(eleNum, &input);
 
   ReleaseWorkSpaceThreadInt();
   if (realSize) ReleaseWorkSpaceThreadDouble();
   if (complexSize) ReleaseWorkSpaceThreadComplex();
+  if (field) ReleaseWorkSpaceDouble();
   return energy;
 }
 
