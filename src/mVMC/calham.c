@@ -76,6 +76,7 @@ typedef struct {
   const double complex *rbmCnt;
   const double *field;
   int maskWords, rbmSize, bufferSize, nBodyOrder;
+  double *terms;
 } FixedSzHamiltonianInput;
 
 /* Each worker owns its configuration, proposed counts and change mask.
@@ -92,7 +93,9 @@ static inline double complex hamiltonianTransferSum(
         (FixedSzHop){hop.ri, hop.rj, hop.t}, NULL, input->ip, eleIdx, input->eleCfg,
         eleNum, input->eleProjCnt, projCntNew, input->rbmCnt, rbmCntNew,
         buffer, zbuffer, NULL, &transfer);
-    energy -= buffer ? creal(ParaTransfer[idx]) * creal(value) : ParaTransfer[idx] * value;
+    const double complex term = buffer ? creal(ParaTransfer[idx]) * creal(value) : ParaTransfer[idx] * value;
+    if (input->terms) input->terms[idx] = creal(term);
+    else energy -= term;
   );
   return energy;
 }
@@ -121,7 +124,7 @@ static double complex fixedSzHamiltonianWorker(const int *eleNum,
     return creal(energy);
   }
 
-  const int transferOnly = input->mode == FIXED_SZ_TRANSFER_ONLY;
+  const int transferOnly = input->mode == FIXED_SZ_TRANSFER_ONLY || input->terms;
   if (!transferOnly) energy = hamiltonianStart(eleNum, threaded, real);
   energy = hamiltonianTransferSum(energy, input, threaded, idxCopy, numCopy,
                                   nextProj, nextRbm, buffer, zbuffer);
@@ -206,9 +209,25 @@ static double complex fixedSzHamiltonian(FixedSzHamiltonianMode mode, double com
   if (realSize) RequestWorkSpaceThreadDouble(realSize);
   if (complexSize) RequestWorkSpaceThreadComplex(complexSize);
 
-  const FixedSzHamiltonianInput input = {
-      mode, ip, eleIdx, eleCfg, eleProjCnt, rbmCnt, field, maskWords, rbmSize, bufferSize, nBodyOrder};
-  const double complex energy = fixedSzHamiltonianSum(eleNum, &input);
+  FixedSzHamiltonianInput input = {
+      mode, ip, eleIdx, eleCfg, eleProjCnt, rbmCnt, field, maskWords, rbmSize, bufferSize, nBodyOrder, NULL};
+  /* A dynamically scheduled reduction can perturb the next SR state.
+   * For real diagonal-plus-transfer Hamiltonians, let workers evaluate
+   * distinct hops and add them to the serial diagonal in input order. */
+  double complex energy;
+  if (real && NThread > 1 && NVMCCalMode == 0 && NTransfer > 0 &&
+      !NPairHopping && !NExchangeCoupling && !NInterAll && !NNBodyInterAll &&
+      mvmcOptionEnabled("MVMC_SR_FIXED_SUM")) {
+    input.terms = GCCheckedMalloc(GCCheckedMulSize(NTransfer, sizeof(*input.terms)),
+                                  "SR transfer terms");
+    energy = hamiltonianStart(eleNum, 0, 1);
+    fixedSzHamiltonianSum(eleNum, &input);
+    for (int i = 0; i < NTransfer; ++i) energy -= input.terms[i];
+    StopTimer(71);
+    free(input.terms);
+  } else {
+    energy = fixedSzHamiltonianSum(eleNum, &input);
+  }
 
   ReleaseWorkSpaceThreadInt();
   if (realSize) ReleaseWorkSpaceThreadDouble();

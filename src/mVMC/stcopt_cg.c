@@ -21,6 +21,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 */
 
 #include "work_loop.h"
+#include "compensated_sum.h"
 
 typedef struct {
   int pooled;
@@ -168,6 +169,55 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
 #undef MVMC_SRCG_REAL
 #include "stcopt_cg_impl.c"
 
+typedef struct {
+  const char *backend;
+  size_t bytes;
+  double seconds;
+} SRGramReport;
+
+/* Defer the finite check to the full update. Preserve product and sum
+ * roundoff separately in both orientations of the rectangular operator. */
+static inline void SRAccumulateProduct(double a, double b, double *sum, double *error) {
+  const double term = a * b;
+  *error += fma(a, b, -term);
+  mvmcCompensatedStep(term, sum, error, 1);
+}
+
+/* Compute u = h - B y as two parts, then the residual B^T u - y of
+ * (I + B^T B)y = B^T h. Keep both components through the correction. */
+static void SRReducedResidual(int n, int m, const double *b, double *y,
+                              double *x, double *low) {
+  enum { tile = 128 };
+  const int blocks = 1 + (n - 1) / tile;
+#pragma omp parallel for schedule(static)
+  for (int k = 0; k < blocks; ++k) {
+    const int first = k * tile;
+    const int width = n - first < tile ? n - first : tile;
+    double sum[tile], error[tile] = {0};
+    for (int i = 0; i < width; ++i) sum[i] = x[first + i];
+    for (int j = 0; j < m; ++j) {
+      const double *column = b + (size_t)j * n + first;
+#pragma omp simd
+      for (int i = 0; i < width; ++i)
+        SRAccumulateProduct(-column[i], y[j], sum + i, error + i);
+    }
+    for (int i = 0; i < width; ++i) {
+      x[first + i] = sum[i];
+      low[first + i] = error[i];
+    }
+  }
+#pragma omp parallel for schedule(static)
+  for (int j = 0; j < m; ++j) {
+    const double *column = b + (size_t)j * n;
+    double sum = -y[j], error = 0.0;
+    for (int i = 0; i < n; ++i) {
+      SRAccumulateProduct(column[i], x[i], &sum, &error);
+      error = fma(column[i], low[i], error);
+    }
+    y[j] = sum + error;
+  }
+}
+
 /* For real parameter directions take sqrt(w_j/W) times
  * [Re(O_ij) - <Re(O_i)>, Im(O_ij)] as the columns of A. Only the
  * real mean enters the original SR operator. Omit zero imaginary
@@ -177,12 +227,6 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
  * In sample space use h - B (I + B^T B)^(-1) B^T h for the inner
  * solution. Both forms require a strictly positive shift on every row.
  * Reuse CG's packed matrix for B and its residual vector for D^(-1/2). */
-typedef struct {
-  const char *backend;
-  size_t bytes;
-  double seconds;
-} SRGramReport;
-
 static const char *SRSolveGram(const SRActiveSet *set, int sample,
                                const SRCGWorkspace *work, MPI_Comm comm, int size, SRGramReport *report) {
   const int n = set->count, m = SRGramColumns(size), inc = 1;
@@ -202,6 +246,7 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
   double *rhs = sample ? work->yReal : x;
   double *allocation = NULL;
   const int exchange = size > 1 && sample;
+  const int refine = sample && size == 1 && mvmcOptionEnabled("MVMC_SR_GRAM_REFINE");
   int block = n, start = 0, rows = n, rank;
   MPI_Comm_rank(comm, &rank);
   if (size > 1) {
@@ -219,7 +264,7 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
     gram = allocation;
     if (sample) rhs = gram + count;
     if (extra) b = rhs + m;
-  } else if (count > (size_t)(scale - gram)) {
+  } else if (count > (size_t)((refine ? work->d : scale) - gram)) {
     /* Borrow idle CG vectors whenever the triangular factor fits. */
     allocation = malloc(GCCheckedMulSize(count, sizeof(*allocation)));
     if (!allocation) return "allocation";
@@ -282,8 +327,21 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
     MPI_Bcast(&info, 1, MPI_INT, 0, comm);
     if (!info) MPI_Bcast(rhs, order, MPI_DOUBLE, 0, comm);
   }
-  if (!info && sample && rows)
-    M_DGEMV("N", &rows, &m, &minus, b, &block, rhs, &inc, &one, x + start, &inc);
+  if (!info && sample && rows) {
+    double *image = x + start;
+    if (refine) {
+      SRReducedResidual(n, m, b, rhs, x, work->d);
+      M_DPOTRS("U", &m, &inc, gram, &m, rhs, &m, &info);
+      /* The factor is no longer needed. Apply the small correction to
+       * the update once, avoiding repeated rounding of its leading bits. */
+      image = work->q;
+    }
+    if (!info) {
+      M_DGEMV("N", &rows, &m, &minus, b, &block, rhs, &inc, refine ? &zero : &one, image, &inc);
+      if (refine)
+        for (int i = 0; i < n; ++i) x[i] += work->d[i] + image[i];
+    }
+  }
   free(allocation);
   if (info) return info < 0 ? "gram" : "factorization";
   if (exchange) {

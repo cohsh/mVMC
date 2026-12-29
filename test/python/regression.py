@@ -93,7 +93,7 @@ def sr_solver_steps(lines, history, samples):
         match = re.fullmatch(
             r"SR solver: (direct|sample|cg) active=(\d+) samples=(\d+) "
             r"(?:order=(\d+) residual=(\S+)(?: ranks=(\d+))?(?: components=(2))?|reason=([a-z-]+))"
-            r"(?:(?: gram=(cpu|device|fallback)) workspace_bytes=(\d+) gram_seconds=(\S+))?", line.rstrip())
+            r"(?: gram=(cpu|device|fallback) workspace_bytes=(\d+) gram_seconds=(\S+))?", line.rstrip())
         if not match:
             raise ValueError("Malformed SR solver report")
         method, active, count, order, value, ranks, components, reason, backend, memory, elapsed = match.groups()
@@ -121,7 +121,8 @@ def sr_solver_steps(lines, history, samples):
                 raise ValueError("Invalid SR factor order or residual")
             record.update(order=expected, residual=residual)
         if backend:
-            if method != "sample" or ranks or reason or not 0 <= float(elapsed) < math.inf:
+            if (method != "sample" or ranks or reason or not 0 <= float(elapsed) < math.inf or
+                    (len(history[i]) == 9 and history[i][8] != 0)):
                 raise ValueError("Invalid sample-space Gram execution")
             size = 8 * expected * (int(active) + expected) if backend == "device" else 0
             if int(memory) != size:
@@ -251,7 +252,8 @@ def cmake_enabled(value):
 
 def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
-    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL", "MVMC_CUDA_GRAM"):
+    for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
+                "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 

@@ -43,6 +43,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #define M_DGETRF dgetrf_
 #define M_DGETRI dgetri_
 #define M_DPOSV  dposv_
+#define M_DPOTRS dpotrs_
 #define M_DSYEV  dsyev_
 #define M_DSYGV  dsygv_
 #define M_ZGETRF zgetrf_
@@ -100,6 +101,8 @@ extern void M_ZAXPY(const int *n, const double complex *alpha, const double comp
 // LAPACK
 extern void M_DPOSV(const char* uplo, const int* n, const int* nrhs, double* a,
                     const int* lda, double* b, const int* ldb, int* info );
+extern void M_DPOTRS(const char* uplo, const int* n, const int* nrhs, const double* a,
+                     const int* lda, double* b, const int* ldb, int* info);
 extern void M_DSYEV(const char* jobz, const char* uplo, const int* n,
                     double* a, const int* lda, double* w, double* work,
                     const int* lwork, int* info);

@@ -243,7 +243,7 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
         for cg, phase in ((0, 1), (2, 1j)):
             report = check_sample_step(solver, directory / f"gram-{cg}", phase * cases["mixed"],
-                                       local, cg, MVMC_CUDA_GRAM="1")
+                                       local, cg, MVMC_CUDA_GRAM="1", MVMC_SR_GRAM_REFINE="1")
             step, = report["gram_steps"]
             if step["gram"] != ("fallback" if no_device else "device"):
                 raise AssertionError(step)
@@ -260,6 +260,13 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             charge_inversion(solver, directory)
         for label, pair in cases.items():
             check_sample_step(solver, directory / f"sample-{label}", pair, local)
+        matched = []
+        for threads in ("1", "2"):
+            work = directory / f"sample-refined-{threads}"
+            check_sample_step(solver, work, cases["mixed"], local, 2, OMP_NUM_THREADS=threads,
+                              MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
+            matched.append(work / "output")
+        check_records(matched, ["zvo_out_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"])
 
     for kind, phase in (("real", 1), ("complex", 1j)):
         reference = None

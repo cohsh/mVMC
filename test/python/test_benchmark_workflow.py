@@ -168,6 +168,9 @@ class Workflow(BenchmarkCase):
         history.write_text(header + "20 18 20 2 1 0 1 4 0\n" + cg_step)
         log.write_text(first + second.replace("direct", "cg"))
         self.assertEqual(sr_solvers(work)["cg"], dict(steps=1, failed_or_retried=0, iterations=11))
+        log.write_text(first + gram.replace("active=18", "active=12").replace("1664", "1280"))
+        with self.assertRaisesRegex(ValueError, "Gram execution"):
+            sr_solvers(work)
         log.write_text("")
         self.assertEqual(sr_solvers(work)["cg"]["steps"], 2)
         self.assertEqual(cuda_sr(work), {"mode": "unreported"})
