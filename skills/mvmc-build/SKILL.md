@@ -51,6 +51,10 @@ python3 skills/mvmc-build/scripts/check_build.py build-cuda ProjectedDimer_NoDev
 python3 skills/mvmc-build/scripts/check_build.py build-cuda --area cuda --run
 ```
 
+The same tests cover [sample-space SR](../../benchmarks/README.md#cuda-sample-space-sr).
+Check the upper triangle against independent column products and confirm
+that the hidden-device dimer reports CPU fallback.
+
 For [SR-CG](../../benchmarks/README.md#cuda-sr-cg-verification),
 `SRCG_Product_CUDA` checks repeated products after overwriting the host
 columns. The dimer tests cover real and complex updates, both CG modes,

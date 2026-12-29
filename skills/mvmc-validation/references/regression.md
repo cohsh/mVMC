@@ -138,3 +138,9 @@ to test the independent updates. Inspect the first product and normalized
 state after step one. Check the ordered profile against the sample-space
 solution as well as the ordered CPU solver. Report cross-order disagreements
 and nonconvergence, even when the ordered results are identical.
+
+For [GPU sample-space SR](../../../benchmarks/README.md#cuda-sample-space-sr),
+compare two CPU trajectories at the chosen thread layout first. Check
+the ordered real transfer sum, the compensated correction, the true
+residual and the fallback with hidden devices. A successful CPU retry
+must invalidate the offload comparison.

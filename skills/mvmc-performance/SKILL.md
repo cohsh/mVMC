@@ -10,13 +10,19 @@ affinity, MPI ranks, OpenMP team size and BLAS threads. Freeze the Hamiltonian,
 trial parameters, output list and projection grid. Keep input generation, SR
 optimization and frozen-state measurements in separate directories.
 
-Use a CPU build for the fixed suites. Leave `MVMC_CUDA_BATCH` and `MVMC_CUDA_SR` unset and
-`MVMC_CUDA` off. A device experiment needs separate evidence for device
+Use a CPU build for the fixed suites. Keep `MVMC_CUDA` off and leave
+device and experimental SR switches unset in the parent process. A device experiment needs separate evidence for device
 assignment, actual offload, fallback counts, transfers and device memory.
 After the [device checks](../mvmc-build/SKILL.md#check-optional-cuda-measurements),
 run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
 on each trial. A CPU fallback preserves the measurement but cannot
 demonstrate GPU throughput.
+
+For [sample-space SR](../../benchmarks/README.md#cuda-sample-space-sr), use
+`bench.py cuda-sr-gram` with explicit sample, OpenMP and BLAS counts.
+Tune the CPU control first. Compare wall time with timer 51 and its
+nested Gram time. Check `device_steps` and verify that every measured
+and warmup pair used the requested solver before interpreting a ratio.
 
 For [GPU SR-CG](../../benchmarks/README.md#independent-timings), use
 `bench.py cuda-sr-bench --build build-cuda --size 8 --out pair-8`.

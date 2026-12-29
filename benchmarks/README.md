@@ -345,6 +345,78 @@ Check the CPU determinant option separately to isolate the cost of the
 device from the benefit of reducing the matrix dimension. Report host RSS
 and device memory separately. Keep the projection rule fixed across arms.
 
+### CUDA sample-space SR
+
+The optional single-rank path forms the upper triangle of
+$B^T B$ with FP64 cuBLAS. Here $B$ contains the centered, diagonally
+scaled derivatives used by [sample-space SR](#stored-sr-columns).
+For complex states the two real blocks contribute to the column count.
+The CPU and GPU paths share column preparation, the shift, Cholesky solve,
+update and check against the original SR operator. Only the symmetric
+rank update runs on the device.
+
+Build with `-DMVMC_CUDA=ON`. Reserve one visible GPU and use a threaded
+BLAS. Start with the [device tests](../skills/mvmc-build/SKILL.md#check-optional-cuda-measurements).
+Choose the CPU thread layout in a separate pilot before scoring paired
+runs. Check the BLAS provider's concurrency independently of OpenMP.
+Retain slow cases and failed comparisons, including the small control.
+
+~~~sh
+python3 benchmarks/bench.py cuda-sr-gram --build build-cuda --size 12 \
+  --samples 8192 --threads 16 --blas-threads 48 --out gram-8192
+~~~
+
+Use a fresh output directory. An archive build also needs `--pin`.
+Add `--resume` to verify and continue the same experiment. The driver
+derives a half-filled Hubbard input from the v2 large suite for side
+lengths 8, 12 and 16. It fixes three optimization steps, one spin point,
+32 warmup sweeps, interval one and the same initial parameters and
+sampling seed in both arms. The following settings are useful for
+checking the dependence on sample count.
+
+| Side length | Samples per step | Purpose |
+|---:|---:|---|
+| 8 | 128 | Expose device startup cost |
+| 12 | 4096 | Check the cost of transfers relative to multiplication |
+| 12 | 8192 | Measure large Gram products with the same Hamiltonian |
+
+Both arms request `MVMC_SR_SOLVER=sample` on the same `NSRCG=2` input.
+The CPU control sets `MVMC_CUDA_GRAM=cpu`. The device arm uses
+`MVMC_CUDA_GRAM=1`. The paired runs enable two numerical safeguards
+on both processors.
+
+- `MVMC_SR_FIXED_SUM=1` evaluates real hopping terms in parallel and
+  sums them in input order for real fixed-spin SR with only diagonal
+  terms and transfers. It uses one real number per transfer. Check that
+  two CPU controls agree before attributing drift to the GPU.
+- `MVMC_SR_GRAM_REFINE=1` applies one correction using the existing
+  sample-space factor. For $u=h-By$, the reduced residual is
+  $r=B^T u-y$. The solver retains product and summation errors in the
+  two rectangular products, solves $(I+B^T B)z=r$ with the same factor
+  and subtracts $Bz$ from $u$. The full residual check is unchanged.
+
+Inspect `device.json` and the individual records in `trials.jsonl`.
+A fallback can finish a valid calculation. The comparison requires
+every step in both arms to use the requested backend, including warmup.
+The driver checks the factor order, parameter and energy histories,
+sampling counters and solver status. A device failure rebuilds the upper
+triangle on the CPU. A failed solve or residual check follows the existing
+retry policy. Either event withholds the ratio.
+
+Each arm starts a separate process. One warmup pair precedes six
+alternating measured pairs. `wall_ratio` divides median end-to-end CPU
+time by median GPU time, including startup, transfers, sampling and
+output. Timer 51 includes SR setup and solution. Its nested
+`gram_seconds` includes device setup, copies and cleanup for the
+offloaded product. Host peak RSS and device workspace are separate.
+The device buffer holds $8m(n+m)$ bytes for $n$ active parameters and
+$m$ columns, excluding CUDA context and library storage.
+
+This measures fixed work within one revision. Compare other eligible
+CPU solvers independently before claiming an advantage over the best
+CPU implementation. Neither optimization convergence nor time to equal
+statistical precision follows from three steps with a repeated seed.
+
 ### CUDA SR-CG verification
 
 Use one MPI rank, one visible GPU and a CUDA build. Leave the solver
