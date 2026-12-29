@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MVMC_CUDA_HOPS_H
+#define MVMC_CUDA_HOPS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct CudaHops CudaHops;
+typedef struct { int row, dest; } HopTarget;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The Slater table is immutable for the lifetime of the workspace. */
+CudaHops *cudaHopsCreate(int n, int sites2, int projections, int capacity,
+                         const double *slater);
+void cudaHopsDestroy(CudaHops *hops);
+size_t cudaHopsBytes(const CudaHops *hops);
+
+/* Supply absolute occupied orbital indices. For an accepted hop, count
+ * is one and the configuration already includes the new destination.
+ * Output is [projection][column] for updates and [hop][projection] for
+ * measurements. Discard the scratch output on failure. */
+int cudaHopsRun(CudaHops *hops, const double *inverse, const int *occupied,
+                const HopTarget *targets, int count, int update, double *output);
+
+#ifdef __cplusplus
+}
+#endif
+
+/* Account for the Slater table, the current inverse, the larger output
+ * shape and both index arrays without overflowing any intermediate. */
+static inline size_t hopStorageBytes(int n, int sites2, int projections, int capacity) {
+  if (n <= 0 || sites2 < n || projections <= 0 || capacity <= 0 ||
+      (size_t)capacity > SIZE_MAX / sizeof(HopTarget)) return 0;
+  size_t indices = (size_t)capacity * sizeof(HopTarget);
+  if ((size_t)n > (SIZE_MAX - indices) / sizeof(int)) return 0;
+  indices += (size_t)n * sizeof(int);
+  const size_t limit = (SIZE_MAX - indices) / sizeof(double) / projections;
+  if ((size_t)sites2 > limit / sites2) return 0;
+  size_t entries = (size_t)sites2 * sites2;
+  if ((size_t)n > (limit - entries) / n) return 0;
+  entries += (size_t)n * n;
+  const size_t width = n > capacity ? n : capacity;
+  if (width > limit - entries) return 0;
+  return indices + (entries + width) * projections * sizeof(double);
+}
+
+static inline int hopIndicesValid(int n, int sites2, const int *occupied,
+                                  const HopTarget *targets, int count, int update) {
+  if (!occupied || !targets || count <= 0 || (update && (update != 1 || count != 1)))
+    return 0;
+  for (int j = 0; j < n; ++j)
+    if (occupied[j] < 0 || occupied[j] >= sites2) return 0;
+  for (int k = 0; k < count; ++k)
+    if (targets[k].row < 0 || targets[k].row >= n ||
+        targets[k].dest < 0 || targets[k].dest >= sites2) return 0;
+  return !update || occupied[targets[0].row] == targets[0].dest;
+}
+
+/* Keep the inverse orientation explicit. A stored inverse need not be
+ * exactly antisymmetric after a sequence of floating-point updates. */
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+static inline double hopProduct(int n, int sites2, int projections,
+                                const double *slater, const double *inverse,
+                                const int *occupied, const HopTarget *targets,
+                                size_t index, int update) {
+  const size_t q = update ? index / n : index % projections;
+  const HopTarget hop = targets[update ? 0 : index / projections];
+  const double *v = slater + (q * sites2 + hop.dest) * sites2;
+  const double *line = inverse + q * n * n +
+                       (update ? index % n : (size_t)hop.row * n);
+  const size_t stride = update ? n : 1;
+  double sum = 0.0;
+  for (int j = 0; j < n; ++j) {
+    const int orbital = j == hop.row ? hop.dest : occupied[j];
+#ifdef __CUDA_ARCH__
+    sum = __dsub_rn(sum, __dmul_rn(line[j * stride], v[orbital]));
+#else
+    /* Keep multiplication and subtraction separate even with contraction enabled. */
+    const volatile double term = line[j * stride] * v[orbital];
+    sum -= term;
+#endif
+  }
+  return sum;
+}
+
+/* Host reference for the same ordered products, before Pfaffian weighting. */
+static inline void hostHopProducts(int n, int sites2, int projections,
+                                   const double *slater, const double *inverse,
+                                   const int *occupied, const HopTarget *targets,
+                                   int count, int update, double *output) {
+  if (!slater || !inverse || !output || !hopStorageBytes(n, sites2, projections, count) ||
+      !hopIndicesValid(n, sites2, occupied, targets, count, update)) return;
+  const size_t length = (size_t)projections * (update ? n : count);
+  for (size_t i = 0; i < length; ++i)
+    output[i] = hopProduct(n, sites2, projections, slater, inverse,
+                           occupied, targets, i, update);
+}
+
+#endif

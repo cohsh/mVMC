@@ -11,8 +11,74 @@
 #ifdef MVMC_CUDA_ORDERED
 #include "sr_ordered.h"
 #endif
+#ifdef MVMC_CUDA_HOPS
+#include "cuda_hops.h"
+#endif
 
 static double left(int i, int k) { return k ? i % 5 - 2 : i % 7 - 3; }
+
+#ifdef MVMC_CUDA_HOPS
+/* Independent dyadic oracle. A nonskew inverse exposes transposition
+ * errors and a nonzero Slater diagonal tests destination substitution. */
+static int checkHops(void) {
+  enum { n = 34, sites = 68, projections = 3, capacity = 5, length = n * projections };
+  double slater[projections * sites * sites], inverse[projections * n * n];
+  double host[length + 1], device[length + 1];
+  int occupied[n];
+  const HopTarget hops[capacity] = {{0, 1}, {16, 33}, {17, 35}, {27, 49}, {33, 67}};
+  for (int i = 0; i < n; ++i) occupied[i] = 2*i;
+  for (int i = 0; i < projections * sites * sites; ++i)
+    slater[i] = left(i, 0) + 0x1p-24;
+  slater[sites + 1] = 1.0;
+  slater[sites + 2] = 1.0 + 0x1p-30;
+  if (cudaHopsCreate(0, sites, projections, capacity, slater) ||
+      cudaHopsCreate(n, sites, projections, 0, slater) ||
+      cudaHopsCreate(INT_MAX, INT_MAX, INT_MAX, capacity, slater)) return 0;
+  CudaHops *state = cudaHopsCreate(n, sites, projections, capacity, slater);
+  if (!state) return 0;
+  int ok = cudaHopsBytes(state) >= sizeof(slater) + sizeof(inverse);
+  for (int pass = 0; ok && pass < 4; ++pass) {
+    const int update = pass % 2;
+    const int count = update ? 1 : capacity - pass;
+    const HopTarget *targets = hops + (pass == 3 ? capacity - 1 : 0);
+    const int outputs = (update ? n : count) * projections;
+    for (int i = 0; i < projections * n * n; ++i) inverse[i] = left(i + pass, 1);
+    if (pass == 0) {
+      /* The separately rounded product (1-u)(1+u) cancels 1 exactly.
+       * A fused subtraction would instead leave a nonzero residual. */
+      memset(inverse, 0, n * sizeof(double));
+      inverse[0] = 1.0;
+      inverse[1] = -(1.0 - 0x1p-30);
+    }
+    for (int i = 0; i <= length; ++i) host[i] = device[i] = NAN;
+    if (pass == 0 && (cudaHopsRun(state, inverse, occupied, hops, capacity + 1, 0, device) ||
+                      cudaHopsRun(state, inverse, occupied, hops, 1, 1, device))) {
+      ok = 0;
+      break;
+    }
+    if (update) occupied[targets->row] = targets->dest;
+    hostHopProducts(n, sites, projections, slater, inverse, occupied, targets, count, update, host);
+    ok = cudaHopsRun(state, inverse, occupied, targets, count, update, device);
+    for (int k = 0; ok && k < outputs; ++k) {
+      const int q = update ? k/n : k%projections;
+      const HopTarget hop = targets[update ? 0 : k/projections];
+      const double *matrix = inverse + q*n*n;
+      const double *row = slater + (q*sites + hop.dest)*sites;
+      double expected = 0;
+      for (int j = n - 1; j >= 0; --j) {
+        const int site = j == hop.row ? hop.dest : occupied[j];
+        const volatile double term = row[site] * matrix[update ? j*n + k%n : hop.row*n + j];
+        expected -= term;
+      }
+      ok = host[k] == expected && device[k] == expected;
+    }
+    ok = ok && isnan(host[outputs]) && isnan(device[outputs]);
+    if (update) occupied[targets->row] = 2*targets->row;
+  }
+  cudaHopsDestroy(state);
+  return ok;
+}
+#endif
 
 /* Independent column dot products are exact for these dyadic inputs.
  * Poison the output and change the input at the same address on each call. */
@@ -128,6 +194,12 @@ static int compareOrdered(void) {
 int main(void) {
   CudaSR state = {0};
   double dummy = 0;
+#ifdef MVMC_CUDA_HOPS
+  if (!checkHops()) {
+    fprintf(stderr, "CUDA hop product check failed\n");
+    return 1;
+  }
+#endif
   if (!checkGram()) {
     fprintf(stderr, "CUDA sample-space Gram check failed\n");
     return 1;
