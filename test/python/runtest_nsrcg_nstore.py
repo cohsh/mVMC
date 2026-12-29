@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 from mvmc_data import read_srinfo
-from regression import check_mpi_size, prepare_expert, sr_solver_steps
+from regression import expert_model, check_mpi_size, prepare_expert, sr_solver_steps
 from runtest import read_vector
 
 COMMON_MODPARA_UPDATES = {
@@ -69,10 +69,9 @@ def run_case(rootdir, refdir, workroot, name, updates, fault=None, expected=None
     return read_vector(output), proc.stdout
 
 
-def invalid_measurements(rootdir, refdir, workroot):
+def invalid_measurements(rootdir, refdir, workroot, fsz):
     """One broken rank must invalidate the step before OO or the SR solve."""
     rank = int(os.environ.get("MVMC_MPI_PROCS", 1)) - 1
-    fsz = os.path.join(rootdir, "data", "HubbardChain_fsz_SpinJastrow")
     for kind, reason in (("rebuild", "matrix rebuild failed"),
                          ("green", "nonfinite Green function")):
         run_case(rootdir, refdir, workroot, "physical_" + kind, dict(COMMON_MODPARA_UPDATES,
@@ -130,10 +129,13 @@ def compare(label, left, right, tol):
     return 0
 
 
-def stored_solvers(rootdir, refdir, workroot):
+def stored_solvers(rootdir, refdir, workroot, components=1):
     """A fixed seed gives the same batch before the first parameter update."""
     base = dict(COMMON_MODPARA_UPDATES, NSROptItrStep=1, NSROptItrSmp=1,
                 NStore=0, NVMCInterval=4, NVMCSample=6, DSROptCGTol=1e-10)
+
+    if components == 2:
+        base["NSPGaussLeg"] = 1
 
     def step(name, updates, cg, mode=None, *, singular=False):
         values, log = run_case(rootdir, refdir, workroot, name, dict(updates, NSRCG=cg),
@@ -186,9 +188,10 @@ def stored_solvers(rootdir, refdir, workroot):
         name = expected + "_" + mode
         actual, after, report = step(name, settings, cg, mode)
         active = int(before[1])
-        samples = ranks * settings["NVMCSample"]
+        columns = components * ranks * settings["NVMCSample"]
         if (not report or report["method"] != expected or report["active"] != active or
-                report.get("ranks", 1) != ranks or report.get("order") != min(active, samples) or
+                report.get("ranks", 1) != ranks or report.get("components", 1) != components or
+                report.get("order") != min(active, columns) or
                 report["residual"] >= active * settings["DSROptCGTol"]):
             raise AssertionError("{}: unexpected solver or residual: {}".format(name, report))
         if compare(name, reference, actual, 1e-9):
@@ -196,15 +199,15 @@ def stored_solvers(rootdir, refdir, workroot):
         if not cg and compare(name + " SRinfo", before, after, 1e-9):
             raise AssertionError("{} changed direct SR diagnostics".format(name))
 
-    if ranks > 1:
-        parallel = dict(base, NVMCSample=3)
+    if ranks > 1 or components == 2:
+        parallel = dict(base, NVMCSample=3 if ranks > 1 else 6)
         reference, before, _ = step("sample_reference", parallel, 0)
         for cg, mode in ((1, "sample"), (2, "auto")):
             solved("sample", parallel, cg, mode, reference, before)
         distributed = dict(parallel, NStore=1, reweight=0)
         solved("sample", distributed, 0, "auto-direct", reference, before)
         fallback("residual", dict(distributed, DSROptCGTol=1e-30), "auto-direct")
-        fallback("residual", dict(one_iteration, NVMCSample=3))
+        fallback("residual", dict(one_iteration, NVMCSample=parallel["NVMCSample"]))
         return
 
     for expected, settings in (("sample", dict(base, reweight=1)),
@@ -247,13 +250,8 @@ def stored_solvers(rootdir, refdir, workroot):
 def main():
     invalid = sys.argv[2:] == ["--invalid"]
     gram = sys.argv[2:] == ["--gram"]
-    if len(sys.argv) != 2 and not (invalid or gram):
-        print("usage: {} <model name> [--invalid|--gram]".format(sys.argv[0]))
-        return -1
-
-    model = sys.argv[1]
-    rootdir = os.getcwd()
-    refdir = os.path.join(rootdir, "data", model)
+    model, rootdir, refdir = expert_model(sys.argv, ("--invalid", "--gram"))
+    fsz = os.path.join(rootdir, "data", "HubbardChain_fsz_SpinJastrow")
     suffix = "_mpi" if os.environ.get("MVMC_MPI_PROCS") else ""
     if invalid:
         suffix += "_invalid"
@@ -265,10 +263,11 @@ def main():
         shutil.rmtree(workroot)
     os.makedirs(workroot)
     if invalid:
-        invalid_measurements(rootdir, refdir, workroot)
+        invalid_measurements(rootdir, refdir, workroot, fsz)
         return 0
     if gram:
         stored_solvers(rootdir, refdir, workroot)
+        stored_solvers(rootdir, fsz, os.path.join(workroot, "complex"), components=2)
         return 0
 
     cases = {}

@@ -1,6 +1,6 @@
 from __future__ import print_function
 
-from regression import prepare_expert
+from regression import expert_model, prepare_expert
 import math
 import os
 import shutil
@@ -74,13 +74,7 @@ def compare(label, left, right, tol):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: {} <model name>".format(sys.argv[0]))
-        return -1
-
-    model = sys.argv[1]
-    rootdir = os.getcwd()
-    refdir = os.path.join(rootdir, "data", model)
+    model, rootdir, refdir = expert_model(sys.argv)
     workroot = os.path.join(rootdir, "work", "{}_nstore_nsplit".format(model))
     if os.path.exists(workroot):
         shutil.rmtree(workroot)

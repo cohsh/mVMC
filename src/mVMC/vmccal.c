@@ -1501,31 +1501,23 @@ static void calculateStoredOO(int start, int count) {
   const int rows = SRRows();
   const size_t offset = sampleSlot(start) * rows;
   if (!SRCompactMoments()) {
-    if (real) {
-      SRStoredRealProduct(SROptOO_real, SROptO_Store_real + offset, rows, count);
-    } else {
-      char normal = 'N', adjoint = 'C';
-      double complex one = 1.0, zero = 0.0;
-      double complex *o = SROptO_Store + offset;
-      M_ZGEMM(&normal, &adjoint, &rows, &rows, &count, &one, o, &rows,
-              o, &rows, &zero, SROptOO, &rows);
-    }
+    SRStoredProduct(offset, count);
     return;
   }
   /* clearPhysQuantity has already reset the means and diagonal. */
   for (int j = 0; j < count; ++j) {
     const size_t column = offset + (size_t)j * rows;
-    const double sqrtw = real ? SROptO_Store_real[column]
-                              : creal(SROptO_Store[column]);
+    const double sqrtw = reweight == 1 || srCompactDirect
+        ? (real ? SROptO_Store_real[column] : creal(SROptO_Store[column])) : 1.0;
 #pragma omp parallel for
     for (int i = 0; i < rows; ++i) {
       if (real) {
         const double o = SROptO_Store_real[column+i];
-        SROptOO_real[i] += reweight == 1 || srCompactDirect ? sqrtw * o : o;
+        SROptOO_real[i] += sqrtw * o;
         SROptOO_real[rows+i] += o * o;
       } else {
         const double complex o = SROptO_Store[column+i];
-        SROptOO[i] += reweight == 1 ? sqrtw * o : o;
+        SROptOO[i] += sqrtw * o;
         SROptOO[rows+i] += creal(o) * creal(o) + cimag(o) * cimag(o);
       }
     }

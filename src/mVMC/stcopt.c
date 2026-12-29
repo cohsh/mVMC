@@ -61,11 +61,13 @@ static int SRRequestedSolver(void) {
 }
 
 static int SRGramSupported(void) {
-  return !AllComplexFlag && !FlagGrandCanonical && NSplitSize == 1;
+  return !FlagGrandCanonical && NSplitSize == 1;
 }
 
 static int SRGramColumns(int ranks) {
-  return NVMCSample > 0 && NVMCSample <= INT_MAX / ranks ? NVMCSample * ranks : 0;
+  const int parts = AllComplexFlag ? 2 : 1;
+  return NVMCSample > 0 && NVMCSample <= INT_MAX / ranks / parts
+      ? NVMCSample * ranks * parts : 0;
 }
 
 /* Screen both the storage decision and the actual active map. The
@@ -77,9 +79,10 @@ static const char *SRGramRestriction(int n, int ranks, int sample, int automatic
   if (order < 1 || order > inner || (automatic && order > inner / 2)) return "dimensions";
   if (ranks > 1) {
     const int block = n / ranks + (n % ranks != 0);
-    if ((long long)m * (m + 1LL) > INT_MAX || (long long)block * NVMCSample > INT_MAX)
+    const int local = SRGramColumns(1);
+    if ((long long)m * (m + 1LL) > INT_MAX || (long long)block * local > INT_MAX)
       return "dimensions";
-    if (automatic && (long long)m * m > (long long)n * NVMCSample) return "cost";
+    if (automatic && (long long)m * m > (long long)n * local) return "cost";
   }
   if (automatic && NSRCG && !SRAutoGramFits(order, inner, sample, limit)) return "cost";
   return NULL;
@@ -100,7 +103,7 @@ static const char *SRDirectRestriction(int size) {
   /* The conventional diagonal is variance * (1 + shift). A shift
    * rounded away in this sum cannot regularize the direct system. */
   if (!SRPositiveShift() || 1.0 + DSROptStaDel == 1.0) return "shift";
-  return SRGramRestriction(NPara, size, 1, 1, 0);
+  return SRGramRestriction(SRRows() - (AllComplexFlag ? 2 : 1), size, 1, 1, 0);
 }
 
 static void SRConfigureStorage(MPI_Comm comm) {
@@ -288,11 +291,20 @@ static int SRFinishStep(const SRActiveSet *set, const double *update,
   return info;
 }
 
-static void SRStoredRealProduct(double *oo, double *o, int rows, int count) {
-  char normal = 'N', trans = 'T';
-  double one = 1.0, zero = 0.0;
-  M_DGEMM(&normal, &trans, &rows, &rows, &count, &one, o, &rows,
-          o, &rows, &zero, oo, &rows);
+/* Build the same overlap for an ordinary direct solve and a retry. */
+static void SRStoredProduct(size_t offset, int count) {
+  const int rows = SRRows();
+  if (AllComplexFlag) {
+    const double complex one = 1.0, zero = 0.0;
+    double complex *o = SROptO_Store + offset;
+    M_ZGEMM("N", "C", &rows, &rows, &count, &one, o, &rows,
+            o, &rows, &zero, SROptOO, &rows);
+  } else {
+    const double one = 1.0, zero = 0.0;
+    double *o = SROptO_Store_real + offset;
+    M_DGEMM("N", "T", &rows, &rows, &count, &one, o, &rows,
+            o, &rows, &zero, SROptOO_real, &rows);
+  }
 }
 
 static void SRReduceMoments(size_t count, MPI_Comm comm);
@@ -349,14 +361,18 @@ int StochasticOpt(MPI_Comm comm) {
   }
   if (!srCompactDirect || reason) {
     double *compact = SROptOO_real;
+    double complex *zcompact = SROptOO;
     if (srCompactDirect) {
       /* Recreate just OO. HO is already normalized and remains in the
        * original allocation. No resampling or second parameter update. */
       free(set.slots);
       const int rows = SRRows();
       const size_t count = GCCheckedMulSize(rows, rows);
-      SROptOO_real = GCCheckedMalloc(GCCheckedMulSize(count, sizeof(double)), "direct SR retry");
-      SRStoredRealProduct(SROptOO_real, SROptO_Store_real, rows, NVMCSample);
+      const size_t width = AllComplexFlag ? sizeof(*SROptOO) : sizeof(*SROptOO_real);
+      void *overlap = GCCheckedMalloc(GCCheckedMulSize(count, width), "direct SR retry");
+      if (AllComplexFlag) SROptOO = overlap;
+      else SROptOO_real = overlap;
+      SRStoredProduct(0, NVMCSample);
       SRReduceMoments(count, comm);
       set = SRSelectDirect(update, 0);
     }
@@ -367,7 +383,9 @@ int StochasticOpt(MPI_Comm comm) {
     if (!SRSkipEmpty(&set, rank)) info = stcOptMain(update, set.count, set.slots, comm);
     StopTimer(51);
     if (srCompactDirect) {
-      free(SROptOO_real);
+      if (AllComplexFlag) free(SROptOO);
+      else free(SROptOO_real);
+      SROptOO = zcompact;
       SROptOO_real = compact;
     }
   }

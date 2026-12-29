@@ -1,6 +1,6 @@
 from __future__ import print_function
 
-from regression import prepare_expert
+from regression import expert_model, prepare_expert
 import math
 import os
 import subprocess
@@ -83,13 +83,7 @@ def reduce_number_operator_factors(n, factors):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: {} <model name>".format(sys.argv[0]))
-        return -1
-
-    model = sys.argv[1]
-    rootdir = os.getcwd()
-    refdir = os.path.join(rootdir, "data", model)
+    model, rootdir, refdir = expert_model(sys.argv)
     workdir = os.path.join(rootdir, "work", model)
     cmd = prepare_expert(refdir, workdir, ranks=os.environ.get("MVMC_MPI_PROCS"))
     os.chdir(workdir)

@@ -84,10 +84,10 @@ def sr_solver_steps(lines, history, samples):
             continue
         match = re.fullmatch(
             r"SR solver: (direct|sample|cg) active=(\d+) samples=(\d+) "
-            r"(?:order=(\d+) residual=(\S+)(?: ranks=(\d+))?|reason=([a-z-]+))", line.rstrip())
+            r"(?:order=(\d+) residual=(\S+)(?: ranks=(\d+))?(?: components=(2))?|reason=([a-z-]+))", line.rstrip())
         if not match:
             raise ValueError("Malformed SR solver report")
-        method, active, count, order, value, ranks, reason = match.groups()
+        method, active, count, order, value, ranks, components, reason = match.groups()
         i = len(records)
         if i >= len(history) or int(active) != history[i][1] or int(count) != samples:
             raise ValueError("SR solver dimensions disagree with input or SRinfo")
@@ -102,7 +102,9 @@ def sr_solver_steps(lines, history, samples):
                 if method != "sample" or int(ranks) < 2:
                     raise ValueError("Invalid distributed SR solver report")
                 record["ranks"] = int(ranks)
-            total = samples * record.get("ranks", 1)
+            if components:
+                record["components"] = int(components)
+            total = samples * record.get("ranks", 1) * record.get("components", 1)
             expected = total if method == "sample" else int(active)
             if (method == "cg" or int(order) != expected or
                     not 0 < expected <= min(total, int(active)) or
@@ -314,6 +316,17 @@ def update_modpara(filename, updates, remove_prefixes=(), *, require_existing=Fa
 
     with open(filename, "w") as f:
         f.writelines(lines)
+
+
+def expert_model(argv, modes=()):
+    """Resolve the model and optional single test mode in a CTest work tree."""
+    if not (len(argv) == 2 or (len(argv) == 3 and argv[2] in modes)):
+        options = " [" + "|".join(modes) + "]" if modes else ""
+        print("usage: {} <model name>{}".format(argv[0], options))
+        raise SystemExit(-1)
+    model = argv[1]
+    root = os.getcwd()
+    return model, root, os.path.join(root, "data", model)
 
 
 def prepare_expert(data, work, updates=None, ranks=1):

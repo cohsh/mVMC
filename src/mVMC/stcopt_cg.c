@@ -92,23 +92,23 @@ static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
   const int n = set->count;
   const int rows = SRRows();
   const double invNorm = scale ? 1.0 / sqrt(creal(Wc)) : 0.0;
+  const int local = scale ? SRGramColumns(1) : NVMCSample;
 #pragma omp parallel for
   for (int j = 0; j < NVMCSample; ++j) {
-    const size_t dest = (size_t)j * n;
     const size_t source = (size_t)j * rows;
-    const double sqrtw = scale ? SROptO_Store_real[source] : 0.0;
+    const double sqrtw = !scale ? 0.0 : work->imag
+        ? creal(SROptO_Store[source]) : SROptO_Store_real[source];
     for (int i = 0; i < n; ++i) {
       const size_t index = source + SRDirectRow(set->slots[i] * set->stride);
+      /* Each destination rank receives its real columns followed by
+       * imaginary columns. Raw columns use the same contiguous layout. */
+      const size_t at = block == n ? (size_t)j * n + i :
+          ((size_t)(i / block) * local + j) * block + i % block;
+      const double value = work->imag ? creal(SROptO_Store[index]) : SROptO_Store_real[index];
+      packed[at] = scale ? (value - sqrtw * work->mean[i]) * invNorm * scale[i] : value;
       if (work->imag) {
-        work->real[dest + i] = creal(SROptO_Store[index]);
-        work->imag[dest + i] = cimag(SROptO_Store[index]);
-      } else {
-        const double value = SROptO_Store_real[index];
-        /* Send one contiguous block of active rows to each rank. */
-        const size_t at = block == n ? dest + i :
-            ((size_t)(i / block) * NVMCSample + j) * block + i % block;
-        packed[at] = scale ? (value - sqrtw * work->mean[i]) * invNorm * scale[i]
-                                     : value;
+        const double imag = cimag(SROptO_Store[index]);
+        packed[at + (size_t)NVMCSample * block] = scale ? imag * invNorm * scale[i] : imag;
       }
     }
   }
@@ -171,7 +171,10 @@ extern inline double get_absmax(int idx_start, int idx_end, const double * const
 #undef MVMC_SRCG_REAL
 #include "stcopt_cg_impl.c"
 
-/* In the active real space let A_ij = sqrt(w_j/W) (O_ij - <O_i>),
+/* For real parameter directions take sqrt(w_j/W) times
+ * [Re(O_ij) - <Re(O_i)>, Im(O_ij)] as the columns of A. Only the
+ * real mean enters the original SR operator. Omit zero imaginary
+ * columns for real states. Let
  * D = DSROptStaDel diag(A A^T), B = D^(-1/2) A and h = D^(-1/2) g.
  * Then (D + A A^T) x = g gives x = D^(-1/2) (I + B B^T)^(-1) h.
  * In sample space use h - B (I + B^T B)^(-1) B^T h for the inner
@@ -225,7 +228,7 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
   SRPackColumns(set, work, scale, b, block);
 #ifdef _mpi_use
   if (size > 1)
-    MPI_Alltoall(MPI_IN_PLACE, 0, MPI_DOUBLE, b, block * NVMCSample, MPI_DOUBLE, comm);
+    MPI_Alltoall(MPI_IN_PLACE, 0, MPI_DOUBLE, b, block * SRGramColumns(1), MPI_DOUBLE, comm);
 #endif
   const int inner = sample ? rows : m;
   if (rows) {
@@ -312,13 +315,14 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
     fprintf(stderr, "SR solver: %s active=%d samples=%d order=%d residual=%.17g",
             sample ? "sample" : "direct", n, NVMCSample, sample ? m : n, residual);
     if (size > 1) fprintf(stderr, " ranks=%d", size);
+    if (work->imag) fprintf(stderr, " components=2");
     fputc('\n', stderr);
   }
   return NULL;
 }
 
 static const char *SRTryDirectSample(const SRActiveSet *set, double *update, MPI_Comm comm) {
-  const SRCGWorkspace work = SRCGAllocate(set->count, 0);
+  const SRCGWorkspace work = SRCGAllocate(set->count, AllComplexFlag != 0);
   int failed = !work.x, size;
   MPI_Comm_size(comm, &size);
   if (size > 1) MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm);
