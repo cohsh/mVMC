@@ -40,13 +40,20 @@ and an authorized allocation for builds and runs.
 The default build needs no CUDA toolkit. For a separate build of the same
 source, add `-DMVMC_CUDA=ON` to step 2 with CMake 3.17 or newer, the CUDA
 runtime and cuBLAS. Use `-DCUDAToolkit_ROOT` if discovery is ambiguous.
-With testing enabled, check the CPU fallback first. Run the final two tests
-only on an allocated GPU.
+With testing enabled, check the CPU fallback first. Run the CUDA group
+only on an allocated GPU. Leave both CUDA switches unset in the parent
+process.
 
 ```sh
 python3 skills/mvmc-build/scripts/check_build.py build-cuda ProjectedDimer_NoDevice --run
 python3 skills/mvmc-build/scripts/check_build.py build-cuda --area cuda --run
 ```
+
+For [SR-CG](../../benchmarks/README.md#cuda-sr-cg-verification),
+`SRCG_Product_CUDA` checks repeated products after overwriting the host
+columns. The dimer tests cover real and complex updates, both CG modes,
+the analytic solution and the CPU reference. Inspect the recorded
+decision even when the final outputs agree.
 
 Set `MVMC_CUDA_BATCH=1` for the solver process only. Start with a single
 rank, one visible GPU and real, fixed-particle, fixed-spin measurements at

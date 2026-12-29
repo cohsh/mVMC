@@ -89,8 +89,8 @@ python3 "$check" build --tier routine --compare-build build-previous \
   with the allocation and CPU affinity. Choose slots that fit physical cores
   and peak memory. Pass them via `--jobs`. CTest schedules `PROCESSORS`,
   `RESOURCE_LOCK` and `RUN_SERIAL` within one invocation. Check actual MPI
-  ranks and thread placement separately. Leave `MVMC_MPI_PROCS` and
-  `MVMC_CUDA_BATCH` unset in the parent process.
+  ranks and thread placement separately. Leave `MVMC_MPI_PROCS`,
+  `MVMC_CUDA_BATCH` and `MVMC_CUDA_SR` unset in the parent process.
 
 ## Interpret the evidence
 

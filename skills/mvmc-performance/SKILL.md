@@ -10,7 +10,7 @@ affinity, MPI ranks, OpenMP team size and BLAS threads. Freeze the Hamiltonian,
 trial parameters, output list and projection grid. Keep input generation, SR
 optimization and frozen-state measurements in separate directories.
 
-Use a CPU build for the fixed suites. Leave `MVMC_CUDA_BATCH` unset and
+Use a CPU build for the fixed suites. Leave `MVMC_CUDA_BATCH` and `MVMC_CUDA_SR` unset and
 `MVMC_CUDA` off. A device experiment needs separate evidence for device
 assignment, actual offload, fallback counts, transfers and device memory.
 After the [device checks](../mvmc-build/SKILL.md#check-optional-cuda-measurements),
@@ -18,7 +18,12 @@ run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
 on each trial. A CPU fallback preserves the measurement but cannot
 demonstrate GPU throughput.
 
-Compare three runs of the same device-capable executable on eligible input.
+For [GPU SR-CG verification](../../benchmarks/README.md#cuda-sr-cg-verification),
+run `trajectory` on the CPU and device pair and `cuda-sr` on the device
+directory. Report the number of matched updates and the total wall time
+including CPU replay. A fast rejected attempt cannot establish a speedup.
+
+For pair inversion, compare three runs of the same device-capable executable on eligible input.
 Use the default CPU path, then `MVMC_PAIR_DETERMINANT=1` alone and finally
 `MVMC_CUDA_BATCH=1` alone. Check actual path selection and full observables.
 If changing the projection grid makes a case eligible, repeat every control

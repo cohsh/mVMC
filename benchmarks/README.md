@@ -345,6 +345,58 @@ Check the CPU determinant option separately to isolate the cost of the
 device from the benefit of reducing the matrix dimension. Report host RSS
 and device memory separately. Keep the projection rule fixed across arms.
 
+### CUDA SR-CG verification
+
+`MVMC_CUDA_SR=1` is an opt-in numerical experiment for a CUDA build.
+It runs the existing SR-CG recurrence with FP64 cuBLAS products and
+**always checks the update on the CPU**. Expect additional runtime.
+Use one MPI rank, one visible device and full-width CG products.
+Leave `MVMC_CG_PANELS`, `MVMC_SR_SOLVER` and `MVMC_CUDA_BATCH` unset.
+Use the same executable, Expert files, initial parameters, seed, thread
+counts and affinity in two fresh directories. Set the switch only in
+the GPU trial, saving standard output and standard error together.
+
+~~~sh
+(cd control && "$SOLVER" -e namelist.def initial.def >run.log 2>&1)
+(cd trial && MVMC_CUDA_SR=1 "$SOLVER" -e namelist.def initial.def >run.log 2>&1)
+python3 benchmarks/bench.py trajectory control trial
+python3 benchmarks/bench.py cuda-sr trial
+~~~
+
+The two checks answer different questions.
+
+- `trajectory` compares the committed outputs, including the CG iteration
+  count. A CPU fallback can pass this check.
+- `cuda-sr` reports each attempt as JSON. `matched` counts GPU candidates
+  that passed the independent residual check and reproduced both the
+  CPU iteration count and the entire update vector bit for bit. Exit 0
+  requires a match on every step. Exit 3 indicates missing device reports,
+  a skipped or rejected attempt, or a negative CG status. Exit 2 indicates
+  malformed or inconsistent evidence. A match does not imply a speedup.
+
+For $n$ active directions and $m$ local samples, the GPU receives $nm$
+doubles per real component once per solve. Complex derivatives have
+two contiguous real blocks. For each product the GPU computes
+$A(A^T x)$ for each block in order and returns their sum. The CPU
+retains centering, the diagonal shift, preconditioning and the stopping
+criterion. A device error, failed iteration or excessive residual
+restarts the CPU solve from zero. After a residual pass, a CPU replay
+uses the original workspace. On a `trajectory` rejection the replay
+already provides the replacement update. No trial changes the Markov
+chain before this decision. Distributed products, active cache panels
+and successful stored-column solves stay on the CPU.
+
+`matrix_bytes` counts the uploaded columns. `workspace_bytes` also includes
+two length-$n$ vectors and a length-$m$ intermediate. It excludes CUDA
+context and library storage. `vector_bytes` counts completed products
+only, with one input and one output vector per product. Transfers from
+an interrupted product are excluded. `attempt_seconds` includes setup,
+transfers, iteration, cleanup and any residual check. `setup_seconds`
+is nested within it. `replay_seconds` records the CPU comparison after a
+residual pass. Measure the entire executable separately to include all
+fallbacks, sampling and startup costs. Keep these diagnostics separate
+from the fixed CPU comparisons with upstream.
+
 ### Discrete spin projection
 
 For $p$ up and $p$ down electrons, every Pfaffian matching contains
