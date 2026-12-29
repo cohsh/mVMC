@@ -154,9 +154,10 @@ class Workflow(BenchmarkCase):
             with self.assertRaises(ValueError):
                 sr_solvers(work)
 
-        (work / "output/zvo_SRinfo.dat").write_text(
-            "# Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax info\n"
-            "20 18 20 2 1 0 1 4 0\n20 12 20 8 1 0 1 8 11\n")
+        history = work / "output/zvo_SRinfo.dat"
+        header = "# Npara Msize optCut diagCut sDiagMax sDiagMin absRmax imax info\n"
+        cg_step = "20 12 20 8 1 0 1 8 11\n"
+        history.write_text(header + "20 18 20 2 1 0 1 4 0\n" + cg_step)
         log.write_text(first + second.replace("direct", "cg"))
         self.assertEqual(sr_solvers(work)["cg"], dict(steps=1, failed_or_retried=0, iterations=11))
         log.write_text("")
@@ -169,6 +170,7 @@ class Workflow(BenchmarkCase):
         log.write_text(skipped + accepted)
         report = cuda_sr(work)
         self.assertEqual(report["matched"], 1)
+        self.assertEqual(report["device_steps"], 0)
         self.assertEqual(report["cg"], dict(steps=1, failed_or_retried=0, iterations=11))
         self.assertEqual(report["steps"][1]["vector_bytes"], 2304)
         log.write_text(skipped + accepted.replace("accepted", "trajectory").replace("delta=0", "delta=1e-14"))
@@ -182,6 +184,30 @@ class Workflow(BenchmarkCase):
                        accepted.replace("delta=0", "delta=1e-14"),
                        accepted.replace("0.02", "-1"), accepted + accepted, ""):
             log.write_text(skipped + broken)
+            with self.assertRaises(ValueError):
+                cuda_sr(work)
+
+        device = (accepted.replace("accepted", "device").replace("delta=0", "delta=nan")
+                  .replace("replay_seconds=0.03", "replay_seconds=0"))
+        log.write_text(skipped + device)
+        self.assertEqual(cuda_sr(work)["device_steps"], 1)
+        history.write_text(header + cg_step * 2)
+        log.write_text(device * 2)
+        report = cuda_sr(work)
+        self.assertEqual((report["device_steps"], report["matched"]), (2, 0))
+        self.assertEqual(report["cg"]["iterations"], 22)
+        self.assertEqual(report["steps"][0]["scaled"], 1)
+        self.assertIsNone(report["steps"][0]["cpu_info"])
+        self.assertIsNone(report["steps"][0]["max_delta"])
+        log.write_text(device + device.replace("result=device", "result=residual"))
+        self.assertEqual(cuda_sr(work)["device_steps"], 1)
+        for broken in (accepted, accepted.replace("accepted", "trajectory"),
+                       device.replace("replay_seconds=0", "replay_seconds=0.01"),
+                       device.replace("delta=nan", "delta=0"), device.replace("delta=nan", "delta=inf"),
+                       device.replace("1e-14", "nan"), device.replace("1e-14", "-1"),
+                       device.replace("products=12", "products=11"),
+                       device.replace("products=12 iterations=11", "products=13 iterations=12")):
+            log.write_text(device + broken)
             with self.assertRaises(ValueError):
                 cuda_sr(work)
 

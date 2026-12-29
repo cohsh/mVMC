@@ -115,7 +115,7 @@ def main():
         records = [args.reader(path) for path in args.directories]
         print(encoded(records))
         if any(row["mode"] == "unreported" or row.get("accelerated") == 0 or
-               ("matched" in row and (row["matched"] != len(row["steps"]) or
+               ("matched" in row and (max(row["matched"], row["device_steps"]) != len(row["steps"]) or
                                       row["cg"]["failed_or_retried"])) for row in records):
             return EXIT["inconclusive"]
         return 0

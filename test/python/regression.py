@@ -232,9 +232,10 @@ def require_cuda_unset():
 
 
 def cuda_sr(work):
-    """Audit completed GPU products separately from accepted SR updates."""
+    """Distinguish device updates from CPU replays and fallbacks."""
     fields, history, cg = sr_run(work)
     records = []
+    replayed = ("accepted", "trajectory")
     with (work / "run.log").open() as log:
         for line in log:
             if not line.startswith("MVMC_CUDA_SR"):
@@ -252,7 +253,7 @@ def cuda_sr(work):
                 r"MVMC_CUDA_SR active=(\d+) samples=(\d+) parts=([12]) scaled=([01]) "
                 r"matrix_bytes=(\d+) workspace_bytes=(\d+) products=(\d+) iterations=(-?\d+) "
                 r"residual=(\S+) max_delta=(\S+) setup_seconds=(\S+) attempt_seconds=(\S+) replay_seconds=(\S+) "
-                r"result=(accepted|trajectory|panels|empty|setup|product|iteration|idle|residual)", line.strip())
+                r"result=(device|accepted|trajectory|panels|empty|setup|product|iteration|idle|residual)", line.strip())
             if not match:
                 raise ValueError("Malformed CUDA SR report")
             n, m, parts, scaled, matrix, workspace, count, steps = map(int, match.groups()[:8])
@@ -266,25 +267,33 @@ def cuda_sr(work):
                     workspace != (matrix + 8*(2*n+m) if started else 0) or
                     (not started and (count or steps or setup))):
                 raise ValueError("Inconsistent CUDA SR transfer or allocation")
-            if result in ("accepted", "trajectory"):
-                if (steps < 0 or count == 0 or count != steps + steps//20 + scaled or
+            device = result == "device"
+            if device or result in replayed:
+                if (m <= 0 or steps < 0 or count == 0 or count != steps + steps//20 + scaled or
                         not math.isfinite(residual) or residual < 0 or
-                        (row[8] >= 0 and not 0 <= delta < math.inf) or
-                        (result == "accepted" and (delta != 0 or steps != row[8]))):
+                        (result != "trajectory" and steps != row[8])):
+                    raise ValueError("Invalid CUDA SR solve")
+            if result in replayed:
+                if ((row[8] >= 0 and not 0 <= delta < math.inf) or
+                        (result == "accepted" and delta != 0)):
                     raise ValueError("Invalid CUDA SR replay")
-            elif replay:
+            elif replay or (device and not math.isnan(delta)):
                 raise ValueError("Unexpected CUDA SR replay")
-            records.append(dict(result=result, active=n, samples=m, parts=parts, products=count,
+            records.append(dict(result=result, active=n, samples=m, parts=parts, scaled=scaled, products=count,
                                 iterations=steps, matrix_bytes=matrix, workspace_bytes=workspace,
                                 vector_bytes=16*n*count, setup_seconds=setup, attempt_seconds=elapsed,
-                                replay_seconds=replay, cpu_info=int(row[8]),
+                                replay_seconds=replay, cpu_info=None if device else int(row[8]),
                                 max_delta=delta if math.isfinite(delta) else None,
                                 residual=residual if math.isfinite(residual) else None))
     if not records:
         return {"mode": "unreported"}
     if len(records) != len(history):
         raise ValueError("Incomplete CUDA SR history")
-    return dict(mode="MVMC_CUDA_SR", matched=sum(r["result"] == "accepted" for r in records),
+    device_steps = sum(r["result"] == "device" for r in records)
+    if device_steps and any(r["result"] in replayed for r in records):
+        raise ValueError("Mixed CUDA SR device and replay reports")
+    return dict(mode="MVMC_CUDA_SR", device_steps=device_steps,
+                matched=sum(r["result"] == "accepted" for r in records),
                 cg=cg_counts([int(row[8]) for row, entry in zip(history, records)
                               if entry["result"] not in ("stored", "inactive")]), steps=records)
 

@@ -45,6 +45,7 @@ def check_update(work, pair, local, *, optimize=ONE_ENTRY):
     np.testing.assert_allclose(updated / updated[0, 1], expected, rtol=0,
                                atol=dimer.IDENTITY_TOLERANCE, equal_nan=False,
                                err_msg=work.name)
+    return rows
 
 
 def projected_pairs():
@@ -170,6 +171,42 @@ def check_cuda(solver, directory, label, pair, local, procs, *, no_device):
     print(f"{label}: {total - fallback} CUDA measurements, {fallback} CPU fallbacks")
 
 
+def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device):
+    kind, parts = ("complex", 2) if np.iscomplexobj(pair) else ("real", 1)
+
+    def solve(backend, mode):
+        work = directory / f"{backend}-sr-{kind}-{cg}"
+        with patch.dict(os.environ, MVMC_CUDA_SR=mode, MVMC_CG_PANELS="0", MVMC_SR_SOLVER="cg"):
+            run_case(solver, work, pair, procs, cg, store=1)
+        return work, check_update(work, pair, local), cuda_sr(work)
+
+    control, reference, cpu = solve("cpu", "0")
+    if cpu["mode"] != "unreported":
+        raise AssertionError(f"{control.name}: CUDA ran in the CPU control")
+    for backend, mode in (("cuda", "1"), ("device", "benchmark")):
+        work, rows, report = solve(backend, mode)
+        step, = report["steps"]
+        files = ["zvo_out_001.dat", "zvo_SRinfo.dat"]
+        if mode == "benchmark" and not no_device:
+            valid = (report["device_steps"] == 1 and step["result"] == "device" and
+                     step["replay_seconds"] == 0 and step["cpu_info"] is None)
+            # The independently committed update can differ in its last bits.
+            np.testing.assert_allclose(rows, reference, rtol=0, atol=dimer.IDENTITY_TOLERANCE,
+                                       equal_nan=False, err_msg=work.name)
+        else:
+            files.append("zqp_opt.dat")
+            if no_device:
+                valid = step["result"] == "setup"
+            else:
+                valid = (step["result"] in ("accepted", "trajectory") and
+                         step["iterations"] == step["cpu_info"] and
+                         step["max_delta"] <= dimer.IDENTITY_TOLERANCE)
+        if not valid or step["parts"] != parts or step["scaled"] != (cg == 2):
+            raise AssertionError((work.name, step))
+        check_records([control / "output", work / "output"], files)
+        print(work.name, step)
+
+
 def exercise(build, directory, *, cuda=False, no_device=False):
     solver = build / "src/mVMC/vmc.out"
     procs = os.environ.get("MVMC_MPI_PROCS")
@@ -184,28 +221,10 @@ def exercise(build, directory, *, cuda=False, no_device=False):
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
         for label, pair in cases.items():
             check_cuda(solver, directory, label, pair, local, procs, no_device=no_device)
-        for kind, phase, parts in (("real", 1, 1), ("complex", 1j, 2)):
-            pair = phase * cases["mixed"]
+        for phase in (1, 1j):
             for cg in (1, 2):
-                work = directory / f"cuda-sr-{kind}-{cg}"
-                control = directory / f"cpu-sr-{kind}-{cg}"
-                for enabled, target in enumerate((control, work)):
-                    with patch.dict(os.environ, MVMC_CUDA_SR=str(enabled), MVMC_CG_PANELS="0",
-                                    MVMC_SR_SOLVER="cg"):
-                        run_case(solver, target, pair, procs, cg, store=1)
-                check_update(work, pair, local)
-                check_records([control / "output", work / "output"],
-                              ["zvo_out_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"])
-                step, = cuda_sr(work)["steps"]
-                if no_device:
-                    valid = step["result"] == "setup"
-                else:
-                    valid = (step["result"] in ("accepted", "trajectory") and
-                             step["iterations"] == step["cpu_info"] and
-                             step["max_delta"] <= dimer.IDENTITY_TOLERANCE)
-                if not valid or step["parts"] != parts:
-                    raise AssertionError((work.name, step))
-                print(work.name, step)
+                check_cuda_sr(solver, directory, phase * cases["mixed"], local, procs, cg,
+                              no_device=no_device)
         return
     if not procs:
         with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHARGE_INVERSION="1"):

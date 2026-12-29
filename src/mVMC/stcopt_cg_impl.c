@@ -97,11 +97,11 @@ static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *wo
 
 static int SRCGIterate(int nSmat, const SRCGWorkspace *work, SRCGProduct product, int scaled);
 #ifdef MVMC_CUDA
-/* A residual alone cannot certify the stopping iteration or the next
- * sampling trajectory. Replay the same CPU recurrence from zero before
- * committing any device update. A rejected replay supplies the CPU result
- * directly, so the caller never runs the reference solve twice. */
-static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan, int *info) {
+/* Both modes require the original operator residual. The benchmark must
+ * expose the device trajectory to an independent, out-of-process comparison.
+ * Only the verification mode repeats the CPU recurrence here. */
+static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan,
+                       int benchmark, int *info) {
   const int parts = work->imag ? 2 : 1;
   CudaSR device = {0};
   const char *reason = NULL;
@@ -123,7 +123,9 @@ static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan, int *
     else if (!SRCheckStoredSolve(n, work, plan.comm, &residual)) reason = "residual";
   }
   const double elapsed = timerSeconds() - start;
-  const int replay = !reason;
+  const int completed = !reason;
+  const int replay = completed && !benchmark;
+  if (completed) *info = steps;
   if (replay) {
     /* Keep the candidate in the idle single-rank reduction buffer.
      * Replay in the original CPU workspace, including vector alignment.
@@ -152,8 +154,8 @@ static int SRCGTryCUDA(int n, const SRCGWorkspace *work, SRCGProduct plan, int *
           n, NVMCSample, parts, useDiagScale != 0, device.matrix_bytes, device.workspace_bytes,
           device.products, steps, residual, difference, setup, elapsed,
           replay ? timerSeconds() - start - elapsed : 0.0,
-          reason ? reason : "accepted");
-  return replay;
+          reason ? reason : (benchmark ? "device" : "accepted"));
+  return completed;
 }
 #endif
 #ifdef _DEBUG_STCOPT_CG_PRINT_SMAT
@@ -206,7 +208,9 @@ static int SRCGSolve(MPI_Comm comm) {
   free(sDiagElm);
   StopTimer(50);
 #ifdef MVMC_CUDA
-  const int gpu = mvmcOptionEnabled("MVMC_CUDA_SR");
+  const char *mode = getenv("MVMC_CUDA_SR");
+  const int benchmark = mode && strcmp(mode, "benchmark") == 0;
+  const int gpu = benchmark || mvmcOptionEnabled("MVMC_CUDA_SR");
 #endif
   if (SRSkipEmpty(&set, rank)) {
 #ifdef MVMC_CUDA
@@ -237,7 +241,7 @@ static int SRCGSolve(MPI_Comm comm) {
     int finished = 0;
 #ifdef MVMC_CUDA
     if (gpu) {
-      if (!product.distributed) finished = SRCGTryCUDA(nSmat, &work, product, &info);
+      if (!product.distributed) finished = SRCGTryCUDA(nSmat, &work, product, benchmark, &info);
       else if (!rank) fprintf(stderr, "MVMC_CUDA_SR skipped=distributed\n");
     }
 #endif
