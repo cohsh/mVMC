@@ -63,13 +63,17 @@ def main():
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
-    device = actions.add_parser("cuda-sr-bench", help="Pair separate CPU and GPU SR-CG processes")
-    device.add_argument("--size", type=int, required=True, choices=(6, 8, 12))
-    device.add_argument("--diagonal", action="store_true", help="Use NSRCG=2 on both arms")
-    device.add_argument("--build", type=Path, required=True, help="Single CUDA-enabled CMake build")
-    device.add_argument("--pin", type=Path, help="Source pin for an archive build")
-    device.add_argument("--out", type=Path, required=True)
-    device.add_argument("--resume", action="store_true", help="Recheck evidence and finish missing pairs")
+    for name, purpose in (("cuda-sr-validate", "Compare library and fixed-order SR-CG products"),
+                          ("cuda-sr-bench", "Pair separate CPU and GPU SR-CG processes")):
+        device = actions.add_parser(name, help=purpose)
+        device.set_defaults(resume=False)
+        device.add_argument("--size", type=int, required=True, choices=(6, 8, 12))
+        device.add_argument("--diagonal", action="store_true", help="Use NSRCG=2 on both arms")
+        device.add_argument("--build", type=Path, required=True, help="Single CUDA-enabled CMake build")
+        device.add_argument("--pin", type=Path, help="Source pin for an archive build")
+        device.add_argument("--out", type=Path, required=True)
+        if name == "cuda-sr-bench":
+            device.add_argument("--resume", action="store_true", help="Recheck and finish missing pairs")
     from toolchain import add_arguments
     auto = actions.add_parser("auto", help="Verify local sources, prepare builds, measure and study")
     measurement(auto, (*PUBLIC_SUITES, "focus"))
@@ -143,12 +147,14 @@ def main():
         print(encoded(coverage))
         return 0 if coverage["standard"] == "measured" else 2
     out = args.out = args.out.resolve()
-    if args.action == "cuda-sr-bench":
+    if args.action in ("cuda-sr-bench", "cuda-sr-validate"):
         from campaign import start
         if not args.resume:
             out.mkdir(mode=0o700, parents=True)
         result = start(args, out)
         print(encoded(result))
+        if args.action == "cuda-sr-validate":
+            return 0 if result["status"] == "matched" else EXIT["inconclusive"]
         return EXIT[result["status"]]
     if args.action == "auto":
         from workflow import automate

@@ -5,14 +5,18 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from campaign import configured, engine_files, environment, finish, simulations
+from campaign import (configured, engine_files, environment, finish, simulations, solver_command,
+                      stage_solver_input, timed)
+from history import archived, verify_streams
+from observables import trajectory
+from regression import cuda_sr, sha256_file, sr_solvers
 from check_input import check
-from environment import hardware
+from environment import hardware, placement
 from provenance import describe_build, digest, require
 from results import (ARMS, NumericalMismatch, budget, check_pairs, ratios, recorded_pairs,
                      recorded_plan, summarize_arm)
 from run_checkpoint import Journal, checkpoint
-from workloads import recipe, standard_input
+from workloads import prepare, recipe, standard_input
 
 
 def selection(size, diagonal):
@@ -47,8 +51,10 @@ def measure(args, out):
     plan.update(build=description, environments=environments, engine=engine_files(),
                 started=datetime.now(timezone.utc).isoformat(),
                 ordinal=int(visible) if visible is not None else 0)
+    validation = args.action == "cuda-sr-validate"
     verify = args.resume and (out / "completed.json").exists()
-    journal = Journal(out, plan, args.resume, verify_only=verify)
+    if not validation:
+        journal = Journal(out, plan, args.resume, verify_only=verify)
     with TemporaryDirectory(dir=out) as tmp:
         template = Path(tmp)
         if not (out / case["name"]).exists():
@@ -57,16 +63,113 @@ def measure(args, out):
             with configured(environment(plan["policy"], case["threads"])):
                 require(check(build, template, standard=standard)["status"] == "passed",
                         "Failed to generate a valid SR-CG template")
-        simulations(out, case, template, dict.fromkeys(ARMS, build), plan, journal, {}, None)
-    journal.finish()
+        if validation:
+            result = validate_products(build, out, plan, template)
+        else:
+            simulations(out, case, template, dict.fromkeys(ARMS, build), plan, journal, {}, None)
+            journal.finish()
     require(system == hardware() and
             description == describe_build(build, environments, system, args.pin, cuda=True),
             "Device benchmark conditions changed")
+    if validation:
+        checkpoint(out / "plan.json", plan)
+        checkpoint(out / "validation.json", result)
+        return result
     if not verify:
         finish(out, plan)
     result = summarize(recorded_plan(out), list(recorded_pairs(out)))
     checkpoint(out / "device.json", result)
     return result
+
+
+def validate_products(build, out, plan, template):
+    """Isolate the reduction order without changing the fixed-work controls."""
+    case, = plan["cases"]
+    seed, = case["seeds"]
+    env = environment(plan["policy"], case["threads"])
+    with configured(env):
+        job = prepare(case, seed, out / f"input-{seed}", template, build)
+    case["inputs"] = [job]
+    verify_streams(archived(), plan, case)
+    def solve(label, **settings):
+        work = out / label
+        stage_solver_input(out, seed, work, {seed: job})
+        timed(work, solver_command(build), dict(env, **settings))
+        host = placement(case, [(work / "run.log").read_text()], plan["policy"], job["settings"], [])
+        require(host == plan.setdefault("host_placement", host), "Different host placement")
+        return work
+
+    # The sample-space solve uses a different factorization of the same
+    # shifted system. Only the first update has a common starting state.
+    sample = solve("sample", MVMC_SR_SOLVER="sample")
+    reference = sr_solvers(sample)
+    require(reference.get("counts") == {"sample": case["fields"]["NSROptItrStep"]},
+            "Sample-space reference unavailable")
+    profiles = {}
+    deviations = {}
+    version = plan["cuda_sr"]
+    for ordered, name in ((False, "blas"), (True, "ordered")):
+        locations, reports = {}, {}
+        for arm, switch in (("cpu", "0"), ("gpu", "benchmark"), ("probe", "1")):
+            label = f"{name}-{arm}"
+            work = solve(label, MVMC_CUDA_SR=switch, MVMC_SR_ORDERED=str(int(ordered)))
+            reports[arm] = cuda_sr(work)
+            locations[arm] = work
+            if arm != "probe":
+                comparison = trajectory(sample, work, version)
+                first = comparison["state_differences"]["pre_update"]
+                require(comparison["same_initial_records"], "Different starting state or first sample")
+                deviations[label] = first["after_first_step"]
+        profiles[name] = compare_profile(case, locations, reports, version, ordered)
+    control = trajectory(out / "blas-cpu", out / "ordered-cpu", version)
+    original = trajectory(out / "blas-cpu", out / "ordered-gpu", version)
+    matches = (all(p["matches"] for p in profiles.values()) and
+               control["matches"] and original["matches"] and
+               all(v["tolerance_fraction"] <= 1 for v in deviations.values()))
+    return dict(input_id=job["input_id"], profiles=profiles, cpu_order_change=control,
+                ordered_gpu_against_default_cpu=original, sample_space=reference,
+                first_update_against_sample_space=deviations,
+                status="matched" if matches else "inconclusive")
+
+
+def compare_profile(case, locations, reports, version, ordered):
+    """A replay can explain drift but cannot certify an independent solve."""
+    steps = case["fields"]["NSROptItrStep"]
+    require(all(r.get("ordered_steps", 0) == (steps if ordered else 0)
+                for r in reports.values()), "Requested SR product order was not observed")
+    require(reports["cpu"]["mode"] == "unreported", "Unexpected device activity on CPU")
+    if ordered:
+        require(len({r["lanes"] for r in reports.values()}) == 1, "Different reduction widths")
+    gpu = reports["gpu"]
+    probe = reports["probe"]
+    complete = (gpu.get("device_steps") == steps and "steps" in probe and
+                len(probe["steps"]) == steps and
+                all("first_product" in s and s["result"] in ("accepted", "trajectory")
+                    for s in probe["steps"]))
+    for report in (gpu, probe):
+        check_product_mode(case, report)
+    comparison = trajectory(locations["cpu"], locations["gpu"], version)
+    outputs = ("zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat")
+    hashes = {name: [sha256_file(directory / "output" / f) for f in outputs]
+              for name, directory in locations.items()}
+    replay = trajectory(locations["cpu"], locations["probe"], version)
+    require(replay["matches"] and hashes["cpu"] == hashes["probe"],
+            "Verification replay changed CPU output")
+    identical = hashes["cpu"] == hashes["gpu"]
+    matched = complete and comparison["matches"]
+    if ordered:
+        matched = (matched and identical and probe["matched"] == steps and
+                   all(s["first_product"]["max_abs"] == 0 for s in probe["steps"]))
+    return dict(matches=matched, independent=comparison, identical_files=identical,
+                complete=complete, execution=reports)
+
+
+def check_product_mode(case, trial):
+    for step in trial.get("steps", []):
+        if "scaled" in step:
+            require(step["scaled"] == (case["fields"]["NSRCG"] == 2) and
+                    step["parts"] == 1 + case["expect"]["complex_arithmetic"],
+                    "Unexpected GPU preconditioner or scalar type")
 
 
 def summarize(plan, pairs):
@@ -82,11 +185,7 @@ def summarize(plan, pairs):
         trial = pair["candidate"]["cuda_sr"]
         if trial.get("device_steps") != steps or trial["cg"]["failed_or_retried"]:
             reasons.append("Incomplete GPU execution")
-        for step in trial.get("steps", []):
-            if step["result"] == "device":
-                require(step["scaled"] == (case["fields"]["NSRCG"] == 2) and
-                        step["parts"] == 1 + case["expect"]["complex_arithmetic"],
-                        "Unexpected GPU preconditioner or scalar type")
+        check_product_mode(case, trial)
         if not pair["trajectory"]["matches"]:
             reasons.append("Different trajectories")
     scored = [p for p in pairs if p["round"] >= 0]

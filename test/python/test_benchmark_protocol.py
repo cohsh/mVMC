@@ -525,7 +525,10 @@ class Protocol(BenchmarkCase):
         states.write_text(first + "1 0 0 1 0 0 1.000000000001 0 0\n")
         result = trajectory(base, candidate, "v2")
         self.assertTrue(result["matches"])
+        self.assertTrue(result["same_initial_records"])
         series = result["state_differences"]["pre_update"]
+        self.assertGreater(series["after_first_step"]["max_abs"], 0)
+        self.assertLess(series["after_first_step"]["tolerance_fraction"], 1)
         signed = series["first_bit_difference"]
         self.assertEqual((signed["row"], signed["column"], signed["abs_delta"]), (1, 8, 0))
         numeric = series["first_numeric_difference"]

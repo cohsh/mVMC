@@ -305,7 +305,7 @@ def start(args, out):
             "Unset experimental solver variables and use --candidate-option")
     resume = getattr(args, "resume", False)
     with exclusive(out, resume):
-        if getattr(args, "action", None) == "cuda-sr-bench":
+        if getattr(args, "action", None) in ("cuda-sr-bench", "cuda-sr-validate"):
             from device_cg import measure
             return measure(args, out)
         run(args, out, resume)

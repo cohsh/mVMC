@@ -114,6 +114,11 @@ def trajectory(base, candidate, version):
 
         if key == "pre_update":
             state_differences[key] = section(0, None, 6)
+            if steps > 1:
+                # Row two is the normalized state after the only update
+                # guaranteed to start from the common initial parameters.
+                state_differences[key]["after_first_step"] = dict(
+                    max_abs=float(error[1].max()), tolerance_fraction=float(ratio[1].max()))
         else:
             state_differences["checkpoint_moments"] = section(0, 6, 0)
             state_differences["checkpoint_parameters"] = section(6, None, 6)
@@ -128,6 +133,8 @@ def trajectory(base, candidate, version):
     match = counter is None and all(e["first_row"] is None for e in errors.values())
     result = dict(steps=steps, version=policy["version"], errors=errors, state_differences=state_differences,
                   first_counter_difference=counter, matches=match, convergence="undetermined")
+    result["same_initial_records"] = (before[0] == after[0] and all(
+        np.array_equal(left[k][0], right[k][0]) for k in ("pre_update", "energies")))
     if cg:
         result["iterations"] = {"base": left["iterations"].astype(int).tolist(),
                                 "candidate": right["iterations"].astype(int).tolist()}
