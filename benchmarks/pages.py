@@ -4,7 +4,7 @@ import re
 
 from scatter import scatter
 from history import HISTORY, catalog, load_history
-from provenance import ROOT, commit_id, output, protocol, require
+from provenance import CORE_SUITES, PUBLIC_SUITES, ROOT, commit_id, output, protocol, require
 from results import ARMS, dispersion, ratios
 
 REPO = "https://github.com/cohsh/mVMC"
@@ -136,11 +136,11 @@ def select_results(records, target, policy):
             bucket[key] = file, data
 
     coverage = {}
-    for suite in ("standard", "smoke", "large", "scaling"):
+    for suite in CORE_SUITES:
         runs = [d for (name, _), (_, d) in defaults.items() if name == suite]
         complete = all(d["rows"] and all(r["status"] != "invalid" for r in d["rows"]) for d in runs)
         coverage[suite] = "not measured" if not runs else "measured" if complete else "incomplete"
-    order = {suite: index for index, suite in enumerate(coverage)}
+    order = {suite: index for index, suite in enumerate(PUBLIC_SUITES)}
     return sorted(latest.values(), key=lambda item: order[item[1]["suite"]]), coverage
 
 
@@ -151,7 +151,11 @@ def option_label(record):
 
 def caption(record, env, filename):
     a, b = [record[k]["revision"] for k in ARMS]
-    return (f"{environment_text(record, env)}\n\n"
+    note = ""
+    if record["method"] == "paired-concurrent-seeds-wait4":
+        note = (" · All site pairs, 64 momenta. Elapsed time for 12 concurrent chains "
+                "on distinct cores. Layout and peak RSS are per process.")
+    return (f"{environment_text(record, env)}{note}\n\n"
             f"**{record['suite'].title()} {record['version']}**{option_label(record)} · {record['date']} UTC · "
             f"Upstream 1.5.0 [{a[:10]}]({REPO}/commit/{a}) → "
             f"fork [{b[:10]}]({REPO}/commit/{b}) · [Environment](docs/data/environments/{record['environment']}.json) · "

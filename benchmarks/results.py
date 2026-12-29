@@ -43,6 +43,12 @@ class NumericalMismatch(ValueError):
     """Paired outputs exceeded a registered tolerance."""
 
 
+def measurement_method(plan):
+    if any(case.get("concurrent_seeds") for case in plan["cases"]):
+        return "paired-concurrent-seeds-wait4"
+    return "paired-alternating-wait4"
+
+
 def check_pairs(plan, block, trials):
     seeds = block["seeds"]
     expected = [(r, seed, list(arms)) for r, arms in opportunities(plan) for seed in seeds]
@@ -63,6 +69,12 @@ def check_pairs(plan, block, trials):
                 and not pair["base"].get("options"), "Solver options changed across measurements")
         require(pair["base"]["acceptance"]["steps"] == pair["candidate"]["acceptance"]["steps"],
                 "Different numbers of completed steps")
+        if block.get("concurrent_seeds"):
+            require(pair["base"]["cost"]["cpu"] == pair["candidate"]["cost"]["cpu"],
+                    "Replica moved between physical cores")
+        if block.get("all_spin"):
+            require(pair["base"]["counters_id"] == pair["candidate"]["counters_id"],
+                    "Different per-bin proposal counts or recorded acceptance fractions")
         if plan["suite"] == "mixing":
             counts = pair["candidate"]["inversions"]
             require("errors" not in pair and 0 <= counts["accepted"] <= counts["attempts"],
@@ -79,7 +91,18 @@ def check_pairs(plan, block, trials):
 
 def summarize_arm(block, groups, arm):
     rounds = [[p[arm] for p in group] for group in groups]
-    wall = dispersion([math.fsum(t["cost"]["wall_seconds"] for t in group) for group in rounds])
+    times = []
+    for group in rounds:
+        costs = [t["cost"] for t in group]
+        if block.get("concurrent_seeds"):
+            elapsed = costs[0]["ensemble_seconds"]
+            require(len({c["cpu"] for c in costs}) == len(group) and
+                    all(c["ensemble_seconds"] == elapsed >= c["wall_seconds"] for c in costs),
+                    "Inconsistent concurrent measurements")
+        else:
+            elapsed = math.fsum(c["wall_seconds"] for c in costs)
+        times.append(elapsed)
+    wall = dispersion(times)
     rss = dispersion([max(t["cost"]["max_rss_bytes"] for t in group) for group in rounds])
     result = dict(wall=wall, peak_rss=rss, wall_seconds=wall["median"],
                   workers=block["ranks"] * block["threads"], rss_scope=rounds[0][0]["cost"]["rss_scope"])
@@ -273,7 +296,7 @@ def replay(plan, pairs, candidate_id=None):
     summary = dict(status=combine([r["status"] for r in results]), cases=results,
                    suite=plan["suite"], version=plan["policy"]["version"], recipe_id=plan["recipe_id"],
                    reference=plan["reference"], base=base["revision"], candidate=candidate["revision"],
-                   method="paired-alternating-wait4", environment_id=candidate["environment_id"])
+                   method=measurement_method(plan), environment_id=candidate["environment_id"])
     if "candidate_options" in plan:
         candidate_settings(plan["candidate_options"])
         summary["candidate_options"] = plan["candidate_options"]
@@ -333,7 +356,8 @@ def recorded_pairs(out):
     import json
     with (out / "trials.jsonl").open() as stream:
         for line in stream:
-            yield json.loads(line)
+            record = json.loads(line)
+            yield from record.get("replicas", [record])
 
 
 def report(out, candidate_id=None):

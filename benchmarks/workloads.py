@@ -9,6 +9,10 @@ from regression import (copy_defs, modpara_values, sha256_file, sha256_text, upd
 
 
 def recipe(version, suite):
+    if suite == "spin-correlations":
+        import spin_correlations
+        require(version == "v2", "Spin correlations require the v2 fixed state")
+        return spin_correlations.recipe(recipe(version, "standard"), recipe(version, "smoke"))
     if suite == "mixing":
         require(version == "v2", "The mixing diagnostic requires the v2 fixed state")
         plan = recipe(version, "large")
@@ -107,7 +111,10 @@ def prepare(case, seed, directory, template, checker):
     else:
         copy_input(template, directory)
         write_initial_parameter(initial, directory, orbital_seed=case.get("orbital_seed"))
-    if case.get("selected_green"):
+    if case.get("all_spin"):
+        from spin_correlations import write_operators
+        write_operators(directory)
+    elif case.get("selected_green"):
         from runtest_greenr2k import read_index_file, write_index_file
         for field, name in (("green", "greenone.def"), ("density", "greentwo.def")):
             path = directory / name

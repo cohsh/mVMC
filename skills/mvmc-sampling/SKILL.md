@@ -58,6 +58,11 @@ saved upstream run adds no independent observations either. Compare time
 to precision separately from fixed-work time for each observable and
 identify which measurements were collected together.
 
+The [all-site spin suite](../../benchmarks/README.md#all-site-spin-correlations)
+retains a structure factor per bin. Check both half-chain diagnostics and
+the spread of the 12 independent means. All chains run concurrently, so
+use the full ensemble wall time once for each measured target.
+
 In the [paired report](../../benchmarks/README.md#interpret-the-report),
 quote measured seconds only for an achieved target. Check the correlation
 observable as well as the energy. Preserve unresolved equilibration and

@@ -7,8 +7,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflow import SUITES, focus, measure, variants
-from provenance import ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
+from workflow import focus, measure, variants
+from provenance import PUBLIC_SUITES, ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
 from regression import cuda_batches, sr_solvers, sr_visits
 
 
@@ -54,14 +54,14 @@ def main():
     pin.add_argument("--repo", type=Path, default=ROOT)
     pin.add_argument("--dependencies", type=Path, help="Checkout with the pinned dependencies")
     run = actions.add_parser("run", help="Measure paired builds, compare and write reports")
-    measurement(run, (*SUITES, "mixing"))
+    measurement(run, (*PUBLIC_SUITES, "mixing"))
     source = run.add_mutually_exclusive_group(required=True)
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
     from toolchain import add_arguments
     auto = actions.add_parser("auto", help="Verify local sources, prepare builds, measure and study")
-    measurement(auto, (*SUITES, "focus"))
+    measurement(auto, (*PUBLIC_SUITES, "focus"))
     add_arguments(auto)
     selection(auto)
     plan = actions.add_parser("focus", help="Plan focused suites and algorithm variants without running")

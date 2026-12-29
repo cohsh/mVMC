@@ -3,8 +3,8 @@ import subprocess
 
 import numpy as np
 
-from provenance import protocol, require
-from diagnose import acceptance, ordered, read_sr_history
+from provenance import digest, protocol, require
+from diagnose import acceptance_rows, ordered, read_sr_history
 from mvmc_data import (ENERGY_COLUMNS, read_corr, read_energy_bin,
                        read_green, read_srinfo, read_table, select_green)
 from regression import modpara_values, read_time, read_timers
@@ -115,7 +115,10 @@ def measure_series(case, directory, tools, env, arrays, stored):
             table = read_green(out / (stem + suffix))
             series[name].append(channel(table, case[name]))
             arrays[name + suffix] = table
-    if case.get("kpath"):
+    if case.get("all_spin"):
+        from spin_correlations import spin_series
+        series["spin"] = spin_series(case, directory, arrays)
+    elif case.get("kpath"):
         if not stored:
             with (directory / "fourier.log").open("w") as log:
                 subprocess.run([str(tools / "greenr2k"), "namelist.def", "geometry.dat"],
@@ -139,7 +142,10 @@ def observe(case, directory, tools, env, diagnostic, seed, *, stored=False):
         optimization, arrays = read_optimization(out, fields)
         result.update(optimization)
     else:
-        result["acceptance"] = acceptance(counters)
+        rows = read_time(counters)
+        result["acceptance"] = acceptance_rows(rows)
+        if case.get("all_spin"):
+            result["counters_id"] = digest(rows)
         require(result["acceptance"]["steps"] == fields["NDataQtySmp"], "Incomplete sampling")
         if "dimer" in case:
             from runtest_projected_dimer import dimer, verified_measurement

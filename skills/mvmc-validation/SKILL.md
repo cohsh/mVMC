@@ -54,6 +54,7 @@ measurement. Keep the chain identity and time index when combining estimates.
   run `InitialSample_Unit` for label reversibility, `ProjectedDimer_np1` for
   asymmetric weights and `SR_ReuseMeasurement` for buffered and streamed
   outputs. Compare traces only within the same sampling kernel.
+- For [batched spin correlations](../../benchmarks/README.md#all-site-spin-correlations), run `Expert_Definition_Counts` and `Benchmark_Workflow`. Check the direct table, exchange sign, Néel and dimer limits, and the energy reconstructed from bonds in every bin.
 - For Green functions, preserve the original ordered site and spin labels.
   Check repeated indices, transverse exchange and fermionic signs on a small
   Fock basis. Read the support condition for split products in

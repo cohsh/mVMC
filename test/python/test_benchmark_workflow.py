@@ -3,13 +3,46 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 from benchmark_case import BenchmarkCase
-from provenance import candidate_settings
+from provenance import candidate_settings, protocol
 from regression import charge_inversions, cuda_batches, sr_solvers, sr_visits
+import spin_correlations as spin
 import workflow
 
 
 class Workflow(BenchmarkCase):
+    def test_spin_structure_factor(self):
+        policy = protocol("v2")
+        x, y = np.arange(64) % 8, np.arange(64) // 8
+        i, j = spin.PAIR_I, spin.PAIR_J
+        offsets = np.column_stack((x[j] - x[i], y[j] - y[i])) % 8
+
+        # A Néel product has a staggered longitudinal peak and a flat
+        # transverse on-site contribution of 1/2.
+        up = (x + y) % 2
+        pairs = np.zeros((len(i), 3))
+        pairs[:, 0] = up[i] * up[j]
+        expected = np.full((8, 8), 0.5)
+        expected[4, 4] += 16
+        np.testing.assert_allclose(spin.structure_factor(up, pairs, offsets, policy, -32),
+                                   expected, rtol=0, atol=1e-14)
+
+        # Horizontal singlets have <S_i.S_j> = -3/4 only within a dimer.
+        up = np.full(64, 0.5)
+        pairs[:] = (0.25, 0, 0)
+        pairs[(x[i] % 2 == 0) & (j == i + 1)] = (0, 0.5, 0.5)
+        expected = 0.75 * (1 - np.cos(2 * np.pi * np.arange(8) / 8))
+        np.testing.assert_allclose(spin.structure_factor(up, pairs, offsets, policy, -24),
+                                   np.broadcast_to(expected[:, None], (8, 8)), rtol=0, atol=1e-14)
+        with self.assertRaisesRegex(ValueError, "Bond energy"):
+            spin.structure_factor(up, pairs, offsets, policy, 24)
+        for invalid in (0.25, np.nan):
+            pairs[0, 0] = invalid
+            with self.assertRaisesRegex(ValueError, "Fixed-Sz"):
+                spin.structure_factor(up, pairs, offsets, policy, -24)
+
     def test_focus(self):
         self.assertEqual(workflow.focus(None, changed=["README.md"])["suites"], ["standard"])
         selection = workflow.focus(None, changed=["src/mVMC/stcopt_pdposv.c", "src/mVMC/qp.c"])

@@ -222,6 +222,9 @@ actual use and fallbacks before attributing a speedup.
 | `spin` | `MVMC_COMPRESS_SPIN=1` | Balanced fixed-spin antiparallel pairs with at least two retained angles. Excludes block updates, BackFlow, Lanczos and reweighting. |
 | `small-skew` | `MVMC_SMALL_SKEW=1` | Real spin-major matrices of order 2 through 8 in direct SR or fixed-state measurements. Paired principal pivots compute the signed Pfaffian and inverse together. Unsafe pivots, conditioning, products or inverse residuals trigger the original factorization. Stored-column SR stays on the original path. |
 | `cg-panels` | `MVMC_CG_PANELS=1` | Single-rank SR-CG. Apply each derivative panel and its transpose while the data are in cache. Inspect the width and active dimension in the solver log. The independent Gram residual still uses the full matrix. |
+| `green-products` | `MVMC_GREEN_PRODUCTS=1` | [Batch two-row Green contractions](#all-site-spin-correlations) for ordinary real fixed states with many direct two-body terms. |
+| `fixed-real` | `MVMC_FIXED_REAL=1` | Select real kernels for a complex checkpoint only when the parameters, transfer and interaction coefficients, projection weights and assembled orbitals are finite and exactly real. One rank, immediate updates and ordinary fixed spin only. Excludes N-body interactions. Check `fixed_real_selected` in the trial alongside the declared input precision. |
+| `fixed-field` | `MVMC_FIXED_FIELD=1` | Reuse charge and spin Jastrow fields across one-body Hamiltonian transfers in ordinary measurements. Requires a large projection table without doublon–holon terms and a safe bound on log-ratio roundoff. |
 | `pair` | `MVMC_PAIR_DETERMINANT=1` | Real canonical fixed-state measurements and conventional direct SR with exactly zero occupied same-spin blocks. Stored-column SR keeps full skew rebuilds because CG termination can amplify changes in roundoff. Singular, ill-conditioned or out-of-range results also use the full skew path. |
 | `reuse` | `MVMC_REUSE_MEASUREMENT=1` | Report automatic reuse in ordinary serial real SR. Each visit still contributes one sample. |
 | `no-reuse` | `MVMC_REUSE_MEASUREMENT=0` | Recompute every visit, including immediate returns. |
@@ -487,6 +490,7 @@ versions in a performance trend.
 | [standard](v1/standard.json) | Half-filled 4 × 2 Hubbard optimization for 500 steps, a 6 × 6 real direct SR and SR-CG pair, and independent measurements of a fixed 4 × 2 state |
 | [smoke](v1/smoke.json) | Regular and partially singular projected Hubbard dimers with real and complex amplitudes, a Heisenberg square, a Kondo chain, nonidentity BackFlow and first-step Lanczos |
 | [large](v1/large.json) | An 8 × 8 Hubbard system with a full pairing matrix, direct and iterative SR, and a separate fixed-state measurement with selected Green functions |
+| [spin-correlations](spin_correlations.py) | Additional v2 measurement of every spin pair and lattice momentum in a frozen 8 × 8 Heisenberg state |
 | [scaling](v1/scaling.json) | A fixed 6 × 6 state and one global chain across MPI ranks, OpenMP threads and hybrid layouts |
 
 The [shared generator](../test/python/regression.py) writes deterministic
@@ -520,6 +524,59 @@ records the peak resident size of each process. Launcher and wrapper startup
 are included in end-to-end MPI time. Never sum independent rank peaks to
 estimate a simultaneous node peak. Scaling uses the one-worker timing of
 the same executable and workload. CPU measurements imply no GPU speedup.
+
+## All-site spin correlations
+
+Run on Linux with `taskset` and at least 12 available physical cores.
+Use the [prepared builds](#use-prepared-builds) and a new results directory.
+
+~~~sh
+python3 benchmarks/bench.py run spin-correlations --version v2 \
+  --reference upstream --base control --candidate candidate \
+  --candidate-id "$CANDIDATE_ID" --candidate-option green-products \
+  --out paired-spin
+~~~
+
+Each alternating arm runs 12 independent chains concurrently, one process
+and one thread per chain, with a fixed physical core per seed. The clock
+covers dispatch through completion of the last worker, including the
+measurement launchers and solver output. Preparation and numerical checks
+are outside that interval. The journal commits the complete ensemble as
+one unit. Peak RSS is the largest individual process peak. Internal solver
+timers sum work over replicas and can exceed elapsed time.
+A retained control must match the ensemble layout.
+
+The square lattice has periodic boundaries and nearest-neighbour exchange
+$J=1$. The v2 trial generator assigns 4,096 independent real pair entries
+with seed 1729. No translation symmetry of this state is assumed.
+Four spin quadrature points, 64 warmup sweeps, unit interval and 64 bins
+of 32 samples per seed are fixed. This is a trial-state measurement.
+There is no optimization or inference about the ground-state energy.
+
+For each unordered pair measure the up-density product and both transverse
+exchange orientations. Reconstruct the longitudinal term from the local
+up occupations. Fermionic reordering gives a minus sign for the exchange
+rows. Compute $S(q)=N^{-1}\sum_{ij}e^{iq(r_i-r_j)}\langle S_i\cdot S_j\rangle$
+for all 64 momenta in each bin. Check the fixed-$S^z$ row sums, the local
+moment sum rule and the bond reconstruction of the energy. Compare
+the complete Green tables, all momenta, energy moments, proposal counts
+and printed acceptance fractions. Standard errors across replicas refer to
+the total energy and $S(\pi,\pi)$. The energy target scales with site count.
+The spin target uses the per-site convention above. Only the first scored
+round contributes independent data.
+
+The [batched kernel](../src/mVMC/include/fixed_green_products.h) collects
+the unoccupied Slater rows as columns of $V$ on the original occupied list.
+For each projection with inverse $X$, it forms $XV$, $X^T V$ and
+$V^T X V$ once. A disjoint two-hop proposal changes two entries of each
+destination vector. Applying both corrections recovers the usual rank-two
+formula without assuming exact skew symmetry in floating point. For $n$
+electrons and $m$ holes the additional tables take $2nm+m^2$ doubles per
+component. With $m$ proportional to $n$, a dense set of $O(n^2)$ exchanges
+requires $O(n^3)$ contraction work instead of $O(n^4)$. The solver keeps
+the direct path for short operator lists, more than twice as many holes as
+electrons, failed allocation, singular or ill-conditioned components and
+severe cancellation. Sparse measurements can have a different bottleneck.
 
 ## Interpret the report
 

@@ -8,6 +8,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = ("v1", "v2")
+CORE_SUITES = ("standard", "smoke", "large", "scaling")
+PUBLIC_SUITES = (*CORE_SUITES, "spin-correlations")
 for directory in ("test/python", "skills/mvmc-performance/scripts", "skills/mvmc-sampling/scripts",
                   "skills/mvmc-validation/scripts", "skills/mvmc-input/scripts",
                   "skills/mvmc-analysis/scripts"):

@@ -1,5 +1,7 @@
 """Run each arm in an empty directory. Only the requested executable is timed."""
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,7 +13,7 @@ from tempfile import TemporaryDirectory
 from provenance import (ROOT, SOLVER_OPTIONS, candidate_settings, commit_id, describe_build, digest,
                         encoded, reference_id, require, save)
 from baseline import Stored
-from environment import hardware, placement
+from environment import hardware, placement, topology
 from history import archived, verify_streams
 from metadata_schema import load_unique
 from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, exclusive, tree_digest
@@ -48,10 +50,11 @@ def configured(settings):
                 os.environ[name] = value
 
 
-def timed(work, command, env):
+def timed(work, command, env, *, cpu=None):
     # Keep the sampler's peak RSS independent of arrays held by the analysis process.
     with configured(env):
-        proc = subprocess.run([sys.executable, str(MEASURE), "--cwd", str(work),
+        prefix = [] if cpu is None else ["taskset", "-c", str(cpu)]
+        proc = subprocess.run([*prefix, sys.executable, str(MEASURE), "--cwd", str(work),
                            "--log", str(work / "run.log"), "--", *map(str, command)],
                           stdout=subprocess.PIPE, text=True)
     cost = json.loads(proc.stdout)
@@ -127,6 +130,73 @@ def prepared_inputs(out, case, template, checker, plan, journal):
     return jobs
 
 
+def solver_command(build):
+    return [str(build / "src/mVMC/vmc.out"), "-e", "namelist.def", "initial.def"]
+
+
+def replica_cores(case):
+    """Use distinct physical cores in the allocation, in fixed seed order."""
+    if not case.get("concurrent_seeds"):
+        return {}
+    require(case["ranks"] == case["threads"] == 1 and hasattr(os, "sched_getaffinity"),
+            "Concurrent replicas need one Linux CPU per serial process")
+    available = os.sched_getaffinity(0)
+    physical = {}
+    for cpu, core, socket, _ in topology():
+        if cpu in available:
+            physical.setdefault((socket, core), cpu)
+    require(len(physical) >= len(case["seeds"]), "Insufficient physical cores for replicas")
+    return dict(zip(case["seeds"], physical.values()))
+
+
+def stage_solver_input(parent, seed, work, jobs, *, prepared=False):
+    if not prepared:
+        copy_input(parent / f"input-{seed}", work)
+    require(input_files(work) == jobs[seed]["files"], "Changed inputs")
+
+
+def measure_replicas(directories, parent, jobs, builds, cores, env, settings):
+    """Time each complete ensemble, including launch and solver output.
+    The next arm starts only after every process in this arm has exited.
+    """
+    with ThreadPoolExecutor(max_workers=len(cores)) as workers:
+        for arm, paths in directories.items():
+            for seed, work in paths.items():
+                stage_solver_input(parent, seed, work, jobs)
+            command = solver_command(builds[arm])
+            # Install the common environment only on the main thread.
+            with configured(dict(env, **settings) if arm == "candidate" else env):
+                start = time.monotonic()
+                futures = {seed: workers.submit(timed, work, command, {}, cpu=cores[seed])
+                           for seed, work in paths.items()}
+                costs = {seed: job.result() for seed, job in futures.items()}
+                elapsed = time.monotonic() - start
+            for seed, work in paths.items():
+                save(work / "cost.json", dict(costs[seed], ensemble_seconds=elapsed, cpu=cores[seed]))
+
+
+def trial_groups(case, parent, jobs, builds, plan, journal, env, settings):
+    """Checkpoint simultaneous replicas together so a restart never mixes rounds."""
+    cores = replica_cores(case)
+    groups = [case["seeds"]] if cores else [[seed] for seed in case["seeds"]]
+    for round_id, arms in opportunities(plan):
+        for seeds in groups:
+            pairs = [dict(name=case["name"], round=round_id, seed=seed, order=arms,
+                          input_id=jobs[seed]["input_id"], preparation=digest(jobs[seed]))
+                     for seed in seeds]
+            directories = {arm: {s: parent / f"{round_id}-{s}-{arm}" for s in seeds}
+                           for arm in arms}
+            paths = [work for batch in directories.values() for work in batch.values()]
+            record = dict(replicas=pairs) if cores else pairs[0]
+            replay = journal.begin(record, paths)
+            if cores and not replay:
+                measure_replicas(directories, parent, jobs, builds, cores, env, settings)
+            for pair in pairs:
+                seed = pair["seed"]
+                yield pair, [directories[a][seed] for a in arms], replay, cores
+            journal.commit(record, paths)
+
+
 def simulations(out, case, template, builds, plan, journal, anchors, stored):
     parent = out / case["name"]
     jobs = prepared_inputs(out, case, template, builds["candidate"], plan, journal)
@@ -144,76 +214,77 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     if mixing:
         settings["MVMC_CHARGE_INVERSION"] = "1"
     tools = builds["candidate"] / "tool"
-    for round_id, arms in opportunities(plan):
-        for seed in case["seeds"]:
-            pair = dict(name=case["name"], round=round_id, seed=seed, order=arms,
-                        input_id=jobs[seed]["input_id"], preparation=digest(jobs[seed]))
-            paths = [parent / f"{round_id}-{seed}-{arm}" for arm in arms]
-            replay = journal.begin(pair, paths)
-            values = {}
-            if stored:
-                pair["base"] = stored.trial(pair)
-                with configured(env):
-                    values["base"] = stored.observations(pair, case, tools, jobs[seed]["files"])
-            for arm, work in zip(arms, paths):
-                if not replay:
-                    copy_input(parent / f"input-{seed}", work)
-                require(input_files(work) == jobs[seed]["files"], "Changed inputs")
-                command = [str(builds[arm] / "src/mVMC/vmc.out"), "-e", "namelist.def", "initial.def"]
-                ranks = case["ranks"]
-                if not replay and plan["suite"] == "scaling":
-                    wrapper = [sys.executable, str(MEASURE), "--cwd", ".", "--rank",
-                               "--log", "rank.log", "--", *command]
-                    launcher = os.getenv("MVMC_MPIEXEC", "").replace("{threads}", str(case["threads"]))
-                    command = mpi_command(ranks, wrapper, launcher=launcher or None)
-                if replay:
-                    cost = checked_cost(load_unique(work / "cost.json"))
-                else:
-                    cost = timed(work, command, dict(env, **settings) if arm == "candidate" else env)
-                rank_files = sorted(work.glob("rank.*.json"))
-                records = [load_unique(p) for p in rank_files]
-                if plan["suite"] == "scaling":
-                    require(len(records) == ranks, "Missing rank costs")
-                    cost["launcher_rss_bytes"] = cost["max_rss_bytes"]
-                    cost["max_rss_bytes"] = max(r["max_rss_bytes"] for r in records)
-                    cost["rss_scope"] = "largest rank, not aggregate"
-                    cost["rank_wall_seconds"] = [r["wall_seconds"] for r in records]
-                logs = [p.with_suffix(".log").read_text(errors="replace") for p in rank_files]
-                if not logs:
-                    logs = [(work / "run.log").read_text(errors="replace")]
-                layout = placement(case, logs, plan["policy"], jobs[seed]["settings"], records)
-                if not replay and "placement" not in case:
-                    case["placement"] = layout
-                    checkpoint(out / "plan.json", plan)
-                require(layout == case.get("placement"), "Placement differs across trials")
-                with configured(env):
-                    data, values[arm] = observe(case, work, tools, None, round_id == 0, seed,
-                                                stored=replay)
-                # Use the same random stream across repeat timings. Scaling
-                # layouts and equivalent dimer representations share an anchor.
-                key = (case["workload"], seed, arm)
-                if "dimer" in case:
-                    key = ("dimer", case["expect"]["complex_arithmetic"], seed, arm)
-                if round_id >= 0:
-                    first = anchors.setdefault(key, values[arm])
-                    repeated = agree(first, values[arm], plan["policy"])
-                    require(all(v["tolerance_fraction"] <= 1 for v in repeated.values()),
-                            "Mismatch across repetitions, layouts or equivalent states")
-                if arm == "candidate" and "fixed-real" in options:
-                    data["fixed_real_selected"] = any("MVMC_FIXED_REAL selected" in log for log in logs)
-                if arm == "candidate" and mixing:
-                    data["inversions"] = charge_inversions(work)
-                    if "stream-fixed" in options or "checked-fixed" in options:
-                        mode = "MVMC_STREAM_CHECKED" if "checked-fixed" in options else "MVMC_STREAM_FIXED"
-                        visits = sr_visits(work)
-                        require(visits["mode"] == mode, "Fixed streaming inactive")
-                        data["visits"] = visits
-                pair[arm] = dict(data, cost=cost)
-                if arm == "candidate" and options:
-                    pair[arm]["options"] = options
-            if not mixing:
-                pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
-            journal.commit(pair, paths)
+    for pair, paths, replay, cores in trial_groups(case, parent, jobs, builds, plan,
+                                                  journal, env, settings):
+        seed, round_id, arms = pair["seed"], pair["round"], pair["order"]
+        measured = replay or bool(cores)
+        values = {}
+        if stored:
+            pair["base"] = stored.trial(pair)
+            with configured(env):
+                values["base"] = stored.observations(pair, case, tools, jobs[seed]["files"])
+        for arm, work in zip(arms, paths):
+            stage_solver_input(parent, seed, work, jobs, prepared=measured)
+            command = solver_command(builds[arm])
+            ranks = case["ranks"]
+            if not replay and plan["suite"] == "scaling":
+                wrapper = [sys.executable, str(MEASURE), "--cwd", ".", "--rank",
+                           "--log", "rank.log", "--", *command]
+                launcher = os.getenv("MVMC_MPIEXEC", "").replace("{threads}", str(case["threads"]))
+                command = mpi_command(ranks, wrapper, launcher=launcher or None)
+            if measured:
+                cost = checked_cost(load_unique(work / "cost.json"))
+                if cores:
+                    require(cost["cpu"] == cores[seed], "Replica placement changed")
+            else:
+                cost = timed(work, command, dict(env, **settings) if arm == "candidate" else env)
+            rank_files = sorted(work.glob("rank.*.json"))
+            records = [load_unique(p) for p in rank_files]
+            if plan["suite"] == "scaling":
+                require(len(records) == ranks, "Missing rank costs")
+                cost["launcher_rss_bytes"] = cost["max_rss_bytes"]
+                cost["max_rss_bytes"] = max(r["max_rss_bytes"] for r in records)
+                cost["rss_scope"] = "largest rank, not aggregate"
+                cost["rank_wall_seconds"] = [r["wall_seconds"] for r in records]
+            logs = [p.with_suffix(".log").read_text(errors="replace") for p in rank_files]
+            if not logs:
+                logs = [(work / "run.log").read_text(errors="replace")]
+            layout = placement(case, logs, plan["policy"], jobs[seed]["settings"], records)
+            if cores:
+                if layout["thread_masks"]:
+                    require(layout["thread_masks"] == [[cores[seed]]], "Thread escaped its core")
+                layout["thread_masks"] = [[cpu] for cpu in cores.values()]
+            if not replay and "placement" not in case:
+                case["placement"] = layout
+                checkpoint(out / "plan.json", plan)
+            require(layout == case.get("placement"), "Placement differs across trials")
+            with configured(env):
+                data, values[arm] = observe(case, work, tools, None, round_id == 0, seed,
+                                            stored=replay)
+            # Use the same random stream across repeat timings. Scaling
+            # layouts and equivalent dimer representations share an anchor.
+            key = (case["workload"], seed, arm)
+            if "dimer" in case:
+                key = ("dimer", case["expect"]["complex_arithmetic"], seed, arm)
+            if round_id >= 0:
+                first = anchors.setdefault(key, values[arm])
+                repeated = agree(first, values[arm], plan["policy"])
+                require(all(v["tolerance_fraction"] <= 1 for v in repeated.values()),
+                        "Mismatch across repetitions, layouts or equivalent states")
+            if arm == "candidate" and "fixed-real" in options:
+                data["fixed_real_selected"] = any("MVMC_FIXED_REAL selected" in log for log in logs)
+            if arm == "candidate" and mixing:
+                data["inversions"] = charge_inversions(work)
+                if "stream-fixed" in options or "checked-fixed" in options:
+                    mode = "MVMC_STREAM_CHECKED" if "checked-fixed" in options else "MVMC_STREAM_FIXED"
+                    visits = sr_visits(work)
+                    require(visits["mode"] == mode, "Fixed streaming inactive")
+                    data["visits"] = visits
+            pair[arm] = dict(data, cost=cost)
+            if arm == "candidate" and options:
+                pair[arm]["options"] = options
+        if not mixing:
+            pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
 
 
 def start(args, out):

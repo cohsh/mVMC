@@ -54,7 +54,10 @@ def replica_statistics(means, seeds, *, chains=()):
 
 
 def acceptance(path):
-    rows = read_time(path)
+    return acceptance_rows(read_time(path))
+
+
+def acceptance_rows(rows):
     moves = {}
     for name in rows[0]:
         if not name.startswith("n_"):

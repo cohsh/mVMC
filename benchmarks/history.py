@@ -3,16 +3,16 @@ from datetime import date, datetime, timezone
 from statistics import mean
 
 from metadata_schema import ENVIRONMENT, load_unique, record_schema, validate
-from provenance import (ROOT, VERSIONS, candidate_settings, commit_id, digest, protocol,
+from provenance import (PUBLIC_SUITES, ROOT, VERSIONS, candidate_settings, commit_id, digest, protocol,
                         read, reference_id, require, save)
-from results import ARMS, report
+from results import ARMS, measurement_method, report
 from workloads import generator_id, recipe, standard_input
 
 HISTORY = ROOT / "docs/data"
 
 
 def catalog(suite, version):
-    require(suite in ("smoke", "standard", "large", "scaling"), "Unknown benchmark suite")
+    require(suite in PUBLIC_SUITES, "Unknown benchmark suite")
     names_by_version = {protocol(k)["version"]: k for k in VERSIONS}
     require(version in names_by_version, "Unknown protocol version")
     plan = recipe(names_by_version[version], suite)
@@ -106,6 +106,7 @@ def check_record(data, revisions, dependencies):
         candidate_settings(options)
     end = datetime.strptime(data["finished_utc"], "%Y-%m-%dT%H:%M:%SZ")
     require(date.fromisoformat(data["date"]) <= end.date(), "Inconsistent measurement dates")
+    require(measurement_method(plan) == data["method"], "Measurement method changed")
     require(digest(plan) == data["recipe"], "Unrecognized workload definition")
     policy = plan["policy"]
     require(len(data["rows"]) == len(names) and {r["name"] for r in data["rows"]} == names,

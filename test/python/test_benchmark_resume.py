@@ -23,6 +23,7 @@ class Resume(BenchmarkCase):
         suite["cases"] = suite["cases"][:1]
         suite["cases"][0]["seeds"] = [17, 23]
         suite["policy"].update(warmups=1, repeats=2)
+        self.spec = suite
         self.case = suite["cases"][0]["name"]
         self.args = SimpleNamespace(version="v2", suite="standard", reference="upstream",
                                     candidate_option=["sr-auto"], candidate_id="a" * 40,
@@ -45,7 +46,7 @@ class Resume(BenchmarkCase):
         fixtures = patch.multiple(campaign, recipe=lambda *_: deepcopy(suite),
                                   describe_build=describe, hardware=lambda: self.machine,
                                   archived=lambda: (), timed=self.timed, prepare=self.prepare,
-                                  observe=self.observe, placement=lambda *args: {"cores": 1})
+                                  observe=self.observe, placement=lambda *args: {"cores": 1, "thread_masks": []})
         fixtures.start()
         self.addCleanup(fixtures.stop)
 
@@ -58,7 +59,7 @@ class Resume(BenchmarkCase):
         return dict(files=files, seed=seed, input_id=digest(files),
                     initial=files["initial.def"], settings={})
 
-    def timed(self, work, command, env):
+    def timed(self, work, command, env, *, cpu=None):
         self.calls.append(work.name)
         (work / "run.log").write_text("started")
         if work.name == self.stop:
@@ -111,6 +112,24 @@ class Resume(BenchmarkCase):
             with self.assertRaises(ValueError):
                 campaign.checked_cost(dict(status="completed", exit_code=0,
                                            wall_seconds=1.0, max_rss_bytes=peak))
+
+    def test_interrupted_ensemble(self):
+        self.spec["cases"][0]["concurrent_seeds"] = True
+        self.stop = "0-23-candidate"
+        with patch.object(campaign, "replica_cores", return_value={17: 0, 23: 1}):
+            with self.assertRaises(KeyboardInterrupt):
+                campaign.start(self.args, self.out)
+            self.calls.clear()
+            self.stop = None
+            self.args.resume = True
+            campaign.start(self.args, self.out)
+            self.assertCountEqual(self.calls, [f"{r}-{s}-{arm}" for r in range(2)
+                                               for s in (17, 23) for arm in ("base", "candidate")])
+            self.assertEqual(len(list(recorded_pairs(self.out))), 9)
+            self.calls.clear()
+            self.args.action = "auto"
+            campaign.start(self.args, self.out)
+            self.assertFalse(self.calls)
 
     def test_completed_sweep_rechecks_raw_evidence(self):
         campaign.start(self.args, self.out)

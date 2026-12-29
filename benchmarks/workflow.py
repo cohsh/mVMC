@@ -4,10 +4,10 @@ from itertools import product
 from pathlib import Path
 import re
 
-from provenance import (SOLVER_OPTIONS, candidate_settings, commit_id, digest, encoded,
+from provenance import (CORE_SUITES, SOLVER_OPTIONS, candidate_settings, commit_id, digest, encoded,
                         output, require)
 
-SUITES = ("standard", "smoke", "large", "scaling")
+SUITES = CORE_SUITES
 FOCUS = {
     "smoke": r"pfaff|pfupdate|matrix|spin|projection|/qp|green|grn|ham|sampl|backflow|lanczos|krylov|gc_|dimer|readdef|vmcmake|vmccal|gauleg|legendre",
     "large": r"pfaff|pfupdate|matrix|/sr|stcopt|stoch|sampl|vmcmake|vmccal|memory|workspace|slater|deriv|storage|woodbury",

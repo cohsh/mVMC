@@ -3,6 +3,8 @@ import json
 import math
 import re
 
+from provenance import PUBLIC_SUITES
+
 UNKNOWN = "unknown"
 
 
@@ -154,7 +156,7 @@ INPUT = dict(sites=positive, electrons=count, parameters=count, projections=posi
              sr=one_of("direct", "cg", "off"), seeds=[positive], input_ids=[ID],
              trial_state=ID, placement=PLACEMENT)
 DIFFERENCE = dict(quantity=one_of("moments", "energies", "parameters", "green", "density",
-                                  "spin", "dimer", "lanczos"), maximum=nonnegative)
+                                  "spin", "dimer", "lanczos", "cisajs", "cisajscktalt"), maximum=nonnegative)
 EXACT = dict(ground=finite, trial=finite, variational_gap=finite,
              identity_residual=nonnegative, measured_minus_trial=finite)
 
@@ -175,9 +177,9 @@ def record_schema(cases, revisions, dependencies, schema=1):
     return dict(schema=lambda x: type(x) is int and x in (1, 2) and x == schema,
                 date=matches(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]"),
                 finished_utc=matches(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z"),
-                version=VERSION, suite=one_of("standard", "large", "smoke", "scaling"),
+                version=VERSION, suite=one_of(*PUBLIC_SUITES),
                 reference=one_of("upstream", "stable", "before"),
                 recipe=ID, engine=ID, environment=ENVIRONMENT_ID, base=build, candidate=build,
-                method=one_of("paired-alternating-wait4"), warmups=positive, repetitions=positive,
+                method=one_of("paired-alternating-wait4", "paired-concurrent-seeds-wait4"), warmups=positive, repetitions=positive,
                 wall_budget=seconds, memory_budget=seconds, atol=nonnegative, rtol=nonnegative,
                 rows=[row], **variant)

@@ -178,7 +178,11 @@ class Journal:
         return False
 
     def commit(self, pair, paths):
-        pair["artifacts"] = {arm: tree_digest(work) for arm, work in zip(pair["order"], paths)}
+        entries = pair.get("replicas", [pair])
+        require(len(paths) == len(entries) * len(entries[0]["order"]), "Missing trial paths")
+        for i, entry in enumerate(entries):
+            entry["artifacts"] = {arm: tree_digest(work) for arm, work in
+                                  zip(entry["order"], paths[i::len(entries)])}
         # Comparing canonical bytes handles integer timer keys, ordered arm
         # tuples and JSON lists without a second parser for trial records.
         line = (encoded(pair) + "\n").encode("utf-8")
