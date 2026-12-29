@@ -91,13 +91,15 @@ static inline HamiltonianNBodyWork hamiltonianNBodyWork(int maxOrder, int needRe
   return w;
 }
 
-#define MVMC_HAMILTONIAN_FINISH(total, energy, green, w, ...) do { \
-    _Pragma("omp for schedule(dynamic) nowait")                         \
-    for (int idx = 0; idx < NNBodyInterAll; ++idx) {                    \
+#define MVMC_HAMILTONIAN_NBODY(threaded, energy, green, w, ...) \
+    MVMC_HAMILTONIAN_TERMS(threaded, NNBodyInterAll, "omp for schedule(dynamic) nowait", \
       const int count = hamiltonianNBodyIndices(idx, w.rsi, w.rsj);      \
       const double complex value = green(count, w.rsi, w.rsj, __VA_ARGS__, w.work); \
       energy += ParaNBodyInterAll[idx] * value;                         \
-    }                                                                   \
+    )
+
+#define MVMC_HAMILTONIAN_FINISH(total, energy, green, w, ...) do { \
+    MVMC_HAMILTONIAN_NBODY(1, energy, green, w, __VA_ARGS__);             \
     _Pragma("omp master")                                               \
     { StopTimer(72); }                                                  \
     total += energy;                                                    \
@@ -131,10 +133,12 @@ static inline HamiltonianNBodyWork hamiltonianNBodyWork(int maxOrder, int needRe
     energy += ParaInterAll[idx] * green(r[0],r[2],r[4],r[6],r[3],r[7],__VA_ARGS__); \
   )
 
-#define MVMC_FIXED_TWO_BODY(energy, scalar, green, ...) do {                 \
-    MVMC_HAMILTONIAN_PAIRS(1, energy, scalar, green, __VA_ARGS__);           \
-    MVMC_FIXED_INTERALL(1, energy, green, __VA_ARGS__);                      \
+#define MVMC_FIXED_TWO_BODY_TERMS(threaded, energy, scalar, green, ...) do { \
+    MVMC_HAMILTONIAN_PAIRS(threaded, energy, scalar, green, __VA_ARGS__);    \
+    MVMC_FIXED_INTERALL(threaded, energy, green, __VA_ARGS__);               \
   } while (0)
+
+#define MVMC_FIXED_TWO_BODY(...) MVMC_FIXED_TWO_BODY_TERMS(1, __VA_ARGS__)
 
 /* The spin-changing case requires the second spin index. Keep the
  * accumulator and Green function return type of the calling path. */
