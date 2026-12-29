@@ -3,6 +3,7 @@
 This unofficial fork builds on the C solver in [mVMC 1.5.0](https://github.com/issp-center-dev/mVMC/tree/fbe4d1daeb152874e498d52a53259f3c6c0b290c).
 The original methods and software are the work of the upstream mVMC developers.
 
+- For fixed real states, [`green-products`](benchmarks/README.md#all-site-spin-correlations) reuses matrix products across two-body Green functions. Measuring all spin pairs on an [8×8 Heisenberg lattice](docs/data/2026-12-29-spin-correlations-238551a6db762fae.json) took 9.27 s versus 121.35 s upstream (13.09×). Both runs met the energy and staggered structure factor precision targets with 12 concurrent chains. [Enabling this option alone](docs/data/2026-12-29-spin-correlations-4cd269ab3da31ab7.json) gave 2.33× on the same fork binary.
 - Real stochastic reconfiguration (SR) uses real moments throughout matrix assembly, reducing [workspace memory](src/mVMC/setmemory.c). See the [fixed-work comparison](BENCHMARKS.md).
 - For balanced antiparallel pairs, [optional spin compression](benchmarks/README.md#discrete-spin-projection) preserves the input quadrature moments.
 - [Streaming](benchmarks/README.md#streaming-diagnostics) keeps two configurations in unblocked serial real calculations. For fixed states, `checked-fixed` can refine a sampled inverse and check the signed Pfaffian before reuse. In the [8×8 Hubbard comparison](docs/data/2026-12-28-large-ad3b2632dc45a3fb.json), the fork with this option took 0.706 s versus 1.272 s upstream for the same work. See also the [default run](docs/data/2026-12-28-large-a015541fafb65927.json).

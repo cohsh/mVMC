@@ -24,7 +24,7 @@ Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). [Repositor
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Standard 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [3296fb8323](https://github.com/cohsh/mVMC/commit/3296fb832350e06cae8d5c5a14e702f7efa79007) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](data/2026-12-29-standard-bdc3706d02933544.json)
+**Standard 2.0.0** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [78596335d8](https://github.com/cohsh/mVMC/commit/78596335d88135ae50c23f3c2c849c7cdd86aa00) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](data/2026-12-29-standard-e8364b54261ef5d8.json)
 
 <div class="timing"><svg xmlns="http://www.w3.org/2000/svg" role="img" width="819" height="336" viewBox="0 0 819 336">
 <title>Fixed work in seconds on equal logarithmic axes</title>
@@ -65,58 +65,58 @@ Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). [Repositor
 <text x="338.00" y="55.22" text-anchor="start">5×</text>
 <line x1="118.38" y1="280.00" x2="332.00" y2="66.38" stroke="#555" stroke-dasharray="1 3"/>
 <text x="338.00" y="70.38" text-anchor="start">10×</text>
-<line x1="288.34" y1="68.24" x2="288.34" y2="55.24" stroke="#777" stroke-dasharray="none"/>
-<text x="288.34" y="59.24" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">1</text>
-<circle cx="288.34" cy="68.24" r="3.5"><title>Hubbard 4×2 optimization (direct SR) 1.480×</title></circle>
+<line x1="288.32" y1="67.80" x2="288.32" y2="54.80" stroke="#777" stroke-dasharray="none"/>
+<text x="288.32" y="58.80" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">1</text>
+<circle cx="288.32" cy="67.80" r="3.5"><title>Hubbard 4×2 optimization (direct SR) 1.449×</title></circle>
 <text x="399.00" y="43.00" text-anchor="end">1</text>
 <text x="412.00" y="43.00" text-anchor="start">Hubbard 4×2 optimization (direct SR)</text>
-<text x="811.00" y="43.00" text-anchor="end">1.480×</text>
-<line x1="207.39" y1="190.92" x2="207.39" y2="177.92" stroke="#777" stroke-dasharray="none"/>
-<text x="207.39" y="181.92" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">2</text>
-<circle cx="207.39" cy="190.92" r="3.5"><title>Hubbard 6×6 direct SR 9.967×</title></circle>
+<text x="811.00" y="43.00" text-anchor="end">1.449×</text>
+<line x1="210.50" y1="161.55" x2="210.50" y2="148.55" stroke="#777" stroke-dasharray="none"/>
+<text x="210.50" y="152.55" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">2</text>
+<circle cx="210.50" cy="161.55" r="3.5"><title>Hubbard 6×6 direct SR 3.002×</title></circle>
 <text x="399.00" y="66.00" text-anchor="end">2</text>
 <text x="412.00" y="66.00" text-anchor="start">Hubbard 6×6 direct SR</text>
-<text x="811.00" y="66.00" text-anchor="end">9.967×</text>
-<line x1="176.12" y1="175.41" x2="176.12" y2="162.41" stroke="#777" stroke-dasharray="none"/>
-<text x="176.12" y="166.41" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">3</text>
-<circle cx="176.12" cy="175.41" r="3.5"><title>Hubbard 6×6 SR-CG 1.175×</title></circle>
+<text x="811.00" y="66.00" text-anchor="end">3.002×</text>
+<line x1="177.63" y1="173.79" x2="177.63" y2="160.79" stroke="#777" stroke-dasharray="none"/>
+<text x="177.63" y="164.79" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">3</text>
+<circle cx="177.63" cy="173.79" r="3.5"><title>Hubbard 6×6 SR-CG 1.169×</title></circle>
 <text x="399.00" y="89.00" text-anchor="end">3</text>
 <text x="412.00" y="89.00" text-anchor="start">Hubbard 6×6 SR-CG</text>
-<text x="811.00" y="89.00" text-anchor="end">1.175×</text>
-<line x1="233.15" y1="115.60" x2="233.15" y2="102.60" stroke="#777" stroke-dasharray="none"/>
-<text x="233.15" y="106.60" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">4</text>
-<circle cx="233.15" cy="115.60" r="3.5"><title>Hubbard 4×2 fixed state 1.035×</title></circle>
+<text x="811.00" y="89.00" text-anchor="end">1.169×</text>
+<line x1="243.21" y1="105.28" x2="243.21" y2="92.28" stroke="#777" stroke-dasharray="none"/>
+<text x="243.21" y="96.28" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">4</text>
+<circle cx="243.21" cy="105.28" r="3.5"><title>Hubbard 4×2 fixed state 1.023×</title></circle>
 <text x="399.00" y="112.00" text-anchor="end">4</text>
 <text x="412.00" y="112.00" text-anchor="start">Hubbard 4×2 fixed state</text>
-<text x="811.00" y="112.00" text-anchor="end">1.035×</text>
-<line x1="122.81" y1="224.49" x2="122.81" y2="237.49" stroke="#777" stroke-dasharray="none"/>
-<text x="122.81" y="241.49" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">5</text>
-<circle cx="122.81" cy="224.49" r="3.5"><title>Hubbard 4×2 input 0.969×</title></circle>
+<text x="811.00" y="112.00" text-anchor="end">1.023×</text>
+<line x1="124.33" y1="224.79" x2="124.33" y2="237.79" stroke="#777" stroke-dasharray="none"/>
+<text x="124.33" y="241.79" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">5</text>
+<circle cx="124.33" cy="224.79" r="3.5"><title>Hubbard 4×2 input 1.052×</title></circle>
 <text x="399.00" y="135.00" text-anchor="end">5</text>
 <text x="412.00" y="135.00" text-anchor="start">Hubbard 4×2 input</text>
-<text x="811.00" y="135.00" text-anchor="end">0.969×</text>
-<line x1="133.27" y1="214.92" x2="133.27" y2="201.92" stroke="#777" stroke-dasharray="none"/>
-<text x="133.27" y="205.92" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">6</text>
-<circle cx="133.27" cy="214.92" r="3.5"><title>Hubbard 6×6 input 1.009×</title></circle>
+<text x="811.00" y="135.00" text-anchor="end">1.052×</text>
+<line x1="135.85" y1="207.50" x2="135.85" y2="194.50" stroke="#777" stroke-dasharray="none"/>
+<text x="135.85" y="198.50" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">6</text>
+<circle cx="135.85" cy="207.50" r="3.5"><title>Hubbard 6×6 input 0.808×</title></circle>
 <text x="399.00" y="158.00" text-anchor="end">6</text>
 <text x="412.00" y="158.00" text-anchor="start">Hubbard 6×6 input</text>
-<text x="811.00" y="158.00" text-anchor="end">1.009×</text>
+<text x="811.00" y="158.00" text-anchor="end">0.808×</text>
 <text x="412.00" y="20.00" text-anchor="start">Fixed work</text>
 <text x="811.00" y="20.00" text-anchor="end">Speedup</text>
 </svg></div>
 
 | Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| Hubbard 4×2 optimization (direct SR) | 1.480× | 17.925 | 12.111 | 21.67 | 18.66 | +13.9% | 0 | 500 × 1000 | 1 × 1 | Convergence open |
-| Hubbard 6×6 direct SR | 9.967× | 0.44323 | 0.044469 | 310.02 | 22.53 | +92.7% | 4.7294e-11 | 3 × 32 | 1 × 1 | Convergence open |
-| Hubbard 6×6 SR-CG | 1.175× | 0.10619 | 0.090351 | 21.43 | 20.32 | +5.2% | 0 | 3 × 32 | 1 × 1 | Convergence open |
-| Hubbard 4×2 fixed state | 1.035× | 1.4391 | 1.3904 | 19.89 | 17.48 | +12.1% | 6.5309e-14 | 12 × 32 × 32 | 1 × 1 | Precision open |
-| Hubbard 4×2 input | 0.969× | 0.0092875 | 0.0095888 | 12.69 | 12.68 | +0.1% | Identical | 1 input | 1 × 1 | Within budget |
-| Hubbard 6×6 input | 1.009× | 0.01498 | 0.014851 | 12.64 | 12.64 | +0.0% | Identical | 1 input | 1 × 1 | Within budget |
+| Hubbard 4×2 optimization (direct SR) | 1.449× | 17.91 | 12.357 | 21.30 | 18.60 | +12.7% | 0 | 500 × 1000 | 1 × 1 | Convergence open |
+| Hubbard 6×6 direct SR | 3.002× | 0.51108 | 0.17022 | 308.67 | 72.50 | +76.5% | 0 | 3 × 32 | 1 × 1 | Convergence open |
+| Hubbard 6×6 SR-CG | 1.169× | 0.11375 | 0.097307 | 21.48 | 20.36 | +5.2% | 0 | 3 × 32 | 1 × 1 | Convergence open |
+| Hubbard 4×2 fixed state | 1.023× | 2.279 | 2.2284 | 19.94 | 17.53 | +12.1% | 6.5309e-14 | 12 × 32 × 32 | 1 × 1 | Precision open |
+| Hubbard 4×2 input | 1.052× | 0.0099535 | 0.0094592 | 12.61 | 12.60 | +0.1% | Identical | 1 input | 1 × 1 | Inconclusive |
+| Hubbard 6×6 input | 0.808× | 0.016854 | 0.020848 | 12.75 | 12.66 | +0.7% | Identical | 1 input | 1 × 1 | Inconclusive |
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Large 2.0.0** · Requested on fork **sr-auto-direct** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [3296fb8323](https://github.com/cohsh/mVMC/commit/3296fb832350e06cae8d5c5a14e702f7efa79007) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](data/2026-12-29-large-4eb985d14db1ecf4.json)
+**Large 2.0.0** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [78596335d8](https://github.com/cohsh/mVMC/commit/78596335d88135ae50c23f3c2c849c7cdd86aa00) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](data/2026-12-29-large-e3f04491533b427f.json)
 
 <div class="timing"><svg xmlns="http://www.w3.org/2000/svg" role="img" width="768" height="336" viewBox="0 0 768 336">
 <title>Fixed work in seconds on equal logarithmic axes</title>
@@ -149,49 +149,114 @@ Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). [Repositor
 <text x="338.00" y="76.95" text-anchor="start">5×</text>
 <line x1="149.48" y1="280.00" x2="332.00" y2="97.48" stroke="#555" stroke-dasharray="1 3"/>
 <text x="338.00" y="101.48" text-anchor="start">10×</text>
-<line x1="296.70" y1="158.80" x2="296.70" y2="145.80" stroke="#777" stroke-dasharray="none"/>
-<text x="296.70" y="149.80" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">1</text>
-<circle cx="296.70" cy="158.80" r="3.5"><title>Hubbard 8×8 direct SR 20.862×</title></circle>
+<line x1="305.60" y1="77.19" x2="305.60" y2="64.19" stroke="#777" stroke-dasharray="none"/>
+<text x="305.60" y="68.19" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">1</text>
+<circle cx="305.60" cy="77.19" r="3.5"><title>Hubbard 8×8 direct SR 2.673×</title></circle>
 <text x="399.00" y="43.00" text-anchor="end">1</text>
 <text x="412.00" y="43.00" text-anchor="start">Hubbard 8×8 direct SR</text>
-<text x="760.00" y="43.00" text-anchor="end">20.862×</text>
-<line x1="279.06" y1="80.08" x2="279.06" y2="67.08" stroke="#777" stroke-dasharray="none"/>
-<text x="279.06" y="71.08" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">2</text>
-<circle cx="279.06" cy="80.08" r="3.5"><title>Hubbard 8×8 SR-CG 1.370×</title></circle>
+<text x="760.00" y="43.00" text-anchor="end">2.673×</text>
+<line x1="277.66" y1="80.88" x2="277.66" y2="67.88" stroke="#777" stroke-dasharray="none"/>
+<text x="277.66" y="71.88" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">2</text>
+<circle cx="277.66" cy="80.88" r="3.5"><title>Hubbard 8×8 SR-CG 1.347×</title></circle>
 <text x="399.00" y="66.00" text-anchor="end">2</text>
 <text x="412.00" y="66.00" text-anchor="start">Hubbard 8×8 SR-CG</text>
-<text x="760.00" y="66.00" text-anchor="end">1.370×</text>
-<line x1="249.27" y1="116.16" x2="249.27" y2="103.16" stroke="#777" stroke-dasharray="none"/>
-<text x="249.27" y="107.16" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">3</text>
-<circle cx="249.27" cy="116.16" r="3.5"><title>Hubbard 8×8 fixed state 1.636×</title></circle>
+<text x="760.00" y="66.00" text-anchor="end">1.347×</text>
+<line x1="249.67" y1="114.86" x2="249.67" y2="101.86" stroke="#777" stroke-dasharray="none"/>
+<text x="249.67" y="105.86" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">3</text>
+<circle cx="249.67" cy="114.86" r="3.5"><title>Hubbard 8×8 fixed state 1.595×</title></circle>
 <text x="399.00" y="89.00" text-anchor="end">3</text>
 <text x="412.00" y="89.00" text-anchor="start">Hubbard 8×8 fixed state</text>
-<text x="760.00" y="89.00" text-anchor="end">1.636×</text>
-<line x1="123.18" y1="224.99" x2="123.18" y2="211.99" stroke="#777" stroke-dasharray="none"/>
-<text x="123.18" y="215.99" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">4</text>
-<circle cx="123.18" cy="224.99" r="3.5"><title>Hubbard 8×8 input 1.005×</title></circle>
+<text x="760.00" y="89.00" text-anchor="end">1.595×</text>
+<line x1="122.73" y1="225.23" x2="122.73" y2="212.23" stroke="#777" stroke-dasharray="none"/>
+<text x="122.73" y="216.23" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">4</text>
+<circle cx="122.73" cy="225.23" r="3.5"><title>Hubbard 8×8 input 0.999×</title></circle>
 <text x="399.00" y="112.00" text-anchor="end">4</text>
 <text x="412.00" y="112.00" text-anchor="start">Hubbard 8×8 input</text>
-<text x="760.00" y="112.00" text-anchor="end">1.005×</text>
+<text x="760.00" y="112.00" text-anchor="end">0.999×</text>
 <text x="412.00" y="20.00" text-anchor="start">Fixed work</text>
 <text x="760.00" y="20.00" text-anchor="end">Speedup</text>
 </svg></div>
 
 | Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| Hubbard 8×8 direct SR | 20.862× | 4.8618 | 0.23305 | 2809.59 | 41.37 | +98.5% | 4.9477e-10 | 3 × 128 | 1 × 1 | Convergence open |
-| Hubbard 8×8 SR-CG | 1.370× | 2.9531 | 2.1558 | 35.28 | 34.01 | +3.6% | 0 | 3 × 128 | 1 × 1 | Convergence open |
-| Hubbard 8×8 fixed state | 1.636× | 1.2724 | 0.77754 | 28.86 | 27.54 | +4.6% | 0 | 1 × 2 × 512 | 1 × 1 | Within budget |
-| Hubbard 8×8 input | 1.005× | 0.036073 | 0.035899 | 12.81 | 12.70 | +0.8% | Identical | 1 input | 1 × 1 | Within budget |
+| Hubbard 8×8 direct SR | 2.673× | 6.251 | 2.3387 | 2808.49 | 478.59 | +83.0% | 0 | 3 × 128 | 1 × 1 | Convergence open |
+| Hubbard 8×8 SR-CG | 1.347× | 2.8382 | 2.1073 | 35.49 | 34.06 | +4.0% | 0 | 3 × 128 | 1 × 1 | Convergence open |
+| Hubbard 8×8 fixed state | 1.595× | 1.2869 | 0.80669 | 28.79 | 28.28 | +1.8% | 0 | 1 × 2 × 512 | 1 × 1 | Within budget |
+| Hubbard 8×8 input | 0.999× | 0.035623 | 0.035659 | 12.74 | 12.64 | +0.8% | Identical | 1 input | 1 × 1 | Within budget |
+
+2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF · All site pairs, 64 momenta. Elapsed time for 12 concurrent chains on distinct cores. Layout and peak RSS are per process.
+
+**Spin-Correlations 2.0.0** · Requested on fork **green-products** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [78596335d8](https://github.com/cohsh/mVMC/commit/78596335d88135ae50c23f3c2c849c7cdd86aa00) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](data/2026-12-29-spin-correlations-238551a6db762fae.json)
+
+<div class="timing"><svg xmlns="http://www.w3.org/2000/svg" role="img" width="768" height="336" viewBox="0 0 768 336">
+<title>Fixed work in seconds on equal logarithmic axes</title>
+<desc>Below the diagonal the fork is faster. Numbers identify table rows. Only comparable fixed-work times are plotted.</desc>
+<line x1="74.05" y1="16.00" x2="74.05" y2="280.00" stroke="#ccc" stroke-dasharray="none"/>
+<line x1="68.00" y1="273.95" x2="332.00" y2="273.95" stroke="#ccc" stroke-dasharray="none"/>
+<text x="74.05" y="298.00" text-anchor="middle">0.01</text>
+<text x="61.00" y="277.95" text-anchor="end">0.01</text>
+<line x1="124.43" y1="16.00" x2="124.43" y2="280.00" stroke="#ccc" stroke-dasharray="none"/>
+<line x1="68.00" y1="223.57" x2="332.00" y2="223.57" stroke="#ccc" stroke-dasharray="none"/>
+<text x="124.43" y="298.00" text-anchor="middle">0.1</text>
+<text x="61.00" y="227.57" text-anchor="end">0.1</text>
+<line x1="174.81" y1="16.00" x2="174.81" y2="280.00" stroke="#ccc" stroke-dasharray="none"/>
+<line x1="68.00" y1="173.19" x2="332.00" y2="173.19" stroke="#ccc" stroke-dasharray="none"/>
+<text x="174.81" y="298.00" text-anchor="middle">1</text>
+<text x="61.00" y="177.19" text-anchor="end">1</text>
+<line x1="225.19" y1="16.00" x2="225.19" y2="280.00" stroke="#ccc" stroke-dasharray="none"/>
+<line x1="68.00" y1="122.81" x2="332.00" y2="122.81" stroke="#ccc" stroke-dasharray="none"/>
+<text x="225.19" y="298.00" text-anchor="middle">10</text>
+<text x="61.00" y="126.81" text-anchor="end">10</text>
+<line x1="275.57" y1="16.00" x2="275.57" y2="280.00" stroke="#ccc" stroke-dasharray="none"/>
+<line x1="68.00" y1="72.43" x2="332.00" y2="72.43" stroke="#ccc" stroke-dasharray="none"/>
+<text x="275.57" y="298.00" text-anchor="middle">100</text>
+<text x="61.00" y="76.43" text-anchor="end">100</text>
+<line x1="325.95" y1="16.00" x2="325.95" y2="280.00" stroke="#ccc" stroke-dasharray="none"/>
+<line x1="68.00" y1="22.05" x2="332.00" y2="22.05" stroke="#ccc" stroke-dasharray="none"/>
+<text x="325.95" y="298.00" text-anchor="middle">1000</text>
+<text x="61.00" y="26.05" text-anchor="end">1000</text>
+<line x1="68.00" y1="16.00" x2="68.00" y2="280.00" stroke="black" stroke-dasharray="none"/>
+<line x1="68.00" y1="280.00" x2="332.00" y2="280.00" stroke="black" stroke-dasharray="none"/>
+<text x="200.00" y="323.00" text-anchor="middle">Upstream mVMC 1.5.0 (s)</text>
+<text x="14.00" y="148.00" text-anchor="middle" transform="rotate(-90 14 148)">Fork (s)</text>
+<line x1="68.00" y1="280.00" x2="332.00" y2="16.00" stroke="#555" stroke-dasharray="none"/>
+<text x="338.00" y="20.00" text-anchor="start">1×</text>
+<line x1="83.17" y1="280.00" x2="332.00" y2="31.17" stroke="#555" stroke-dasharray="6 3"/>
+<text x="338.00" y="35.17" text-anchor="start">2×</text>
+<line x1="103.22" y1="280.00" x2="332.00" y2="51.22" stroke="#555" stroke-dasharray="3 3"/>
+<text x="338.00" y="55.22" text-anchor="start">5×</text>
+<line x1="118.38" y1="280.00" x2="332.00" y2="66.38" stroke="#555" stroke-dasharray="1 3"/>
+<text x="338.00" y="70.38" text-anchor="start">10×</text>
+<line x1="279.81" y1="124.47" x2="279.81" y2="111.47" stroke="#777" stroke-dasharray="none"/>
+<text x="279.81" y="115.47" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">1</text>
+<circle cx="279.81" cy="124.47" r="3.5"><title>Heisenberg-8×8 fixed state 13.092×</title></circle>
+<text x="399.00" y="43.00" text-anchor="end">1</text>
+<text x="412.00" y="43.00" text-anchor="start">Heisenberg-8×8 fixed state</text>
+<text x="760.00" y="43.00" text-anchor="end">13.092×</text>
+<line x1="99.01" y1="248.70" x2="99.01" y2="235.70" stroke="#777" stroke-dasharray="none"/>
+<text x="99.01" y="239.70" text-anchor="middle" stroke="white" stroke-width="3" paint-order="stroke">2</text>
+<circle cx="99.01" cy="248.70" r="3.5"><title>Heisenberg-8×8 input 0.987×</title></circle>
+<text x="399.00" y="66.00" text-anchor="end">2</text>
+<text x="412.00" y="66.00" text-anchor="start">Heisenberg-8×8 input</text>
+<text x="760.00" y="66.00" text-anchor="end">0.987×</text>
+<text x="412.00" y="20.00" text-anchor="start">Fixed work</text>
+<text x="760.00" y="20.00" text-anchor="end">Speedup</text>
+</svg></div>
+
+| Case | Speedup | Upstream s | Fork s | Upstream MiB | Fork MiB | RSS saved | Max abs. Δ | Work | MPI × OMP | Decision |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---|
+| Heisenberg-8×8 fixed state | 13.092× | 121.35 | 9.2684 | 25.45 | 24.94 | +2.0% | 1.9326e-11 | 12 × 64 × 32 | 1 × 1 | Within budget |
+| Heisenberg-8×8 input | 0.987× | 0.031299 | 0.031714 | 12.70 | 12.71 | -0.0% | Identical | 1 input | 1 × 1 | Within budget |
 
 [Experimental options](https://github.com/cohsh/mVMC/blob/develop/benchmarks/README.md#isolate-an-experimental-algorithm) apply only to eligible cases. Unmarked tables use defaults. Coverage counts default runs only.
 
-Upstream coverage for [3296fb8323](https://github.com/cohsh/mVMC/commit/3296fb832350e06cae8d5c5a14e702f7efa79007) — smoke (not measured), scaling (not measured).
+Upstream coverage for [78596335d8](https://github.com/cohsh/mVMC/commit/78596335d88135ae50c23f3c2c849c7cdd86aa00) — smoke (not measured), scaling (not measured).
 
 Work is steps × samples for SR, or seeds × bins × samples for measurements. MPI × OMP gives requested processes × threads. Times are alternating-run medians. Speedup compares the two times in the same row. RSS is the peak per process or the largest rank peak. A reported Δ means the paired outputs met the numerical tolerances. Fixed SR steps do not establish convergence. See [time to precision](https://github.com/cohsh/mVMC/blob/develop/BENCHMARKS.md#time-to-precision) for independent replicas.
 
 ## Key changes from upstream
 
+- For fixed real states, [`green-products`](https://github.com/cohsh/mVMC/blob/develop/benchmarks/README.md#all-site-spin-correlations) reuses matrix products across two-body Green functions. Measuring all spin pairs on an [8×8 Heisenberg lattice](data/2026-12-29-spin-correlations-238551a6db762fae.json) took 9.27 s versus 121.35 s upstream (13.09×). Both runs met the energy and staggered structure factor precision targets with 12 concurrent chains. [Enabling this option alone](data/2026-12-29-spin-correlations-4cd269ab3da31ab7.json) gave 2.33× on the same fork binary.
 - Real stochastic reconfiguration (SR) uses real moments throughout matrix assembly, reducing [workspace memory](https://github.com/cohsh/mVMC/blob/develop/src/mVMC/setmemory.c). See the [fixed-work comparison](https://github.com/cohsh/mVMC/blob/develop/BENCHMARKS.md).
 - For balanced antiparallel pairs, [optional spin compression](https://github.com/cohsh/mVMC/blob/develop/benchmarks/README.md#discrete-spin-projection) preserves the input quadrature moments.
 - [Streaming](https://github.com/cohsh/mVMC/blob/develop/benchmarks/README.md#streaming-diagnostics) keeps two configurations in unblocked serial real calculations. For fixed states, `checked-fixed` can refine a sampled inverse and check the signed Pfaffian before reuse. In the [8×8 Hubbard comparison](data/2026-12-28-large-ad3b2632dc45a3fb.json), the fork with this option took 0.706 s versus 1.272 s upstream for the same work. See also the [default run](data/2026-12-28-large-a015541fafb65927.json).

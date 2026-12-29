@@ -565,6 +565,12 @@ the total energy and $S(\pi,\pi)$. The energy target scales with site count.
 The spin target uses the per-site convention above. Only the first scored
 round contributes independent data.
 
+Use the measured ensemble times for comparisons at matched precision.
+The variance-based projections ignore the minimum cost of launching and
+equilibrating 12 concurrent chains. They cannot predict a stopping time
+for this layout. Computing the structure factors from the solver output
+and checking the sum rules take place outside the timed interval.
+
 The [batched kernel](../src/mVMC/include/fixed_green_products.h) collects
 the unoccupied Slater rows as columns of $V$ on the original occupied list.
 For each projection with inverse $X$, it forms $XV$, $X^T V$ and
