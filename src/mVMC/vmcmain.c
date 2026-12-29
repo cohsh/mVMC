@@ -1220,8 +1220,13 @@ static void updateTrialOrbitals(void) {
   else UpdateSlaterElm_fcmp();
 }
 
+static size_t orbitalEntries(void) {
+  /* SetMemory has already checked this product. */
+  return (size_t)NQPFull * Nsite2 * Nsite2;
+}
+
 static void prepareRealOrbitals(void) {
-  const size_t count = (size_t)NQPFull * Nsite2 * Nsite2;
+  const size_t count = orbitalEntries();
 #pragma omp parallel for
   for (size_t i = 0; i < count; ++i) SlaterElm_real[i] = creal(SlaterElm[i]);
 }
@@ -1240,7 +1245,7 @@ static void sampleAndMeasure(MPI_Comm parent, MPI_Comm child, int rank, int step
 #endif
   if (real) {
     StartTimer(69);
-    prepareRealOrbitals();
+    if (!ordinaryRealCanonical(1) || step == 0) prepareRealOrbitals();
     if (iFlgOrbitalGeneral || NProjBF) {
       const size_t count = realInverseEntries();
 #pragma omp parallel for
@@ -1447,6 +1452,32 @@ static char *fixedParameterText(void) {
 }
 
 /*-- VMC Physical Quantity Calculation --*/
+/* A complex variational space may produce an exactly real checkpoint.
+ * Inspect the synchronized state and the assembled orbitals before the
+ * first bin. The selected kernels own their buffers until FreeMemory.
+ * Never round small imaginary parts away or drop complex-only terms. */
+static void selectFixedArithmetic(MPI_Comm parent) {
+#ifdef _pf_block_update
+  /* The default delay width depends on the arithmetic. */
+  (void)parent;
+#else
+  if (!AllComplexFlag || !ordinaryCanonical(1) || NNBodyInterAll || FlagLsExplicit ||
+      !mvmcOptionEnabled("MVMC_FIXED_REAL")) return;
+  int size;
+  MPI_Comm_size(parent, &size);
+  if (size != 1 || !finiteRealArray(Para, NPara) ||
+      !finiteRealArray(ParaQPTrans, NMPTrans) ||
+      !finiteRealArray(QPFullWeight, NQPFull) ||
+      !finiteRealArray(ParaTransfer, NTransfer) ||
+      !finiteRealArray(ParaInterAll, NInterAll) ||
+      !finiteRealArray(SlaterElm, orbitalEntries())) return;
+
+  allocateRealMatrices(orbitalEntries(), (size_t)(PfM - InvM));
+  AllComplexFlag = 0;
+  fprintf(stdout, "MVMC_FIXED_REAL selected real arithmetic for an exactly real state.\n");
+#endif
+}
+
 int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2) {
   int ismp;
   int correctedInfo;
@@ -1457,6 +1488,7 @@ int VMCPhysCal(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
   if(rank==0) fprintf(stdout, "Start: UpdateSlaterElm.\n");
   StartTimer(20);
   updateTrialOrbitals();
+  selectFixedArithmetic(comm_parent);
   StopTimer(20);
   if(rank==0) fprintf(stdout, "End  : UpdateSlaterElm.\n");
 

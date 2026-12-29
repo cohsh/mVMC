@@ -199,6 +199,8 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                     repeated = agree(first, values[arm], plan["policy"])
                     require(all(v["tolerance_fraction"] <= 1 for v in repeated.values()),
                             "Mismatch across repetitions, layouts or equivalent states")
+                if arm == "candidate" and "fixed-real" in options:
+                    data["fixed_real_selected"] = any("MVMC_FIXED_REAL selected" in log for log in logs)
                 if arm == "candidate" and mixing:
                     data["inversions"] = charge_inversions(work)
                     if "stream-fixed" in options or "checked-fixed" in options:

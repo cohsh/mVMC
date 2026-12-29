@@ -5,6 +5,8 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import numpy as np
+
 from regression import sr_visits
 from runtest_projected_dimer import (check_observables, check_records, check_update,
                                      dimer, projected_pairs, run_case)
@@ -55,6 +57,19 @@ def exercise(solver, directory, blocked):
     local = dimer.reference()[0]
     pairs = projected_pairs()
     fixed_visits(solver, directory, blocked, pairs, local)
+    # Keep complex initialization in every arm. Even a tiny imaginary
+    # component disqualifies an otherwise real checkpoint.
+    for factor in (1 + 0j, 1 + 1e-17j):
+        results = []
+        for enabled in (0, 1):
+            work = directory / f"real-checkpoint-{factor.imag}-{enabled}"
+            with patch.dict(os.environ, MVMC_FIXED_REAL=str(enabled)):
+                run_case(solver, work, pairs["mixed"] * factor, None)
+            results.append(check_observables(work, local))
+            selected = "MVMC_FIXED_REAL selected" in (work / "run.log").read_text()
+            if selected != (enabled and not blocked and not factor.imag):
+                raise AssertionError(work.name)
+        np.testing.assert_allclose(*results, atol=dimer.IDENTITY_TOLERANCE, rtol=0)
     buffered = {}
     for name, pair, cg in (("direct", pairs["regular"], 0),
                            ("accumulate", pairs["regular"], 0),

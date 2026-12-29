@@ -6,10 +6,14 @@
 
 #include "global.h"
 
-static inline int ordinaryRealCanonical(int mode) {
+static inline int ordinaryCanonical(int mode) {
   return NVMCCalMode == mode &&
-         !AllComplexFlag && !FlagGrandCanonical && !iFlgOrbitalGeneral &&
+         !FlagGrandCanonical && !iFlgOrbitalGeneral &&
          !NProjBF && !FlagRBM && !NLanczosMode && !FlagLanczosGuide && !reweight;
+}
+
+static inline int ordinaryRealCanonical(int mode) {
+  return !AllComplexFlag && ordinaryCanonical(mode);
 }
 
 static inline int ordinarySerialCanonical(int parentSize, int mode) {

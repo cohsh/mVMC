@@ -55,10 +55,7 @@ static int DirectGreenAllowed(const int *row, int pairs) {
 /* A real wave function may still use complex projection weights. Only
  * bypass the complex inverse when every consumer uses real proposals. */
 static int useRealDirectGreen(void) {
-  if (!ordinaryRealCanonical(1)) return 0;
-  for (int q = 0; q < NQPFull; ++q)
-    if (cimag(QPFullWeight[q]) != 0.0) return 0;
-  return 1;
+  return ordinaryRealCanonical(1) && finiteRealArray(QPFullWeight, NQPFull);
 }
 
 int CalculateGreenFunc(const double w, const double complex ip, int *eleIdx, int *eleCfg,

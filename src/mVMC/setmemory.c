@@ -516,6 +516,14 @@ static void bindRealInverse(double *matrix, size_t entries) {
   PfM_real = matrix + entries;
 }
 
+static void allocateRealMatrices(size_t slaterCount, size_t invMatrixCount) {
+  const size_t invCount = GCCheckedAddSize(invMatrixCount, NQPFull);
+  SlaterElm_real = (double *)GCCheckedMalloc(
+      GCCheckedMulSize(sizeof(double), slaterCount), "SlaterElm_real");
+  bindRealInverse(GCCheckedMalloc(GCCheckedMulSize(sizeof(double), invCount),
+                                  "InvM/PfM_real"), invMatrixCount);
+}
+
 void SetMemory(MPI_Comm comm, int rank, int size) {
   int i;
   int bfWorkIntCount;
@@ -642,13 +650,7 @@ void SetMemory(MPI_Comm comm, int rank, int size) {
   InvM = (double complex *)GCCheckedMalloc(
       GCCheckedMulSize(sizeof(double complex), invCount), "InvM/PfM");
   PfM = InvM + invMatrixCount;
-// for real TBC
-  if (AllComplexFlag == 0){
-    SlaterElm_real = (double *)GCCheckedMalloc(
-        GCCheckedMulSize(sizeof(double), slaterCount), "SlaterElm_real");
-    bindRealInverse(GCCheckedMalloc(GCCheckedMulSize(sizeof(double), invCount),
-                                    "InvM/PfM_real"), invMatrixCount);
-  }
+  if (!AllComplexFlag) allocateRealMatrices(slaterCount, invMatrixCount);
 
   /***** Quantum Projection *****/
   QPFullWeight = (double complex *)GCCheckedMalloc(
