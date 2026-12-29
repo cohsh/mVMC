@@ -63,17 +63,21 @@ def main():
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
-    for name, purpose in (("cuda-sr-gram", "Compare CPU and CUDA sample-space SR"),
+    for name, purpose in (("cuda-hops-bench", "Compare sampling and measurement hop products"),
+                          ("cuda-sr-gram", "Compare CPU and CUDA sample-space SR"),
                           ("cuda-sr-validate", "Compare library and fixed-order SR-CG products"),
                           ("cuda-sr-bench", "Pair separate CPU and GPU SR-CG processes")):
         device = actions.add_parser(name, help=purpose)
-        device.set_defaults(resume=False)
-        if name == "cuda-sr-gram":
+        device.set_defaults(resume=False, device_trial=True)
+        if name in ("cuda-sr-gram", "cuda-hops-bench"):
             device.add_argument("--size", type=int, required=True, choices=(8, 12, 16))
             device.add_argument("--samples", type=int, required=True, help="Samples per SR step")
             device.add_argument("--threads", type=int, required=True, help="OpenMP threads per process")
             device.add_argument("--blas-threads", type=int, required=True, help="Requested BLAS workers")
             device.set_defaults(diagonal=True)
+            if name == "cuda-hops-bench":
+                device.add_argument("--phase", choices=("sample", "measure", "both"), default="both")
+                device.add_argument("--control", choices=("native", "ordered"), default="native")
         else:
             device.add_argument("--size", type=int, required=True, choices=(6, 8, 12))
             device.add_argument("--diagonal", action="store_true", help="Use NSRCG=2 on both arms")
@@ -161,7 +165,7 @@ def main():
         print(encoded(coverage))
         return 0 if coverage["standard"] == "measured" else 2
     out = args.out = args.out.resolve()
-    if args.action in ("cuda-sr-bench", "cuda-sr-validate", "cuda-sr-gram"):
+    if getattr(args, "device_trial", False):
         from campaign import start
         if not args.resume:
             out.mkdir(mode=0o700, parents=True)

@@ -38,6 +38,9 @@ def selection(size, diagonal, *, gram=None):
         case["name"] = case["workload"] = f"hubbard-{size}x{size}-gram"
         plan["policy"]["blas_threads"] = gram.blas_threads
         plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
+        if hasattr(gram, "phase"):
+            plan["hops"] = dict(phase=gram.phase, control=gram.control)
+            case["name"] = case["workload"] = f"hubbard-{size}x{size}-hops"
     if size >= 12 or diagonal or gram:
         # Derived experiments must never stand in for a fixed CPU suite.
         plan.update(suite="cuda-sr", cases=[case])
@@ -49,7 +52,7 @@ def selection(size, diagonal, *, gram=None):
 def measure(args, out):
     build = args.build.resolve()
     plan = selection(args.size, args.diagonal,
-                     gram=args if args.action == "cuda-sr-gram" else None)
+                     gram=args if hasattr(args, "samples") else None)
     case, = plan["cases"]
     environments = {}
     system = hardware()
@@ -61,6 +64,12 @@ def measure(args, out):
                 started=datetime.now(timezone.utc).isoformat(),
                 ordinal=int(visible) if visible is not None else 0)
     validation = args.action == "cuda-sr-validate"
+    if plan.get("hops"):
+        options = cmake_fields(build, {"MVMC_CUDA_HOPS", "PFAFFIAN_BLOCKED"})
+        require(cmake_enabled(options.get("MVMC_CUDA_HOPS", "OFF")),
+                "Hop comparison requires MVMC_CUDA_HOPS=ON")
+        require(not cmake_enabled(options.get("PFAFFIAN_BLOCKED", "OFF")),
+                "Use immediate updates for the paired hop comparison")
     if validation:
         options = cmake_fields(build, {"MVMC_CUDA_ORDERED"})
         require(cmake_enabled(options.get("MVMC_CUDA_ORDERED", "OFF")),
@@ -202,6 +211,30 @@ def check_product_mode(case, trial):
                     "Unexpected GPU preconditioner or scalar type")
 
 
+def hop_steps(pair, run, steps):
+    """Require actual offload in every requested phase, including warmup."""
+    left, right = (pair[arm]["hops"] for arm in ARMS)
+    native = run["control"] == "native"
+    require((left["mode"] == "unreported") == native, "Unexpected hop control")
+    if right["mode"] == "unreported":
+        return 0
+    ok = [True] * steps
+    for phase in ("sample", "measure"):
+        requested = run["phase"] in ("both", phase)
+        backend = "device" if requested else "host"
+        require(len(right[phase]) == steps and (native or len(left[phase]) == steps),
+                "Incomplete hop comparison")
+        for i, row in enumerate(right[phase]):
+            if row[backend] != row["calls"] or (requested and not row["device"]):
+                ok[i] = False
+            if not native:
+                control = left[phase][i]
+                if control["host"] != control["calls"] or any(
+                        row[k] != control[k] for k in ("calls", "terms", "skipped")):
+                    ok[i] = False
+    return sum(ok)
+
+
 def summarize(plan, pairs):
     case, = plan["cases"]
     reasons = []
@@ -211,11 +244,19 @@ def summarize(plan, pairs):
         reasons.append(str(error))
     steps = case["fields"]["NSROptItrStep"]
     gram = plan.get("cuda_gram")
+    hops = plan.get("hops")
+    completed = 0
     for pair in pairs:
         if not pair["trajectory"]["matches"]:
             reasons.append("Different trajectories")
         if gram:
-            for arm, backend in (("base", "cpu"), ("candidate", "device")):
+            if hops:
+                count = hop_steps(pair, hops, steps)
+                if count != steps:
+                    reasons.append("Incomplete hop execution")
+                if pair["round"] >= 0:
+                    completed += count
+            for arm, backend in (("base", "cpu"), ("candidate", "cpu" if hops else "device")):
                 runs = pair[arm]["solver"].get("gram_steps", [])
                 if len(runs) != steps or any(
                         r.get("gram") != backend or r["method"] != "sample" or
@@ -250,6 +291,15 @@ def summarize(plan, pairs):
         attempts = [step for trial in trials for step in trial.get("steps", [])]
         key = "result"
     residuals = [s["residual"] for s in attempts if s.get(key) == "device"]
+    if hops:
+        complete = completed
+        for phase in ("sample", "measure"):
+            rows = [s for pair in scored for s in pair["candidate"]["hops"].get(phase, [])]
+            if rows:
+                totals = {k: sum(r[k] for r in rows)
+                          for k in ("calls", "device", "host", "fallback", "skipped", "terms")}
+                totals["max_workspace_bytes"] = max(r["workspace_bytes"] for r in rows)
+                candidate.setdefault("hops", {})[phase] = totals
     base["placement"] = case["placement"]
     candidate["placement"] = dict(case["placement"], gpu_count=1 if complete else "unknown",
                                   gpu_assignment=[0] if complete else [])
@@ -259,6 +309,9 @@ def summarize(plan, pairs):
                   max_device_residual=max(residuals, default=None),
                   reasons=sorted(set(reasons)), convergence="undetermined",
                   input_id=case["inputs"][0]["input_id"], revision=plan["build"]["revision"])
+    if hops:
+        result.update(hops=hops, outcomes=dict(completed=completed, incomplete=len(scored)*steps-completed))
+        del result["max_device_residual"]
     if not reasons:
         result["wall_ratio"], result["host_memory_reduction"] = ratios(base, candidate)
         timing = budget(base["wall"]["values"], candidate["wall"]["values"],

@@ -113,6 +113,32 @@ class Protocol(BenchmarkCase):
         pairs[-1]["candidate"]["solver"] = {}
         self.assertEqual(summarize(plan, pairs)["device_steps"], 15)
 
+    def test_hop_phases(self):
+        from device_cg import hop_steps
+        def record(mode):
+            data = dict(mode="MVMC_CUDA_HOPS")
+            for phase in ("sample", "measure"):
+                use_gpu = mode in ("both", phase)
+                row = dict(calls=3, host=0 if use_gpu else 3, fallback=0,
+                           device=3 if use_gpu else 0, terms=3, skipped=1)
+                data[phase] = [row]
+            return dict(hops=data)
+
+        for mode in ("sample", "measure", "both"):
+            pair = dict(base=record("cpu"), candidate=record(mode))
+            spec = dict(phase=mode, control="ordered")
+            self.assertEqual(hop_steps(pair, spec, 1), 1)
+            pair["base"]["hops"]["sample"][0]["terms"] += 1
+            self.assertEqual(hop_steps(pair, spec, 1), 0)
+            spec["control"] = "native"
+            with self.assertRaises(ValueError):
+                hop_steps(pair, spec, 1)
+            pair["base"]["hops"] = dict(mode="unreported")
+            self.assertEqual(hop_steps(pair, spec, 1), 1)
+            phase = "measure" if mode == "both" else mode
+            pair["candidate"]["hops"][phase][0].update(device=2, fallback=1)
+            self.assertEqual(hop_steps(pair, spec, 1), 0)
+
     def test_candidate_options(self):
         options = ["spin", "sr-auto"]
         self.assertEqual(candidate_settings(options),
