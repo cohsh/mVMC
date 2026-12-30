@@ -45,8 +45,11 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
                                        double *pf, double *scratch, int *pivots) {
   if (n < 2 || n % 2 || sites2 < n || sites2 % 2 ||
       (size_t)sites2 > SIZE_MAX / sizeof(double) / sites2 ||
-      !occupied || !slater || !inverse || !pf || !scratch || !pivots) return 0;
+      !occupied || !slater || !pf || !scratch || !pivots) return 0;
   const int m = n / 2, sites = sites2 / 2;
+  /* A candidate needs only its signed value. No division by a small
+   * final pivot or inverse construction is needed in that case. */
+  const int columns = inverse ? n : m;
   const size_t square = (size_t)m * m;
   double *a = scratch, *x = a + square, *original = x + square, *error = original + square;
   /* Give each warp a column and its lanes contiguous rows. This also
@@ -73,7 +76,7 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
                up[occupied[j]] == 0.0 && down[occupied[m+i]] == 0.0;
       if (i != j) valid &= occupied[i] != occupied[j] && occupied[m+i] != occupied[m+j];
       original[t] = a[t] = f;
-      x[t] = i == j;
+      if (inverse) x[t] = i == j;
     }
   }
   if (!CHAIN_ALL(valid)) return 0;
@@ -94,7 +97,7 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
 
     /* The retired column supplies the original elimination multipliers.
      * Never write it while another lane reads it. */
-    for (int j = k+1+CHAIN_LANE; j < n; j += CHAIN_WIDTH) {
+    for (int j = k+1+CHAIN_LANE; j < columns; j += CHAIN_WIDTH) {
       double *target = a + (size_t)j * m;
       const double value = target[row];
       target[row] = target[k];
@@ -102,7 +105,7 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
       valid &= isfinite(target[k]);
     }
     CHAIN_SYNC();
-    for (int j = k+1+first; j < n; j += stride) {
+    for (int j = k+1+first; j < columns; j += stride) {
       double *target = a + (size_t)j * m;
       const double factor = target[k];
       for (int i = lane; i < m; i += width) {
@@ -117,6 +120,21 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
   double candidate = 0.0;
   if (CHAIN_LANE == 0) candidate = BFStablePf_real(a, pivots, m);
   if (!CHAIN_ALL(valid)) return 0;
+
+  if (!inverse) {
+    /* A nonzero diagonal left by cancellation need not resolve a rank.
+     * Refer pivots within roundoff of the input column scale to the
+     * full host factorization. A uniformly small column is admissible. */
+    for (int j = CHAIN_LANE; j < m; j += CHAIN_WIDTH) {
+      const size_t offset = (size_t)j*m;
+      const double scale = pairColumnSum(original + offset, m);
+      valid &= fabs(a[offset+j]) > (m*DBL_EPSILON) * scale;
+    }
+    if (!CHAIN_ALL(valid)) return 0;
+    if (CHAIN_LANE == 0) *pf = candidate;
+    CHAIN_SYNC();
+    return isfinite(*pf) && fabs(*pf) >= DBL_MIN;
+  }
 
   /* Check the one-norm of F X - I before replacing the chain state.
    * Reuse the retired left block and the checked residuals for norms. */

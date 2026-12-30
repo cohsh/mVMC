@@ -77,6 +77,8 @@ static void spy_pf_z(int n,double complex *a,int ld,int *p,double complex *pf) {
 #define utu2pfa_d spy_pf_d
 #define utu2pfa_z spy_pf_z
 #include "../src/mVMC/matrix.c"
+#include "chain_lanes.h"
+#include "chain_refresh.h"
 
 #define CHECK(x,msg) do { if(!(x)) { \
   fprintf(stderr,"rank=%d n=%d fault=%d: %s (line %d)\n",rank_id,Nsize,fault,msg,__LINE__); ++failures; } } while(0)
@@ -349,6 +351,26 @@ static void run_case_phase(int n,int kind,int cx,int fsz,double scale,int expect
 static void run_case(int n,int kind,int cx,int fsz,double scale,int expect_ok) {
   run_case_phase(n,kind,cx,fsz,scale,expect_ok,cx?1+0.25*I:1);
 }
+static void check_value_only(void) {
+  /* The signed Pfaffian of [0 F; -F^T 0] for two pairs is -det(F).
+   * Distinguish an intrinsically small column from unresolved rank. */
+  const int occupied[4] = {0, 1, 2, 3};
+  double a[16] = {0}, scratch[16], pf = 0;
+  int pivots[4];
+  a[2] = 1; a[8] = -1;
+  a[7] = 0x1p-45; a[13] = -a[7];
+  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots) &&
+        pf == -a[7], "small but resolved column");
+  a[3] = a[6] = 1; a[12] = a[9] = -1;
+  a[7] = 1 + DBL_EPSILON; a[13] = -a[7];
+  pf = 42;
+  CHECK(!chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots) &&
+        pf == 42, "unresolved nonzero pivot must request host recovery");
+  a[7] = 1 + 0x1p-30; a[13] = -a[7];
+  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots) &&
+        pf == -0x1p-30, "small resolved determinant");
+}
+
 int main(int argc,char **argv) {
 #ifdef _mpi_use
   MPI_Init(&argc,&argv);MPI_Comm_rank(MPI_COMM_WORLD,&rank_id);MPI_Comm_size(MPI_COMM_WORLD,&rank_count);
@@ -364,6 +386,7 @@ int main(int argc,char **argv) {
     CHECK(omp_get_num_threads()==NThread, "requested OpenMP team size");
   }
   initializeWorkSpaceAll();
+  if (!snapshot) check_value_only();
   const int sizes[]={2,4,6,8,130};
   for(int cx=0;cx<2;cx++) for(int fsz=0;fsz<2;fsz++) {
     for(size_t s=0;s<sizeof(sizes)/sizeof(sizes[0]);s++) {
