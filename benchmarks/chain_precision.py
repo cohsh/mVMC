@@ -132,10 +132,24 @@ def panel_settings(args, pilot):
     return dict(blocks=count, extra=extra, stride=stride)
 
 
+def panel_windows(extra):
+    require(type(extra) is int and extra > 0, "Expected a positive warmup extension")
+    return (("main", slice(None, -extra)), ("late", slice(extra, None)))
+
+
+def panel_values(history, sites, means, fit):
+    """Verify the ordinary density contractions before applying corrections."""
+    raw = walker_quantities(history, sites)
+    check_trace({q: float(v.mean()) for q, v in raw.items()}, means)
+    if fit is None:
+        return dict(base=raw)
+    return dict(raw=raw, candidate=adjust_observables(raw, history["controls"], history["seeds"], fit))
+
+
 def _window_means(values, extra):
     """Keep the whole trajectory. Each estimate uses the same visit count."""
     result, split = {}, {}
-    for key, window in (("main", slice(None, -extra)), ("late", slice(extra, None))):
+    for key, window in panel_windows(extra):
         result[key] = {k: v[:, window].mean(axis=1).tolist() for k, v in values.items()}
         split[key] = {k: split_rhat(v[:, window]) for k, v in values.items()}
     return result, split
@@ -143,8 +157,6 @@ def _window_means(values, extra):
 
 def validate_panel(args, plan, builds, templates, out, journal):
     """Estimate run-to-run scatter from fresh walkers, never from timing pairs."""
-    from panel_statistics import assess_panel
-
     case, = plan["cases"]
     panel = case["panel"]
     records, screens = [], []
@@ -172,28 +184,29 @@ def validate_panel(args, plan, builds, templates, out, journal):
                 layout = trial[key]["placement"]
             require(layout == trial[key]["placement"] and history["seeds"][0] == first,
                     "Unmatched validation block")
-            values = walker_quantities(history, args.size**2)
-            check_trace({q: float(v.mean()) for q, v in values.items()}, trial[key]["means"])
+            fit = trial["pilot"]["fit"] if key == "candidate" else None
+            values = panel_values(history, args.size**2, trial[key]["means"], fit)
             if not pilot:
-                if key == "candidate":
-                    block["raw"], screen["raw"] = _window_means(values, panel["extra"])
-                    values = adjust_observables(values, history["controls"], history["seeds"],
-                                                trial["pilot"]["fit"])
-                block[key], screen[key] = _window_means(values, panel["extra"])
+                for name in values:
+                    block[name], screen[name] = _window_means(values[name], panel["extra"])
             del history, values
         trial.update(windows=block, split_rhat=screen)
         journal.commit(trial, paths)
         records.append(block)
         screens.append(screen)
-    assessment = assess_panel(records, case["targets"])
-    warnings = [(i, arm, window, q) for i, screen in enumerate(screens)
-                for arm, shifts in screen.items() for window, quantities in shifts.items()
-                for q, value in quantities.items() if value is None or value > RHAT_LIMIT]
+    return panel_report(records, screens, case["targets"])
+
+
+def panel_report(records, screens, targets):
+    from panel_statistics import assess_panel, split_warnings
+    require(len(records) == len(screens), "Missing validation screens")
+    assessment = assess_panel(records, targets)
+    warnings = split_warnings(screens, RHAT_LIMIT)
     reasons = list(assessment["reasons"])
     if warnings:
         reasons.append("Unresolved or excessive split R-hat in validation windows")
     return dict(status="inconclusive" if reasons else "consistent", reasons=reasons,
-                assessment=assessment, split_rhat=screens, split_warnings=[list(w) for w in warnings])
+                assessment=assessment, split_rhat=screens, split_warnings=warnings)
 
 
 def check_trace(values, means):
@@ -302,6 +315,11 @@ def measure_budgets(args, plan, builds, templates, out, journal):
     return scored, training
 
 
+def reversal_warning(test):
+    # The arms share seeds, so account for both without assuming independence.
+    return test["p"] is not None and 2*test["p"] <= 0.0027
+
+
 def summarize(args, build, out, targets, pairs, training=None):
     require(len(pairs) == args.repeats, "Unexpected number of measured pairs")
     summaries, diagnostics = {}, {}
@@ -318,10 +336,9 @@ def summarize(args, build, out, targets, pairs, training=None):
                                fit=pilot["fit"] if pilot else None)
         check_trace({q: stats["observables"][q]["mean"] for q in QUANTITIES}, pairs[0][k]["means"])
         diagnostics[k] = stats
-        # A single bin at constant spacing is time symmetric. The arms
-        # share seeds, so account for both without assuming independence.
+        # A single bin at constant spacing is time symmetric.
         reversal = reversal_test(stats)
-        if reversal["p"] is not None and 2*reversal["p"] <= 0.0027:
+        if reversal_warning(reversal):
             reasons.append(f"{k} coherent shift in the joint reversal test")
         measured = stats
         if pilot:

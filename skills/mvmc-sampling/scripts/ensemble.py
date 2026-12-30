@@ -5,7 +5,7 @@ from statistics import median
 
 import numpy as np
 
-from diagnose import ordered, replica_statistics
+from diagnose import ordered_rows, replica_statistics
 
 
 RHAT_LIMIT = 1.01
@@ -75,11 +75,12 @@ def _reuse(row, values, seed, discard, lag_unit):
 def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
     if cached is not None and len(cached) != len(seeds):
         raise ValueError("Expected one ordered result per seed")
-    chains = []
-    for index, (seed, trace) in enumerate(zip(seeds, values)):
-        row = (ordered(trace, series_tool, discard=discard, lag_unit=lag_unit)
-               if cached is None else _reuse(cached[index], trace[discard:], seed, discard, lag_unit))
-        chains.append(dict(row, seed=seed))
+    if cached is None:
+        rows = ordered_rows(values, series_tool, discard=discard, lag_unit=lag_unit)
+    else:
+        rows = [_reuse(row, trace[discard:], seed, discard, lag_unit)
+                for row, trace, seed in zip(cached, values, seeds)]
+    chains = [dict(row, seed=seed) for row, seed in zip(rows, seeds)]
 
     means = [c["mean"] for c in chains]
     stats = replica_statistics(means, seeds, chains=chains)

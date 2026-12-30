@@ -135,22 +135,51 @@ def read_sr_history(history, *, energy=None, time_log=None, cg=None,
     return result, records
 
 
-def estimate(values, executable):
-    """Call the same Geyer initial-positive estimator used for Power-Lanczos."""
-    n = len(values)
-    result = dict(n=n, mean=float(mean(values)), se=None, tau_int=None,
-                  effective_samples=None, status="inconclusive", reasons=[])
-    if n < 8:
-        result["reasons"].append("Fewer than eight ordered observations")
-    elif np.all(values == values[0]):
-        result["reasons"].append("Constant series. Check for a frozen chain or an exact observable.")
-    else:
+def _geyer_rows(rows, executable):
+    """Use the same C estimator for a scalar pipe and a native double matrix."""
+    count, n = rows.shape
+    if count > 1:
+        proc = subprocess.run([str(executable), "--rows", str(count), str(n)],
+                              input=np.ascontiguousarray(rows, dtype=np.float64).tobytes(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if not proc.returncode:
+            lines = proc.stdout.splitlines()
+            if len(lines) != count:
+                raise ValueError("Incomplete Geyer batch")
+            return [json.loads(line) for line in lines]
+        # Old pinned builds only accept the original one-argument protocol.
+        if proc.stderr.strip() != b"Usage: mvmc_series COUNT < values.txt":
+            raise ValueError(proc.stderr.decode(errors="replace").strip() or "Geyer estimation failed")
+    results = []
+    for values in rows:
         proc = subprocess.run([str(executable), str(n)], universal_newlines=True,
                               input="\n".join(map(repr, map(float, values))),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if proc.returncode:
             raise ValueError(proc.stderr.strip() or "Geyer estimation failed")
-        stats = json.loads(proc.stdout)
+        results.append(json.loads(proc.stdout))
+    return results
+
+
+def _estimates(rows, executable):
+    n = rows.shape[1]
+    output = []
+    pending = []
+    for i, values in enumerate(rows):
+        result = dict(n=n, mean=float(mean(values)), se=None, tau_int=None,
+                      effective_samples=None, status="inconclusive", reasons=[])
+        if n < 8:
+            result["reasons"].append("Fewer than eight ordered observations")
+        elif np.all(values == values[0]):
+            result["reasons"].append("Constant series. Check for a frozen chain or an exact observable.")
+        else:
+            pending.append(i)
+        output.append(result)
+    if not pending:
+        return output
+    active = rows if len(pending) == len(rows) else rows[pending]
+    for i, stats in zip(pending, _geyer_rows(active, executable)):
+        result = output[i]
         g = stats["g"]
         if stats["n"] != n or g < 1 or not math.isfinite(g):
             raise ValueError("Invalid estimator response")
@@ -162,23 +191,39 @@ def estimate(values, executable):
             result.update(tau_int=g / 2, effective_samples=n / g,
                           se=math.sqrt(stats["variance"] / (n - 1) * g),
                           status="estimated")
-    return result
+    return output
+
+
+def estimate(values, executable):
+    """Call the same Geyer initial-positive estimator used for Power-Lanczos."""
+    return _estimates(np.asarray(values, dtype=float)[None, :], executable)[0]
 
 
 def ordered(values, series_tool, *, discard=0, lag_unit="sample"):
     """Diagnose one ordered trace or sequence of fixed-state bin means."""
     values = np.asarray(values, dtype=float)
-    if values.ndim != 1 or not np.isfinite(values).all():
+    if values.ndim != 1:
+        raise ValueError("Expected one ordered series")
+    return ordered_rows(values[None, :], series_tool, discard=discard, lag_unit=lag_unit)[0]
+
+
+def ordered_rows(rows, series_tool, *, discard=0, lag_unit="sample"):
+    """Estimate full and split traces without crossing walker boundaries."""
+    rows = np.asarray(rows, dtype=float)
+    if rows.ndim != 2 or not len(rows) or not np.isfinite(rows).all():
         raise ValueError("Expected one finite value per observation")
-    if not 0 <= discard < len(values):
+    if not 0 <= discard < rows.shape[1]:
         raise ValueError("Discard must leave at least one observation")
-    values = values[discard:]
-    result = estimate(values, series_tool)
-    result.update(discard=discard, lag_unit=lag_unit, equilibration="undetermined")
-    if len(values) >= 2:
-        half = len(values) // 2
-        early, late = [estimate(part, series_tool)
-                       for part in (values[:half], values[-half:])]
+    rows = rows[:, discard:]
+    results = _estimates(rows, series_tool)
+    for result in results:
+        result.update(discard=discard, lag_unit=lag_unit, equilibration="undetermined")
+    half = rows.shape[1] // 2
+    if not half:
+        return results
+    first = _estimates(rows[:, :half], series_tool)
+    last = _estimates(rows[:, -half:], series_tool)
+    for result, early, late in zip(results, first, last):
         difference = late["mean"] - early["mean"]
         result.update(half_length=half, late_minus_early=difference)
         if early["se"] and late["se"]:
@@ -191,7 +236,7 @@ def ordered(values, series_tool, *, discard=0, lag_unit="sample"):
         else:
             result["reasons"].append("Insufficient variation or length for the split comparison")
             result["status"] = "inconclusive"
-    return result
+    return results
 
 
 def one_bin(path):
@@ -220,6 +265,7 @@ def _read_pilot(pilot, work, count, square, local_parts, attempts):
     sys.path.insert(0, str(ROOT / "benchmarks"))
     from workloads import input_files
     from square_observables import square_geometry
+    from run_checkpoint import archived_pilot
     from regression import definition_fields
 
     def identity(directory):
@@ -235,7 +281,8 @@ def _read_pilot(pilot, work, count, square, local_parts, attempts):
     square_geometry(work, square)
     record = chain_reports(pilot, count, square=square, local_parts=local_parts,
                            attempts=attempts, control=True)
-    return fit_walker_controls(record, square*square)
+    fit = archived_pilot(pilot.resolve(), record["seeds"])
+    return fit if fit is not None else fit_walker_controls(record, square*square)
 
 
 def paired_walker_check(raw, adjusted, label="correction"):

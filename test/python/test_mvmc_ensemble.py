@@ -2,6 +2,7 @@
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
 
 import numpy as np
@@ -9,7 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
 from ensemble import diagnose_ensemble, reversal_test
 from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, fit_controls
-from panel_statistics import assess_panel
+from panel_statistics import assess_panel, split_warnings
 
 
 def check_panel():
@@ -27,6 +28,17 @@ def check_panel():
 
         blocks.append(dict(seed=1 + 16*i, pilot_seed=9 + 16*i, base=windows(0),
                            candidate=windows(delta), raw=windows(-delta)))
+    screens = [{arm: {window: dict.fromkeys(QUANTITIES, 1.5)
+                      for window in ("main", "late")} for arm in ("base", "raw", "candidate")}]
+    restored = json.loads(json.dumps(screens, sort_keys=True))
+    expected = split_warnings(screens, 1.01)
+    assert len(expected) == 18 and expected == split_warnings(restored, 1.01)
+    assert expected[0] == [0, "base", "main", "energy_per_site"] and expected[6][1] == "raw"
+    restored[0]["base"]["main"]["energy_per_site"] = 1.0
+    assert split_warnings(restored, 1.01) == expected[1:]
+    del restored[0]["candidate"]
+    with np.testing.assert_raises(ValueError):
+        split_warnings(restored, 1.01)
     report = assess_panel(blocks, targets)
     json.dumps(report, allow_nan=False)
     assert report["status"] == "consistent" and report["walkers"] == 8
@@ -134,7 +146,31 @@ def check_reversals():
         reversal_test(large)
 
 
+def check_batch(estimator):
+    from diagnose import ordered, ordered_rows
+
+    rng = np.random.default_rng(19)
+    rows = rng.normal(size=(4, 69))
+    rows[1, 35:] += 7
+    rows[2] = 0
+    rows[3, 2:35] = 1
+    # Independent walkers, a nonzero transient and odd length. A constant
+    # half must not hide the finite diagnostics of unrelated walkers.
+    assert ordered_rows(rows, estimator, discard=2) == [
+        ordered(x, estimator, discard=2) for x in rows]
+    args = [str(estimator), "--rows", "2", "69"]
+    data = rows[:2].tobytes()
+    result = subprocess.run(args, input=data, stdout=subprocess.PIPE, check=True)
+    assert len(result.stdout.splitlines()) == 2
+    rows[1, 7] = np.inf
+    for command, payload in [(args, data[:-1]), (args, data+b"x"), (args, rows[:2].tobytes()),
+                             (args[:2]+["0", "69"], b""), (args[:2]+[str(2**64), "69"], b"")]:
+        failed = subprocess.run(command, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert failed.returncode != 0
+
+
 def main(estimator):
+    check_batch(estimator)
     check_panel()
     check_reversals()
     check_controls()

@@ -560,8 +560,8 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
         if control:
             result["controls"] = controls
     if series_tool is not None and int(fields["NVMCCalMode"]) == 1:
-        from diagnose import ordered
-        result["ordered"] = [ordered(values, series_tool) for values in energy]
+        from diagnose import ordered_rows
+        result["ordered"] = ordered_rows(energy, series_tool)
     return result
 
 

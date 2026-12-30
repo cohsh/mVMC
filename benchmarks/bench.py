@@ -72,6 +72,11 @@ def main():
     import chain_pilot
     import chain_precision
     device_build(chain_precision.add_parser(actions))
+    audit = actions.add_parser("chain-audit", help="Audit all ordered traces in a completed validation panel")
+    audit.add_argument("directory", type=Path)
+    audit.add_argument("--series-tool", type=Path, required=True)
+    audit.add_argument("--jobs", type=int, default=1)
+    audit.add_argument("--out", type=Path, required=True)
     observe = actions.add_parser("chain-checkpoints", help="Test the energy plateau of paired training runs")
     device_build(observe)
     observe.add_argument("cpu", type=Path)
@@ -169,6 +174,11 @@ def main():
     args = parser.parse_args()
     if args.action in ("run", "auto", "chain-pilot") or getattr(args, "device_trial", False):
         toolkit()
+    if args.action == "chain-audit":
+        from panel_diagnostics import audit
+        result = audit(args.directory, args.series_tool, args.jobs, args.out)
+        print(encoded(result))
+        return 0 if result["status"] == "estimated" else EXIT["inconclusive"]
     if args.action == "chain-precision":
         result = chain_precision.run(args)
         print(encoded(result))

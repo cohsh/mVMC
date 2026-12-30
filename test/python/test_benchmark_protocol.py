@@ -350,6 +350,30 @@ class Protocol(BenchmarkCase):
         np.testing.assert_equal(means["late"]["value"], values[:, 2:].mean(axis=1))
         self.assertEqual(ratios["late"], ratios["main"])
 
+    def test_frozen_control_coefficients(self):
+        from run_checkpoint import tree_digest, verified_pilot
+        work = self.workspace()
+        fit = dict(pilot_seeds=[11, 12], visits_per_chain=16)
+        save(work / "fit.json", dict(fit=fit, seconds=.25))
+        item = dict(fit=fit, fit_seconds=.25, counters=dict(samples=32))
+        trial = dict(pilot=item, artifacts=dict(pilot=tree_digest(work)))
+        self.assertEqual(verified_pilot(work, trial, "pilot", [11, 12]), fit)
+        with self.assertRaises(ValueError):
+            verified_pilot(work, trial, "pilot", [12, 11])
+        item["fit_seconds"] += 1
+        with self.assertRaises(ValueError):
+            verified_pilot(work, trial, "pilot", [11, 12])
+        item["fit_seconds"] = .25
+        (work / "run.log").write_text("changed")
+        with self.assertRaises(ValueError):
+            verified_pilot(work, trial, "pilot", [11, 12])
+
+    def test_panel_warning_overlap(self):
+        from panel_diagnostics import _counts
+        records = [dict(flags=dict(raw=dict(main=dict(spin=[1, 2]), late=dict(spin=[2, 3])))),
+                   dict(flags=dict(raw=dict(main=dict(spin=[4]), late=dict(spin=[]))))]
+        self.assertEqual(_counts(records, "raw", "spin"), dict(main=3, late=2, both=1))
+
     def test_control_pilot_charge(self):
         from chain_precision import QUANTITIES, pilot_settings, summarize
         args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, control_pilot=(192, 16),

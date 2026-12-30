@@ -28,6 +28,26 @@ def _keys(record, keys):
         raise ValueError("Unexpected or missing panel fields")
 
 
+def split_warnings(screens, limit):
+    """Return warning identities in acquisition order, even after JSON key sorting."""
+    warnings = []
+    for i, screen in enumerate(screens):
+        _keys(screen, _ARMS)
+        for arm in ("base", "raw", "candidate"):
+            _keys(screen[arm], _WINDOWS)
+            for window in _WINDOWS:
+                values = screen[arm][window]
+                _keys(values, QUANTITIES)
+                for key in QUANTITIES:
+                    value = values[key]
+                    if value is not None and (isinstance(value, bool) or not isinstance(value, Real)
+                                              or not math.isfinite(value) or value < 0):
+                        raise ValueError("Invalid split R-hat")
+                    if value is None or value > limit:
+                        warnings.append([i, arm, window, key])
+    return warnings
+
+
 def _validate(blocks, targets):
     _keys(targets, QUANTITIES)
     for value in targets.values():
