@@ -16,6 +16,7 @@ extern int omp_get_max_threads(void);
 #include "SFMT.h"
 #include "hopping_draw.h"
 #include "chain_proposal.h"
+#include "canonical_math.h"
 
 #include "../src/mVMC/initial_sample.c"
 
@@ -381,7 +382,16 @@ static void test_mixed_hops(int ne, int parts) {
       }
     }
   }
+  /* The independent reference has pairing matrix 2I + J (J all ones)
+   * and amplitude factor 1/2 per doublon. The equal-position and unequal
+   * minors have magnitudes 3 and 1 for a single pair, 8 and 2 for two.
+   * Equal positions give one extra doublon in either sector. Thus the
+   * relative squared weights are (ne+2)^2 and 4. Integrating over wx
+   * midpoint draws counts each accepted unit of stationary mass once. */
+  int balance[9] = {0};
   for (int x = 0; x < 9; ++x) {
+    const int equal = x%3 == x/3;
+    const int wx = equal ? (ne+2)*(ne+2) : 4;
     for (int y = 0; y < 9; ++y) {
       const int mid = y%3 + 3*(x/3);
       CHECK(q[x][y] == q[y][x], "asymmetric proposal %d -> %d, parts=%d", x, y, parts);
@@ -394,8 +404,24 @@ static void test_mixed_hops(int ne, int parts) {
       const int expected = spin && x%3 != y%3 ? 0 : 6*(16-parts) + 8*parts*copies;
       CHECK(q[x][y] == expected, "mixed hop ne=%d parts=%d %d -> %d: %d vs %d",
             ne, parts, x, y, q[x][y], expected);
+      if (!q[x][y]) continue;
+      const int next = y%3 == y/3;
+      const double change = gutzExponent(-equal, next, -log(2.0), -log(2.0));
+      int accepted = 0;
+      for (int k = 0; k < wx; ++k) {
+        const MVMCMetropolisDecision decision = realMetropolisDecision(
+            equal ? log(ne+2.0) : 0.0, next ? log(ne+2.0) : 0.0,
+            change, 1.0, (k+0.5)/wx);
+        CHECK(decision.valid, "invalid Metropolis decision %d -> %d", x, y);
+        accepted += decision.accepted;
+      }
+      CHECK(accepted == (equal && next ? wx : 4), "wrong stationary flow %d -> %d", x, y);
+      balance[x] -= q[x][y]*accepted;
+      balance[y] += q[x][y]*accepted;
     }
   }
+  for (int x = 0; x < 9; ++x)
+    CHECK(!balance[x], "stationarity failed ne=%d parts=%d state=%d", ne, parts, x);
 }
 
 int main(void) {

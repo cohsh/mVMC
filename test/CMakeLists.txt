@@ -484,6 +484,7 @@ add_executable(initial_sample_unit initial_sample_unit.c
 target_include_directories(initial_sample_unit PRIVATE
     ${CMAKE_SOURCE_DIR}/src/mVMC/include
     ${CMAKE_SOURCE_DIR}/src/sfmt)
+target_link_libraries(initial_sample_unit m)
 if(MPI_FOUND)
     target_link_libraries(initial_sample_unit ${MPI_C_LIBRARIES})
 endif()
