@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from provenance import (SOLVER_OPTIONS, VERSIONS, candidate_settings, commit_id, digest, encoded,
-                        output, public_suites, require)
+                        output, public_suites, require, toolkit)
 
 FOCUS = {
     "smoke": r"pfaff|pfupdate|matrix|spin|projection|/qp|green|grn|ham|sampl|backflow|lanczos|krylov|gc_|dimer|readdef|vmcmake|vmccal|gauleg|legendre",
@@ -92,7 +92,7 @@ def automate(args):
         suites = [args.suite]
     require(len(suites) == 1 or not args.import_control,
             "Seed each suite separately before running a multi-suite focus plan")
-    spec = dict(schema=1, candidate=commit_id(args.candidate_id), base=args.base_id,
+    spec = dict(schema=1, toolkit=toolkit()[1], candidate=commit_id(args.candidate_id), base=args.base_id,
                 version=args.version, reference=args.reference, fresh=args.fresh,
                 suites={s: digest(recipe(args.version, s)) for s in suites}, variants=options)
     path = args.out / "workflow.json"

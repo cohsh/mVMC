@@ -2771,11 +2771,32 @@ add_test(NAME Input_Reader_Check COMMAND ${PYTHON_EXECUTABLE}
 add_test(NAME Build_Inventory COMMAND ${PYTHON_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/test_ctest_inventory.py)
 
+# Only the benchmark tests need the shared Python toolkit. Prefer a
+# provisioned interpreter. Offline builds can disable the fixture entirely.
+option(MVMC_FETCH_BENCHMARK_TOOLS "Allow CTest to fetch missing benchmark tools" ${GIT_SUBMODULE_UPDATE})
+if(MVMC_FETCH_BENCHMARK_TOOLS AND NOT CMAKE_VERSION VERSION_LESS 3.7)
+    execute_process(COMMAND ${PYTHON_EXECUTABLE} -B -c
+        "import importlib.util, sys; sys.exit(importlib.util.find_spec('speedup_toolkit') is None)"
+        RESULT_VARIABLE _needs_toolkit)
+    if(_needs_toolkit)
+        set(_bench_dir "${PROJECT_SOURCE_DIR}/benchmarks")
+        file(SHA256 "${_bench_dir}/speedup-toolkit.json" _toolkit_id)
+        set(_test_tools "${CMAKE_CURRENT_BINARY_DIR}/tools-${_toolkit_id}")
+        add_test(NAME Benchmark_Dependencies COMMAND ${PYTHON_EXECUTABLE}
+            "${_bench_dir}/install_tools.py" --test-target "${_test_tools}")
+        set_tests_properties(Benchmark_Dependencies PROPERTIES FIXTURES_SETUP benchmark_tools)
+    endif()
+endif()
+
 foreach(module Paired_Protocol Resume Study Toolchain Workflow)
     string(TOLOWER "${module}" script)
     string(REPLACE "paired_" "" script "${script}")
     add_test(NAME Benchmark_${module} COMMAND ${PYTHON_EXECUTABLE}
              ${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_${script}.py)
+    if(TEST Benchmark_Dependencies)
+        set_tests_properties(Benchmark_${module} PROPERTIES
+            FIXTURES_REQUIRED benchmark_tools ENVIRONMENT "PYTHONPATH=${_test_tools}")
+    endif()
 endforeach()
 
 if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")

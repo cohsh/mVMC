@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflow import focus, measure, variants
-from provenance import PUBLIC_SUITES, ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin
+from provenance import PUBLIC_SUITES, ROOT, SOLVER_OPTIONS, VERSIONS, encoded, source_pin, toolkit
 from regression import cuda_batches, cuda_hops, cuda_sr, sr_solvers, sr_visits
 
 
@@ -155,6 +155,8 @@ def main():
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
     args = parser.parse_args()
+    if args.action in ("run", "auto", "chain-pilot") or getattr(args, "device_trial", False):
+        toolkit()
     if args.action == "chain-score":
         result = chain_pilot.score(args.pilot, args.trial)
         print(encoded(result))

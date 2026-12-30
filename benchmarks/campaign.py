@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
 
 from provenance import (ROOT, SOLVER_OPTIONS, candidate_settings, commit_id, describe_build, digest,
-                        encoded, reference_id, require, save)
+                        encoded, reference_id, require, save, toolkit)
 from baseline import Stored
 from environment import hardware, placement, topology
 from history import archived, verify_streams
@@ -352,9 +352,11 @@ def start(args, out):
 
 
 def engine_files():
-    return {str(path.relative_to(ROOT)): sha256_file(path)
-            for pattern in ("benchmarks/*.py", "test/python/*.py", "skills/*/scripts/*.py")
-            for path in ROOT.glob(pattern)}
+    files = {str(path.relative_to(ROOT)): sha256_file(path)
+             for pattern in ("benchmarks/*.py", "test/python/*.py", "skills/*/scripts/*.py")
+             for path in ROOT.glob(pattern)}
+    files["speedup-toolkit"] = toolkit()[1]
+    return files
 
 
 def match_conditions(descriptions, environments, out, resume):

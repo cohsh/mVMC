@@ -13,7 +13,7 @@ from device_cg import hop_build, selection
 from environment import hardware, placement
 from metadata_schema import load_unique
 from observables import agree, observe
-from provenance import describe_build, digest, require
+from provenance import check_toolkit, describe_build, digest, require
 from regression import chain_reports
 from results import dispersion, recorded_pairs, recorded_plan
 from run_checkpoint import Journal, checked_cost, checkpoint, exclusive
@@ -173,6 +173,7 @@ def score(pilot, trial):
     """Validate both journals before judging a matched, out-of-pilot comparison."""
     from device_cg import summarize
     search, plan = recorded_plan(pilot), recorded_plan(trial)
+    check_toolkit(search, plan)
     require(search["suite"] == "chain-pilot" and plan["suite"] == "cuda-chains" and
             plan["cases"][0]["stage"] == "measurement", "Expected a fixed-state chain comparison")
     require(datetime.fromisoformat(search["finished"]) <= datetime.fromisoformat(plan["started"]),

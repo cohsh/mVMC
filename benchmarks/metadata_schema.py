@@ -1,9 +1,8 @@
 """Closed schemas for portable benchmark records. No values are coerced."""
-import json
 import math
 import re
 
-from provenance import PUBLIC_SUITES
+from provenance import PUBLIC_SUITES, toolkit
 
 UNKNOWN = "unknown"
 
@@ -50,12 +49,8 @@ def validate(value, spec):
 
 
 def load_unique(path):
-    def unique(pairs):
-        data = dict(pairs)
-        if len(data) != len(pairs):
-            raise ValueError("Duplicate field")
-        return data
-    return json.loads(path.read_text(), object_pairs_hook=unique)
+    shared, _ = toolkit()
+    return shared.load_json(path.read_bytes())
 
 
 VERSION = known_or_unknown(matches(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}"))

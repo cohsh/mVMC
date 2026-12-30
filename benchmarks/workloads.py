@@ -3,7 +3,7 @@ import math
 import re
 import shutil
 
-from provenance import ROOT, digest, protocol, public_suites, read, require
+from provenance import ROOT, digest, protocol, public_suites, read, require, toolkit
 from check_input import check
 from regression import (copy_defs, modpara_values, read_definition_count, sha256_file, sha256_text,
                         update_modpara, write_initial_parameter)
@@ -193,6 +193,7 @@ def prepare(case, seed, directory, template, checker):
 def opportunities(plan):
     """List planned work once for execution and replay, including warmups."""
     policy = plan["policy"]
-    for round_id in range(-policy["warmups"], policy["repeats"]):
-        arms = ("base", "candidate") if round_id % 2 == 0 else ("candidate", "base")
+    shared, _ = toolkit()
+    for round_id, order in shared.schedule(policy["repeats"], policy["warmups"], "baseline"):
+        arms = tuple("base" if side == "baseline" else side for side in order)
         yield round_id, ("candidate",) if "reused" in plan else arms

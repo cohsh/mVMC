@@ -1,10 +1,9 @@
 """Replay complete matched rounds without rerunning a solver."""
 from collections import defaultdict
-from itertools import product
 import math
 from statistics import median
 
-from provenance import candidate_settings, commit_id, digest, reference_id, require, save
+from provenance import candidate_settings, check_toolkit, commit_id, digest, reference_id, require, save, toolkit
 from metadata_schema import ENVIRONMENT, PLACEMENT, UNKNOWN, load_unique, validate
 from regression import sha256_file
 from diagnose import replica_statistics
@@ -15,28 +14,26 @@ from workloads import opportunities
 ARMS = ("base", "candidate")
 
 
-def dispersion(values):
-    centre = median(values)
-    return dict(median=centre, mad=median(abs(x - centre) for x in values), values=values)
+def dispersion(values, *, stage=False):
+    shared, _ = toolkit()
+    stats = shared.summarize(values, allow_missing=stage)
+    require(stats is not None, "Missing stage observation")
+    return dict(median=stats["median"], mad=stats["mad"], values=values)
 
 
 def budget(base, candidate, limit, *, paired):
     """Only contemporaneous rounds have a matching order. Across runs,
     bound the decision over every pairing without adding any samples."""
-    require(len(base) == len(candidate) > 0, "Different repetition counts")
-    require(all(v > 0 for series in (base, candidate) for v in series), "Nonpositive measurement")
-    pairs = zip(base, candidate) if paired else product(base, candidate)
-    ratios = [b / a for a, b in pairs]
-    status = ("regression" if min(ratios) > limit else
-              "within_budget" if max(ratios) <= limit else "inconclusive")
-    return dict(status=status, limit=limit, candidate_over_base=ratios)
+    shared, _ = toolkit()
+    policy = "paired" if paired else "historical"
+    check = shared.compare_metric(base, candidate, policy=policy, limit=limit, all_pairs=not paired)
+    return dict(status=check["status"], limit=check["limit"],
+                candidate_over_base=check[policy + "_candidate_over_baseline"])
 
 
 def combine(statuses):
-    for level in ("invalid", "regression", "inconclusive", "within_budget"):
-        if level in statuses:
-            return level
-    return "invalid"
+    shared, _ = toolkit()
+    return shared.combine(statuses) if statuses else "invalid"
 
 
 class NumericalMismatch(ValueError):
@@ -254,6 +251,7 @@ def scaling(blocks, results):
 
 
 def replay(plan, pairs, candidate_id=None):
+    check_toolkit(plan)
     by_name = defaultdict(list)
     for pair in pairs:
         by_name[pair["name"]].append(pair)
@@ -353,10 +351,10 @@ def recorded_plan(out):
 
 
 def recorded_pairs(out):
-    import json
+    shared, _ = toolkit()
     with (out / "trials.jsonl").open() as stream:
         for line in stream:
-            record = json.loads(line)
+            record = shared.load_json(line)
             yield from record.get("replicas", [record])
 
 

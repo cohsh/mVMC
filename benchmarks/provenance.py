@@ -1,4 +1,5 @@
 """Bind benchmark trials to source trees, binary images and build conditions."""
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,26 @@ def encoded(value):
 
 def digest(value):
     return sha256_text(encoded(value))
+
+
+@cache
+def toolkit():
+    """Bind the benchmark process to one installed release without fetching it."""
+    try:
+        import speedup_toolkit
+        pin = speedup_toolkit.load_json((ROOT / "benchmarks" / "speedup-toolkit.json").read_bytes())
+        speedup_toolkit.require_pin(pin)
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError("Run python3 benchmarks/install_tools.py in the benchmark environment") from exc
+    return speedup_toolkit, digest(pin)
+
+
+def check_toolkit(*plans):
+    """Legacy reports have no pin. Never pair a legacy and a pinned plan."""
+    pins = [plan.get("engine", {}).get("speedup-toolkit") for plan in plans]
+    if any("speedup-toolkit" in plan.get("engine", {}) for plan in plans):
+        identity = toolkit()[1]
+        require(all(pin == identity for pin in pins), "Different benchmark toolkit")
 
 
 def read(path):

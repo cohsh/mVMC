@@ -9,9 +9,27 @@ to infer cumulative speedup.
 
 Use the same harness checkout for both builds. Start with **standard** on
 an otherwise idle compute node. Keep private run directories outside the
-source tree. A comparison needs Python 3.9 or later, NumPy, Git, CMake,
+source tree. A comparison needs the Python dependencies below, Git, CMake,
 the [solver dependencies](../skills/mvmc-build/SKILL.md) and a system
 supporting process resource accounting with `wait4`.
+
+## Benchmark dependencies
+
+Use Python 3.9 or later for comparisons and full regression tests. In the
+environment used by CTest, run `python3 benchmarks/install_tools.py`
+from the repository root before starting work. For an offline run, provision
+NumPy and the same reviewed toolkit revision in advance. The solver build
+has no toolkit dependency.
+
+The benchmark checks the [pinned release](speedup-toolkit.json) locally
+and records its identity in the measurement plan. Finish active campaigns
+with their original harness and environment. The installer reads
+the same declaration. Run the five Benchmark_ tests before switching.
+
+Use the [shared feedback and update procedure](https://github.com/cohsh/speedup-toolkit/blob/main/docs/dependency.md#return-a-shared-improvement)
+at startup and between studies. Report reusable fixes with a public synthetic
+test. Verify the latest stable release before starting new work. Keep ongoing
+measurements on the exact version recorded when they started.
 
 ## Run a comparison from local sources
 

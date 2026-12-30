@@ -13,7 +13,7 @@ from observables import trajectory
 from regression import (HOP_COUNTS, cmake_enabled, cmake_fields, cuda_sr, hop_transfer_fields,
                         measurement_steps_key, sha256_file, sr_solvers)
 from environment import hardware, placement
-from provenance import describe_build, digest, require
+from provenance import check_toolkit, describe_build, digest, require, toolkit
 from report import positive
 from results import (ARMS, NumericalMismatch, budget, check_pairs, combine, dispersion, ratios,
                      recorded_pairs, recorded_plan, summarize_arm)
@@ -98,7 +98,7 @@ def measure(args, out):
     counts = args.chains
     require(counts and len(counts) == len(set(counts)), "Expected distinct chain counts")
     plans = [selection(args.size, False, gram=args, chains=count) for count in counts]
-    request = dict(counts=counts, recipes=[plan["recipe_id"] for plan in plans])
+    request = dict(counts=counts, recipes=[plan["recipe_id"] for plan in plans], toolkit=toolkit()[1])
     manifest = out / "sweep.json"
     # The enclosing exclusive() holds an empty lock file. Each count owns
     # its own trial journal so an interruption cannot mix different grids.
@@ -375,6 +375,7 @@ def device_summary(plan, pairs, steps, complete, reasons, gpu_arms=("candidate",
 
 
 def summarize(plan, pairs):
+    check_toolkit(plan)
     if "chains" in plan:
         from chain_analysis import summarize_chains
         return summarize_chains(plan, pairs)
@@ -428,8 +429,8 @@ def summarize(plan, pairs):
         for arm, summary in arms.items():
             reports = [p[arm]["solver"].get("gram_steps", []) for p in scored]
             if all(len(rows) == steps and all("gram" in s for s in rows) for rows in reports):
-                summary["gram_seconds"] = dispersion([sum(s["gram_seconds"] for s in rows)
-                                                      for rows in reports])
+                summary["gram_seconds"] = dispersion(
+                    [sum(s["gram_seconds"] for s in rows) for rows in reports], stage=True)
                 summary["max_workspace_bytes"] = max(s["workspace_bytes"] for rows in reports for s in rows)
     if hops:
         for arm in gpu_arms:

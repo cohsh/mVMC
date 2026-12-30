@@ -16,7 +16,7 @@ from history import stream_ids, verify_streams
 from observables import agree, trajectory
 from pages import (FEATURED, comparison_rows, device_title, select_results, site_comparison,
                    site_group, statistics_rows, tables_by_device)
-from results import evaluate, scaling
+from results import budget, evaluate, replay, scaling
 from scatter import scatter
 from workloads import check_interactions, green_requests, opportunities, recipe, standard_input
 
@@ -469,6 +469,35 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["status"], "regression")
         self.assertEqual(result["holds"], ["precision"])
         self.assertIsNone(result["precision"]["candidate"]["energy"]["measured_seconds"])
+
+    def test_benchmark_toolkit(self):
+        from campaign import engine_files
+        from provenance import ROOT, check_toolkit, read
+        from results import dispersion
+        directory = ROOT / "benchmarks"
+        pin = read(directory / "speedup-toolkit.json")
+        from install_tools import requirements
+        self.assertTrue(requirements()[1].endswith("/" + pin["revision"] + ".zip"))
+        self.assertEqual(engine_files()["speedup-toolkit"], digest(pin))
+        current = dict(engine={"speedup-toolkit": digest(pin)})
+        check_toolkit({}, {})
+        check_toolkit(current, current)
+        for mismatched in (({}, current), (current, {}), (dict(engine={"speedup-toolkit": None}),)):
+            with self.assertRaisesRegex(ValueError, "Different benchmark toolkit"):
+                check_toolkit(*mismatched)
+        self.assertEqual(dispersion([0, 0, 1], stage=True),
+                         dict(median=0, mad=0, values=[0, 0, 1]))
+        with self.assertRaises(ValueError):
+            dispersion([0, 1])
+        with self.assertRaises(ValueError):
+            dispersion([None, 1], stage=True)
+        with self.assertRaisesRegex(ValueError, "Different benchmark toolkit"):
+            replay(dict(self.plan, engine={"speedup-toolkit": "0" * 64}), [])
+        self.assertEqual(list(opportunities(self.plan))[:3], [
+            (-1, ("candidate", "base")), (0, ("base", "candidate")), (1, ("candidate", "base"))])
+        check = budget([2, 4], [1, 3], 1.0, paired=False)
+        self.assertEqual(check, dict(status="inconclusive", limit=1.0,
+                                     candidate_over_base=[0.5, 1.5, 0.25, 0.75]))
 
     def test_stored_control_has_no_paired_rounds(self):
         # Alternating costs produce a clear time regression and equal memory

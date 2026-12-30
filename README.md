@@ -59,7 +59,7 @@ ground-state energy, spin/charge structure factors, superconducting correlations
 
 - C, C++11 and Fortran compilers, CMake, BLAS and LAPACK
 - MPI and OpenMP for parallel builds, with optional ScaLAPACK
-- Python and NumPy for regression tests
+- Python 3.9 or later with [test dependencies](benchmarks/README.md#benchmark-dependencies) for the full regression suite
 - GMP and MPFR development files for optional high-precision refinement
 
 ## Install

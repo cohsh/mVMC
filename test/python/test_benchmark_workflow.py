@@ -308,6 +308,10 @@ class Workflow(BenchmarkCase):
             args.resume = True
             self.assertEqual(workflow.automate(args), paths)
             self.assertEqual(seen[-2:], [("standard-default", True), ("standard-spin", False)])
+            with patch("workflow.toolkit", return_value=(None, "0" * 64)), patch("toolchain.prepare") as prepare:
+                with self.assertRaisesRegex(ValueError, "Changed workflow"):
+                    workflow.automate(args)
+                prepare.assert_not_called()
             args.fresh = True
             with self.assertRaisesRegex(ValueError, "Changed workflow"):
                 workflow.automate(args)
