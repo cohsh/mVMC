@@ -20,7 +20,10 @@ For [batched Hubbard training](../../benchmarks/CHAINS.md#independent-energy-che
 check the first scored pair with `bench.py chain-checkpoints`. Verify
 the journal link and disjoint seed ranges. A late energy plateau tests
 the declared observable and resolution only. Report unresolved mixing
-and repeat training with independent seed ranges.
+and repeat training with independent seed ranges. For a longer frozen
+check, preserve all walkers and the earlier report, then use a new
+output directory with a specified `--warmup` and `--samples`. A split
+warning on either arm leaves that comparison inconclusive.
 
 ## Identify the calculation
 

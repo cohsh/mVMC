@@ -12,7 +12,7 @@ with the following CMake options.
 
 ~~~sh
 cmake -S . -B build-cuda -DTesting=ON -DMVMC_CUDA=ON \
-  -DMVMC_CUDA_HOPS=ON -DPFAFFIAN_BLOCKED=OFF -DCMAKE_BUILD_TYPE=Release
+  -DMVMC_CUDA_HOPS=ON -DMVMC_CUDA_ORDERED=ON -DPFAFFIAN_BLOCKED=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-cuda
 python3 skills/mvmc-build/scripts/check_build.py build-cuda \
   InitialSample_Unit ProjectedDimer_NoDevice Benchmark_Paired_Protocol --area cuda --run
@@ -81,12 +81,31 @@ actual cursor, it follows the next unused word after each draw to select
 up to 32 consecutive proposals. Only the first proposal can refill SFMT.
 The search window limits parallel work without capping destination retries.
 
-Rejected moves leave the configuration unchanged. The first acceptance
-or unresolved ratio ends the sequence. Later candidates are discarded,
-and the cursor advances only past the consumed proposals. When the
-block has at least one lane per site, it computes all Jastrow charge
-fields once per configuration. Each accepted hop invalidates those
-fields. Recomputing them in site order preserves the scalar sum.
+A warp vote selects the first acceptance or unresolved ratio.
+Rejected moves preserve the configuration. Only the words through the
+selected proposal advance the stream. The device can stage independent
+terms for several proposal dots together. Each decision still subtracts
+the products in electron order.
+
+For a charge field $h_i = \sum_k V_{ik} q_k$ with zero diagonal,
+a hop from $a$ to $b$ changes only two charges. The device updates
+$h_i$ by subtracting $V_{ia}$ and adding $V_{ib}$ when the block covers
+all sites and the interval contains at most one proposal per site on
+average. It restores the full ordered sum before measurement and after
+each discarded warmup interval. The incremental values only affect
+proposals. Intervals with more proposals use the full field calculation.
+
+Let $K$ be the site count plus twice the number of proposals in an
+interval plus eight, and $P$ the maximum absolute projector coefficient.
+At most $K$ terms of magnitude at most $P$ contribute to either field
+history. The addition error is bounded by the absolute term sum times
+$K u/(1-Ku)$ for unit roundoff $u$. To cover two fields, both histories
+and the squared amplitude, the decision guard adds
+$16\,\epsilon K^2(1+P)$ to the log-ratio margin, with
+$\epsilon$ the binary64 machine epsilon. A borderline comparison
+requests host replay. The [implementation](../src/mVMC/include/chain_host.h)
+retains the charge-field and inverse checks.
+
 Regular accepted hops use the shared
 [skew correction](../src/mVMC/include/single_row_correction.h).
 The single-component rebuild uses the exact opposite-spin determinant
@@ -131,10 +150,10 @@ The other entries contribute zero. All slots remain in the output.
 Incomplete, reordered or duplicated lists use the general traversal.
 
 In SR mode each block writes a column of logarithmic derivatives per
-visit. Independent orbital slots can be filled in parallel. If rows
-share indices, a warp processes rows in electron order. Ties within
-one row use a single writer. Integer Gutzwiller and charge Jastrow
-counts can be accumulated exactly in binary64 under the site bound.
+visit. Independent orbital slots can be filled in parallel. Rows linked
+by shared orbital indices belong to one warp, which processes them
+in electron order. Ties within one row use a single writer. Integer
+Gutzwiller and charge Jastrow counts can be accumulated exactly in binary64 under the site bound.
 
 The sampler also skips the zero same-spin columns when the inverse
 has the exact block structure. A host reconstruction with nonzero
@@ -147,11 +166,33 @@ For $R=1+N_{\mathrm{para}}$ rows and $S$ retained configurations, dense
 device reduction requires $8[RS+R(R+1)]$ bytes for columns and moments.
 The second kernel forms one triangle of the overlap and mirrors it.
 With `NStore=1` and $S>R$, returning the overlap saves $8R(S-R)$ bytes
-per step compared with returning the columns. Ordered stored solves
-keep the host product instead. Compact SR returns the columns for the
-solver and any retry. Normalization, parameter selection and parameter
-updates stay on the host. The [training example](#optimize-a-12-by-12-hubbard-state)
-compares complete solver runs.
+per step compared with returning the columns. Ordered dense solves
+keep the host product. Compact SR accumulates the mean, diagonal
+and energy product from the same panels in visit order.
+
+### Resident parameter-space SR
+
+The [parameter-space path](../src/mVMC/stcopt_cg.c) with real walkers,
+`NSRCG=2`, `MVMC_SR_SOLVER=direct`, no column rescaling and the ordered
+CUDA build can retain all raw derivatives on the device. The host
+selects active coordinates from the compact statistics. The device
+centers and scales those rows and forms the upper triangle of the
+parameter Gram matrix in ordered 128-sample panels. The positive
+definite factorization and parameter update remain on the host.
+
+A second product checks the solution against the original uncentered
+columns, independently of the centered Gram matrix. The host applies
+the original mean correction, diagonal shift and residual tests. Both
+products borrow retired walker scratch. An unavailable workspace or a
+failed check restores the original columns for the host path. If the
+transfer fails, a full replay must reproduce the occupied labels, random
+streams, counters, energy samples and unnormalized moments. An unresolved
+replay stops the calculation.
+
+Inspect `MVMC_CHAIN_SR` for subsequent transfers and `resident=1` on
+successful steps. The benchmark adds these bytes to the batch totals.
+The [training example](#optimize-a-square-hubbard-state) exercises this
+path. Compare the number of resident steps with all measured SR steps.
 
 A small proposed amplitude triggers a direct signed determinant evaluation.
 When one is needed during measurement, the block can reevaluate up to
@@ -218,7 +259,10 @@ inverse-variance scaling. Report it separately from a measured stopping time. Re
 timings add no independent samples. Treat unresolved mixing, too few
 independent estimates and short optimizations as inconclusive.
 
-## Optimize a 12 by 12 Hubbard state
+## Optimize a square Hubbard state
+
+Use `--size 12`, `14` or `16` and change the lattice dimensions in
+the trial paths accordingly. The per-site criteria remain fixed.
 
 Use a single visible CUDA device and the same executable on both arms.
 The following example uses 48 physical cores for the OpenMP team and
@@ -242,8 +286,11 @@ direction and a 2 by 2 subcell. Two occupied projectors for opposite
 staggered fields of magnitude one give the initial pair matrix. Each
 signed orbital tie is checked before adding Gaussian noise of standard
 deviation $10^{-4}$ to its shared amplitude (PCG64 seed 1729).
-All 576 orbital amplitudes, one Gutzwiller factor and 47 of the 48
-charge Jastrow parameters can vary. Fixing the longest displacement
+For side $L$ the model declares $4L^2$ orbital amplitudes, one
+Gutzwiller factor and $(L/2+1)^2-1$ charge Jastrow coefficients.
+The supported sizes 12, 14 and 16 have 625, 848 and 1,105 parameters.
+The 14 × 14 case only received a short trajectory check.
+Fixing the longest displacement
 removes a redundant direction at fixed filling. SR can subsequently
 drop directions with small variance. Record the active dimensions.
 
@@ -283,7 +330,7 @@ The second command checks the recorded first scored pair against the
 training journal and build, then measures both states before training
 and after 72 and 120 updates. The intermediate state is row 73 of the
 pre-update records. The final checkpoint has no multi-step averaging.
-Each check uses 48 independent walkers, 256 initial warmup intervals and
+By default each check uses 48 independent walkers, 256 initial warmup intervals and
 two bins of 196,608 samples each. The three observations use consecutive
 disjoint groups of 48 seeds. Keep these separate from all training runs.
 
@@ -298,64 +345,106 @@ difference, combine the independent standard errors in quadrature.
 These are workload-specific diagnostics. They say nothing about the
 exact ground-state energy, convergence of every parameter, or the first
 time a target was crossed. Keep unresolved runs. If needed, repeat both
-arms with the same seeds and `--samples 393216` or `--samples 786432`
-in new directories. A standalone pair has `training_journal: null`
+arms with the same seeds and a larger per-bin budget in a new
+directory. Options include `--samples 393216`, `786432` and `1572864`.
+Set `--warmup` to discard a longer initial interval on every walker. A standalone pair has `training_journal: null`
 and supplies no evidence for a measured speedup.
 
 ### Measured training runs
 
-On 30 December 2026 the [tested source tree](https://github.com/cohsh/mVMC/tree/260340b6c5aefda6fb76854076eb17025661fa38)
-ran the example above with speedup-toolkit 0.4.0. The system had
-one socket with 72 Arm Neoverse-V2 cores and one NVIDIA GH200 120GB GPU
-(reporting 97,871 MiB). The benchmark used GNU 11.4.1, OpenBLAS 0.3.21,
-CUDA compiler 13.0.48, driver 615.71.09 and binary64 arithmetic.
-Product labels were checked separately from the saved environment.
-The build used `-O3`, disabled floating-point contraction, disabled MPI
-and enabled `MVMC_CUDA_ORDERED` for CUDA architecture 90. Each arm
-ran one process on 48 observed OpenMP cores and requested 24 BLAS threads.
+On 30 December 2026 the [tested source tree](https://github.com/cohsh/mVMC/tree/7d9125e250c08c81a14a98dc536ca00931366d12)
+used speedup-toolkit 0.4.0, a single visible NVIDIA GH200 120GB GPU
+(reporting 97,871 MiB) and one 72-core Arm Neoverse-V2 socket.
+The build used GNU 11.4.1, OpenBLAS 0.3.21, CUDA compiler 13.0.48,
+driver 615.71.09, binary64 arithmetic, CUDA architecture 90, `-O3`
+and disabled contraction. MPI was disabled. Device and CPU labels were
+checked separately from the saved metadata.
 
-The CPU screening varied OpenMP teams up to 72 threads, BLAS workers,
-storage and solver. The shortest CPU median among the tested full runs
-used a direct solve in parameter space. In the table, **Parameter**
-uses `--ordered-sr parameter`. **Dense** uses `--ordered-sr cuda` with the
-ordinary dense CPU solver as control. Each row gives the median and
-median absolute deviation of six complete solver runs in seconds.
-Set `--training-seed`, adapt both trial paths and use the indicated
-`--observation-seed` in the second command. Use fresh directories for
-each row. Energies and standard errors come from the independent
-final-state check in units of $t$.
+The CPU screen varied the solver, storage, OpenMP team and BLAS width.
+The fastest full-length CPU trials in this search used the
+parameter-space direct solve. Use `--ordered-sr parameter`, 144 walkers, 9,216 visits per
+step and the commands above. Set `--training-seed`, change both paths,
+and set `--observation-seed` to the number in the third column.
+Each arm ran as one process. The observed OpenMP team occupied distinct
+cores. The BLAS widths are requests.
 
-| Method | Training seed | Observation seed | CPU (s) | CUDA (s) | CPU / CUDA | Final $E/N$ | SE per site |
-|:---|---:|---:|---:|---:|---:|---:|---:|
-| Parameter | 123456789 | 5300000 | 7.763 ± 0.017 | 5.596 ± 0.007 | 1.387× | -0.849973 | 0.000043 |
-| Parameter | 123457789 | 5301000 | 7.712 ± 0.009 | 5.714 ± 0.105 | 1.350× | -0.850003 | 0.000057 |
-| Parameter | 123458789 | 5302000 | 7.749 ± 0.035 | 5.668 ± 0.029 | 1.367× | -0.850017 | 0.000045 |
-| Dense | 123456789 | 5300000 | 8.279 ± 0.018 | 6.083 ± 0.059 | 1.361× | -0.849973 | 0.000043 |
-| Dense | 123457789 | 5301000 | 8.176 ± 0.010 | 6.276 ± 0.036 | 1.303× | -0.850003 | 0.000057 |
-| Dense | 123458789 | 5302000 | 8.211 ± 0.038 | 6.218 ± 0.060 | 1.321× | -0.850017 | 0.000045 |
+| Side | OpenMP | BLAS | Frozen samples per bin | Parameters |
+|---:|---:|---:|---:|---:|
+| 12 | 48 | 24 | 196,608 | 625 |
+| 16 | 60 | 12 | 393,216 (first check) | 1,105 |
 
-The GPU finished first in all 36 pairs. Each GPU run for the last
-two seeds used one host starting factorization. All sampling steps
-ran on the requested backend. The host performed the linear solve in
-both arms. Median host peak RSS rose from 171.0 MiB for the parameter
-solver and 180.0 MiB for the dense solver to 383.5 MiB on the GPU runs.
-Device allocations are excluded.
+Times are the median ± median absolute deviation of six alternating
+whole-process runs, in seconds. The speedup divides the CPU median by
+the GPU median. The next column counts pairs reaching twice the speed.
+Energy and standard error are in units of $t$ per site from a separate
+measurement of the final state.
 
-All recorded energy and parameter histories matched at every step.
-Across the six traced warmup pairs, the maximum local-energy difference
-was below $1.43 \times 10^{-14}$. The largest reported parameter-space
-solve residual was below $3.03 \times 10^{-13}$.
-The independent checks passed the late energy, one-body and density
-comparisons. The final frozen states yielded about 118,000 to 121,000
-effective energy samples per 393,216 retained visits, estimated by
-summing the per-walker counts. These error bars apply only to energy
-at fixed parameters. The two methods share seeds and do not provide
-six independent replications.
+| Lattice | Training seed | Observation seed | CPU (s) | GPU (s) | Speedup | ≥2× | Final $E/N$ | SE |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 12 × 12 | 123456789 | 5300000 | 7.852 ± 0.012 | 3.889 ± 0.095 | 2.019× | 4/6 | -0.849973 | 0.000043 |
+| 12 × 12 | 123457789 | 5301000 | 7.805 ± 0.008 | 4.055 ± 0.037 | 1.925× | 2/6 | -0.850003 | 0.000057 |
+| 12 × 12 | 123458789 | 5302000 | 7.787 ± 0.006 | 3.870 ± 0.077 | 2.012× | 3/6 | -0.850017 | 0.000045 |
+| 16 × 16 | 123456789 | 5300000 | 25.535 ± 0.064 | 10.087 ± 0.200 | 2.531× | 6/6 | -0.849698 | 0.000032 |
+| 16 × 16 | 123457789 | 5301000 | 25.638 ± 0.029 | 10.018 ± 0.563 | 2.559× | 6/6 | -0.849639 | 0.000033 |
+| 16 × 16 | 123458789 | 5302000 | 25.790 ± 0.078 | 10.670 ± 0.183 | Inconclusive | — | — | — |
 
-Earlier implementations with backend-specific exponential rounding
-failed isolated local-energy checks despite agreement of the average
-energies. No speed ratio is assigned to those trials. The figures here
-compare backends of this fork. The [upstream comparison](../BENCHMARKS.md)
+For each model and seed the benchmark verified 720 measured GPU
+steps with resident derivatives and independent residual checks.
+The host performed Cholesky factorization and the parameter update.
+The largest reported residual was below $9.89 \times 10^{-13}$. Accepted-hop
+counts, update histories, final checkpoints, local energies and selected
+one-body and density correlations passed the fixed numerical criteria.
+The maximum absolute difference across all optimization warmup traces
+was below $4.64 \times 10^{-8}$ with the original combined absolute
+and relative tolerance.
+Both qualified 16 × 16 runs exceeded 2× in every timed pair. The
+12 × 12 medians were near 2× with one seed below that threshold.
+Some starting configurations needed a full skew factorization on
+the host. No measured GPU step required a full CPU replay. The
+median host RSS of the CPU control was 180 MiB at 12 × 12 and
+198 MiB at 16 × 16. The GPU process used more host memory in both
+cases.
+
+#### GPU memory and transfer costs
+
+A separate four-pair comparison used the first seed and the same
+layout for the [previous GPU solver](https://github.com/cohsh/mVMC/tree/260340b6c5aefda6fb76854076eb17025661fa38)
+and the current solver. Host peak RSS excludes device allocations.
+Transfer counts sum the completed batches and SR steps over one
+120-step optimization. Returning the smaller active matrix saves
+device-to-host traffic. Sending the active map and residual vectors
+increases traffic in the other direction.
+
+| Lattice | Previous GPU (s) | Current GPU (s) | Host RSS (MiB) | GPU to host (GB) | Host to GPU (GB) |
+|:---|---:|---:|---:|---:|---:|
+| 12 × 12 | 5.480 | 3.876 | 392.5 → 374.5 | 5.603 → 0.438 | 0.122 → 0.125 |
+| 16 × 16 | 14.442 | 9.915 | 428.5 → 382.1 | 9.859 → 1.221 | 0.383 → 0.387 |
+
+#### Scope of the statistical checks
+
+The first 16 × 16 pilot at 196,608 frozen samples per bin was
+inconclusive because one final-state chain showed a large split-chain
+shift. Both arms used 393,216 samples per bin in the larger-system
+comparison. The third seed triggered a similar warning after 72 updates.
+At 786,432 samples per bin the warning moved to the initial state.
+These two checks remain inconclusive.
+The [extended observation driver](https://github.com/cohsh/mVMC/blob/b2dea20c2b1029a0476ca11779d8a63ee2511bdf/benchmarks/hubbard_sr.py) permits a longer check on an
+existing pair without rerunning optimization. For the third 16 × 16
+seed we also used `--samples 1572864 --warmup 33025`. The warmup
+covers the earlier window of 256 initial intervals, two bins of 16,384
+visits per walker and one inter-bin interval. Two of the 48 final-state
+walkers still triggered the split-chain warning. We retain the timings
+but withhold the ratio and statistical conclusion for that seed.
+Earlier trials with different exponential rounding also failed isolated
+local-energy comparisons. Those attempts have no accepted speedup.
+
+The plateau check concerns energy at the three prescribed checkpoints.
+It does not bound variational bias, establish convergence of each
+parameter or locate the first time a statistical target is reached.
+The same seeds across sizes do not constitute six independent
+replications. These comparisons use two backends of this fork.
+[Previous measurements](https://github.com/cohsh/mVMC/blob/2671dd2fa839adf86c21f7a90b99fe57550ef77e/benchmarks/CHAINS.md#measured-training-runs)
+remain available. The [upstream comparison](../BENCHMARKS.md)
 uses separate CPU workloads.
 
 ## Compare against a tuned CPU control
