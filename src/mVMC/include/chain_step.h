@@ -3,6 +3,7 @@
 #define MVMC_CHAIN_STEP_H
 
 #include "chain_batch.h"
+#include "chain_proposal.h"
 #include "canonical_math.h"
 #include "cuda_hops.h"
 #include "hopping_draw.h"
@@ -234,6 +235,29 @@ static CHAIN_FN inline void chainDecode(const ChainModel *m, SFMTBlock *blocks,
 static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
     const int *occupied, const int *cfg, int remaining) {
   const int base = s->random.idx;
+  if (m->localParts >= 0) {
+    /* Each proposal consumes exactly four words. A refill can only
+     * occur in the first proposal, with a single writer to the stream. */
+    int length = (SFMT_WORDS - base) / 4;
+    if (!length) length = 1;
+    if (length > ChainWindow) length = ChainWindow;
+    if (length > remaining) length = remaining;
+    const int t = CHAIN_LANE;
+    if (t < length) {
+      ChainProposal *p = s->proposals + t;
+      int cursor = base + 4*t;
+      const uint32_t branch = sfmtTake(s->random.blocks, &cursor);
+      const uint32_t a = sfmtTake(s->random.blocks, &cursor);
+      const uint32_t b = sfmtTake(s->random.blocks, &cursor);
+      p->valid = chainMixedHop(m, cfg, branch, a, b, &p->move.row, &p->move.dest);
+      p->draw = sfmtReal(sfmtTake(s->random.blocks, &cursor));
+      p->after = cursor;
+      s->start[t] = t;
+    }
+    if (!t) s->length = length;
+    CHAIN_SYNC();
+    return;
+  }
   if (ChainWindow > 1) {
     for (int t = CHAIN_LANE; t < ChainStarts; t += CHAIN_WIDTH)
       chainDecode(m, s->random.blocks, occupied, cfg, base+t, 1, s->proposals+t);
@@ -552,6 +576,21 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
                       green, m->energy + index, &s->repair, scratch, pivots,
                       m->rows ? NULL : tile, changed)) return 0;
+    if (m->squareSide && !CHAIN_LANE) {
+      /* Preserve the weight of every visit. The first visit of each bin
+       * always recomputes both counts, including after a host replay. */
+      if (changed) {
+        ChainSquare value = {0, 0};
+        for (int y = 0; y < m->squareSide; ++y)
+          for (int x = 0; x < m->squareSide; ++x) {
+            const int up = x + m->squareSide*y, down = up + m->sites;
+            const int spin = (cfg[up] >= 0) - (cfg[down] >= 0);
+            value.doubles += chainDensity(cfg, up, down);
+            value.staggered += (x+y) % 2 ? -spin : spin;
+          }
+        m->squareTrace[index] = value;
+      } else m->squareTrace[index] = m->squareTrace[index-1];
+    }
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows, tile);
   }
 #ifdef __CUDACC__

@@ -7,10 +7,12 @@
 
 typedef struct { int from, dest; } ChainHop;
 typedef struct { int first, second; } ChainDensity;
+typedef struct { int doubles, staggered; } ChainSquare;
 typedef struct { int accepted, refreshes, complete; size_t direct; } ChainResult;
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
-  int count, samples, interval, warmup, fullGreen;
+  int count, samples, interval, warmup, fullGreen, squareSide;
+  int localParts;
   int stored, compact, momentCount, deferred;
   int orbitalSchedule, recovered, ordered, stageProducts;
   uint32_t electronFactor, siteFactor;
@@ -22,6 +24,7 @@ typedef struct {
   int *occupied;
   SFMTStream *streams;
   ChainResult *result;
+  ChainSquare *squareTrace;
   double *energy, *green, *moments;
   double *columns, *inverse, *scratch, *terms;
   int *cfg, *pivots;
@@ -71,6 +74,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   m->inputs = bytes;
   CHAIN_ARRAY(result, ChainResult, count);
   CHAIN_ARRAY(energy, double, total);
+  CHAIN_ARRAY(squareTrace, ChainSquare, m->squareSide ? total : 0);
   CHAIN_ARRAY(moments, double, m->momentCount);
   CHAIN_ARRAY(green, double, observations*count);
   /* A completed ensemble leaves the ordered sum in the first row.

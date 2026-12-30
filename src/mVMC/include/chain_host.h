@@ -228,6 +228,8 @@ static void commitChains(const ChainModel *m, const char *backend) {
           gpu ? (1 + (size_t)(m->recovered != 0)) * (m->outputEnd - m->outputStart)
                 + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0, m->ordered, gpu && m->deferred);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
+  if (m->localParts >= 0)
+    fprintf(stderr, "MVMC_CHAIN_MIX local_parts=%d attempts=%d\n", m->localParts, m->interval);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
       fprintf(stderr, "MVMC_SERIES chain=%d seed=%d accepted=%d energy=",
@@ -235,6 +237,17 @@ static void commitChains(const ChainModel *m, const char *backend) {
       for (int i = 0; i < series; ++i)
         fprintf(stderr, "%s%.17g", i ? "," : "", m->energy[(size_t)c*series+i]);
       fputc('\n', stderr);
+      if (m->squareSide) {
+        const ChainSquare *visits = m->squareTrace + (size_t)c*series;
+        fprintf(stderr, "MVMC_SQUARE chain=%d seed=%d side=%d electrons=%d doubles=",
+                c, RndSeed+c, m->squareSide, m->n);
+        for (int i = 0; i < series; ++i)
+          fprintf(stderr, "%s%d", i ? "," : "", visits[i].doubles);
+        fputs(" staggered=", stderr);
+        for (int i = 0; i < series; ++i)
+          fprintf(stderr, "%s%d", i ? "," : "", visits[i].staggered);
+        fputc('\n', stderr);
+      }
     }
   }
 }
@@ -346,10 +359,23 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
   int world;
   MPI_Comm_size(MPI_COMM_WORLD, &world);
   char *end;
-  const long count = strtol(request, &end, 10);
   const int sr = NVMCCalMode == 0;
   const int warmup = (int)(SamplingIntervals(step != 0) - NVMCSample);
-  const long long interval = ProposalsPerInterval();
+  long long interval = ProposalsPerInterval();
+  const char *parts = getenv("MVMC_CHAIN_LOCAL");
+  const char *attempts = getenv("MVMC_CHAIN_ATTEMPTS");
+  long local = -1;
+  if (parts) {
+    local = strtol(parts, &end, 10);
+    if (end == parts || *end || local < 0 || local > 15 || (local && !NTransfer))
+      chainError("MVMC_CHAIN_LOCAL requires 0 to 15 parts per 16 and edges for local moves");
+  }
+  if (attempts) {
+    interval = strtol(attempts, &end, 10);
+    if (!parts || end == attempts || *end || interval < 1 || interval > INT_MAX)
+      chainError("MVMC_CHAIN_ATTEMPTS requires mixed proposals and a positive count");
+  }
+  const long count = strtol(request, &end, 10);
   if (count <= 0 || *end || count > NVMCSample || NVMCSample % count ||
       RndSeed < 0 || RndSeed > INT_MAX-(count-1) || warmup < 0 ||
       interval <= 0 || NVMCSample + count*warmup > INT_MAX/interval)
@@ -398,6 +424,15 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
     }
     m.samples = NVMCSample; m.count = (int)count;
     m.interval = (int)interval;
+    m.localParts = (int)local;
+    const char *square = getenv("MVMC_CHAIN_SQUARE");
+    if (square) {
+      const long side = strtol(square, &end, 10);
+      if (sr || !mvmcOptionEnabled("MVMC_CHAIN_TRACE") || *end || side < 2 ||
+          side > Nsite || side % 2 || side*1LL*side != Nsite)
+        chainError("MVMC_CHAIN_SQUARE requires a fixed state, MVMC_CHAIN_TRACE=1 and an even square");
+      m.squareSide = (int)side;
+    }
     if (!chainBind(&m, NULL)) chainError("workspace overflow");
     chainBuffer = calloc(1, m.bytes - (external ? m.columnBytes : 0));
     if (!chainBuffer || !chainBind(&m, chainBuffer)) chainError("workspace unavailable");

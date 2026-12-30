@@ -392,13 +392,19 @@ _CHAIN_RECORD = re.compile(r"MVMC_CHAINS backend=(cpu|cuda|fallback)" + _counter
      "h2d", "d2h")) + "(?:" + _counter_fields(("host_starts", "ordered")) +
     "(?:" + _counter_fields(("deferred",)) + ")?)?")
 _CHAIN_SR = re.compile(r"MVMC_CHAIN_SR" + _counter_fields(("resident", "h2d", "d2h")))
+_CHAIN_MIX = re.compile(r"MVMC_CHAIN_MIX" + _counter_fields(("local_parts", "attempts")))
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
+_SQUARE = re.compile(r"MVMC_SQUARE" + _counter_fields(("chain", "seed", "side", "electrons")) +
+                     r" doubles=(?P<doubles>[0-9,]+) staggered=(?P<staggered>[-0-9,]+)")
 
 
-def chain_reports(work, count, *, series_tool=None, trace=True):
+def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
+                  local_parts=None, attempts=None, counters_only=False):
     """Verify step counters and, when requested, every individual walker trace."""
     fields = modpara_values(work / "modpara.def")
-    if not trace and int(fields["NVMCCalMode"]) != 0:
+    if counters_only and (trace or series_tool is not None):
+        raise ValueError("Counter-only timing cannot include series diagnostics")
+    if not trace and not counters_only and int(fields["NVMCCalMode"]) != 0:
         raise ValueError("Fixed-state diagnostics require walker traces")
     steps = int(fields[measurement_steps_key(fields)])
     samples, warmup, seed, interval, sites = (int(fields[key]) for key in
@@ -407,9 +413,23 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
         raise ValueError("Expected equally sized nonempty chains")
     seeds = list(range(seed, seed + count))
     energy = [[] for _ in seeds]
+    if local_parts is not None and (type(local_parts) is not int or not 0 <= local_parts <= 15):
+        raise ValueError("Invalid fraction of local proposals")
+    if attempts is not None and (local_parts is None or type(attempts) is not int or attempts < 1):
+        raise ValueError("Invalid mixed proposal count")
+    per_interval = interval * sites if attempts is None else attempts
+    prefixes = ("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR", "MVMC_CHAIN_MIX")
+    if square is not None:
+        if (not trace or int(fields["NVMCCalMode"]) != 1 or not isinstance(square, int)
+                or square < 2 or square % 2 or square*square != sites):
+            raise ValueError("Expected fixed-state traces on an even square lattice")
+        prefixes += ("MVMC_SQUARE",)
+        electrons = None
+        occupancy = [[] for _ in seeds]
+        staggered_z2 = [[] for _ in seeds]
     reports = []
     with (work / "run.log").open() as log:
-        records = (line.rstrip() for line in log if line.startswith(("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR")))
+        records = (line.rstrip() for line in log if line.startswith(prefixes))
         for line in records:
             transfer = _CHAIN_SR.fullmatch(line)
             if transfer:
@@ -431,7 +451,13 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
                     row.get("ordered", 0) > int(bool(row["sr_rows"])) or
                     row.get("deferred", 0) > int(match[1] == "cuda" and bool(row["sr_rows"]))):
                 raise ValueError("Invalid walker initialization or summation mode")
-            proposals = (samples + count * warmup) * interval * sites
+            if local_parts is not None:
+                mix = _CHAIN_MIX.fullmatch(next(records, ""))
+                if (not mix or int(mix["local_parts"]) != local_parts or
+                        int(mix["attempts"]) != per_interval):
+                    raise ValueError("Mismatched mixed proposal schedule")
+                row.update(local_parts=local_parts, attempts=per_interval)
+            proposals = (samples + count * warmup) * per_interval
             resident = (reports and reports[-1]["backend"] == "cuda" and
                         int(fields["NVMCCalMode"]) == 1 and row["sr_rows"] == 0)
             if (row["chains"] != count or row["samples"] != samples or
@@ -457,6 +483,27 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
                         accepted[-1] > proposals // count):
                     raise ValueError("Invalid chain energy or acceptance history")
                 energy[i].extend(values)
+                if square is not None:
+                    visit = _SQUARE.fullmatch(next(records, ""))
+                    if (not visit or int(visit["chain"]) != i or int(visit["seed"]) != expected or
+                            int(visit["side"]) != square or row["sr_rows"]):
+                        raise ValueError("Missing or reordered square trace")
+                    if electrons is None:
+                        electrons = int(visit["electrons"])
+                    if (int(visit["electrons"]) != electrons or electrons % 2 or
+                            not 0 < electrons < 2*sites):
+                        raise ValueError("Invalid square trace particle count")
+                    doubles = visit["doubles"].split(",")
+                    spins = visit["staggered"].split(",")
+                    if len(doubles) != len(values) or len(spins) != len(values):
+                        raise ValueError("Incomplete square trace")
+                    for d, m in zip(map(int, doubles), map(int, spins)):
+                        # Only singly occupied sites contribute to twice the
+                        # staggered spin. Square before averaging over visits.
+                        if not max(0, electrons-sites) <= d <= electrons//2 or m % 2 or abs(m) > electrons-2*d:
+                            raise ValueError("Inconsistent double occupancy or staggered spin")
+                        occupancy[i].append(d / sites)
+                        staggered_z2[i].append(m*m / (4*sites*sites))
             if sum(accepted) != row["accepted"]:
                 raise ValueError("Inconsistent chain acceptance total")
             reports.append(dict(row, backend=match[1], accepted_by_chain=accepted))
@@ -466,6 +513,8 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
     result = dict(seeds=seeds, steps=reports)
     if trace:
         result["energy"] = energy
+    if square is not None:
+        result.update(double_occupancy=occupancy, staggered_z2=staggered_z2)
     if series_tool is not None and int(fields["NVMCCalMode"]) == 1:
         from diagnose import ordered
         result["ordered"] = [ordered(values, series_tool) for values in energy]

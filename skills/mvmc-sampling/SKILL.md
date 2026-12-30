@@ -41,6 +41,35 @@ Specify a total-energy target with `--energy-se` before a
 Keep every stream if a half-to-half shift prompts a longer run. Report
 the measured budget separately from extrapolations to other errors.
 
+## Check a fixed-state walker ensemble
+
+Use one run directory containing `modpara.def` and `run.log`. Require
+`NVMCCalMode=1` and `MVMC_CHAIN_TRACE=1`. For example, a run with
+`MVMC_CHAINS=48` and `MVMC_CHAIN_SQUARE=12` supports
+
+```sh
+python3 skills/mvmc-sampling/scripts/diagnose.py ensemble run \
+  --chains 48 --square 12 --series-tool "${BUILD_DIR:-build}/tool/mvmc_series" --json
+```
+
+Omit `--square` for energy per site alone. Before using it, verify an
+even square of side L with site index `x + L*y`. The extra traces give
+double occupancy per site and the squared staggered magnetization per
+site, `(sum_i (-1)^(x+y) S_i^z / Nsite)^2`, averaged after squaring.
+For mixed updates only, match `--local-parts` (0 to 15) to the run.
+Supply `--attempts` if the run set an explicit proposal count per
+walker interval, including warmup. The default is `Nsite * NVMCInterval`.
+Specify `--discard` in visits per walker before inspecting the data.
+
+Check each observable's `reasons` and `per_chain` by seed. Compare the
+SE across independent means with the within-chain prediction. Classical
+split R-hat above 1.01, unresolved autocorrelation or a three-SE drift
+warning leaves the combined SE and effective count inconclusive. The
+Gaussian Bonferroni reference describes the largest absolute half-chain
+shift across walkers for that observable. It cannot clear a warning.
+Repeat with longer chains and independent starts, keeping all walkers.
+An estimated SE alone cannot establish SR convergence.
+
 ## Inspect a worked example
 
 From the repository root with a test build and `PFAFFIAN_BLOCKED=OFF`, run

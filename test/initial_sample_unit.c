@@ -15,6 +15,7 @@ extern int omp_get_max_threads(void);
 #include "canonical_config.h"
 #include "SFMT.h"
 #include "hopping_draw.h"
+#include "chain_proposal.h"
 
 #include "../src/mVMC/initial_sample.c"
 
@@ -332,6 +333,71 @@ static void test_random_stream(void) {
   }
 }
 
+/* A sector is indexed by the position of the lone particle (ne=1) or
+ * hole (ne=2) for each spin. The down-spin graph has an isolated site.
+ * Count the proposal kernel independently of any wave function. */
+static void test_mixed_hops(int ne, int parts) {
+  ChainHop edges[] = {{0,1}, {0,1}, {4,5}, {1,2}, {4,5}, {3,3}};
+  const int multiplicity[2][3][3] = {
+      {{0,2,0}, {2,0,1}, {0,1,0}}, {{0,0,0}, {0,0,2}, {0,2,0}}};
+  ChainModel m = {.n = 2*ne, .sites = 3, .nt = 6, .hop = edges, .localParts = parts};
+  int q[9][9] = {{0}};
+  for (int x = 0; x < 9; ++x) {
+    const int pos[2] = {x%3, x/3};
+    int cfg[6], occupied[4];
+    for (int s = 0; s < 2; ++s) {
+      int label = (s+1)*ne;
+      for (int i = 0; i < 3; ++i) {
+        const int k = 3*s+i;
+        cfg[k] = -1;
+        if ((i == pos[s]) == (ne == 1)) {
+          cfg[k] = --label;
+          occupied[label] = k;
+        }
+      }
+    }
+    /* Include all rejected low words (four for six edges, one for three
+     * sites), then complete residue cycles. UINT32_MAX represents the
+     * same residues as 9 and 3 respectively. */
+    for (uint32_t t = 0; t < 32; ++t) {
+      const uint32_t branch = (t & 15u) | ((t >> 4) << 31);
+      for (uint32_t i = 0; i < 10; ++i) {
+        for (uint32_t j = 0; j < 4; ++j) {
+          int row = -1, dest = -1, y = x;
+          const int move = chainMixedHop(&m, cfg, branch, i == 9 ? UINT32_MAX : i,
+                                         j == 3 ? UINT32_MAX : j, &row, &dest);
+          if (move) {
+            if (move != 1 || row < 0 || row >= m.n || dest < 0 || dest >= 6 ||
+                cfg[dest] != -1 || dest/3 != row/ne) {
+              CHECK(0, "invalid mixed hop ne=%d parts=%d state=%d", ne, parts, x);
+              return;
+            }
+            const int spin = row/ne;
+            const int next = (ne == 1 ? dest : occupied[row]) % 3;
+            y += (next-pos[spin]) * (spin ? 3 : 1);
+          }
+          ++q[x][y];
+        }
+      }
+    }
+  }
+  for (int x = 0; x < 9; ++x) {
+    for (int y = 0; y < 9; ++y) {
+      const int mid = y%3 + 3*(x/3);
+      CHECK(q[x][y] == q[y][x], "asymmetric proposal %d -> %d, parts=%d", x, y, parts);
+      CHECK(q[x][mid] && q[mid][y], "unreachable %d -> %d, parts=%d", x, y, parts);
+      if (x == y) continue;
+      /* A global pair has two orders and three copies of its first
+       * residue. A local edge ignores the spin bit and all four b words. */
+      const int spin = x/3 != y/3;
+      const int copies = spin ? multiplicity[1][x/3][y/3] : multiplicity[0][x%3][y%3];
+      const int expected = spin && x%3 != y%3 ? 0 : 6*(16-parts) + 8*parts*copies;
+      CHECK(q[x][y] == expected, "mixed hop ne=%d parts=%d %d -> %d: %d vs %d",
+            ne, parts, x, y, q[x][y], expected);
+    }
+  }
+}
+
 int main(void) {
   const uint32_t sizes[] = {1, 2, 3, 8, 31, 63, 99, 256, 257, 65537, INT32_MAX};
   for (size_t i = 0; i < sizeof(sizes)/sizeof(*sizes); ++i) {
@@ -341,6 +407,8 @@ int main(void) {
       CHECK(hopRemainder(words[k], d, factor) == words[k] % d, "hop remainder");
   }
   test_random_stream();
+  for (int ne = 1; ne <= 2; ++ne)
+    for (int parts = 0; parts < 16; ++parts) test_mixed_hops(ne, parts);
   test_charge_inversion();
   test_unchanged();
   test_above_half_filling();

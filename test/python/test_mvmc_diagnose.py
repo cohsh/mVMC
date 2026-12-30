@@ -107,6 +107,30 @@ def main(cli, estimator):
         trace([1, "nan", 3], fail=True)
         trace(["1 2", "3 4"], fail=True)
 
+        params = root / "modpara.def"
+        params.write_text("NVMCCalMode 1\nNDataQtySmp 1\nNVMCSample 8\nNVMCWarmUp 1\n"
+                          "RndSeed 31\nNVMCInterval 1\nNsite 4\n")
+        (root / "run.log").write_text(
+            "MVMC_CHAINS backend=cpu chains=2 samples=8 warmup=1 proposals=40 "
+            "accepted=10 refreshes=2 green=0 sr_rows=0 h2d=0 d2h=0\n" + "".join(
+                f"MVMC_SERIES chain={i} seed={31+i} accepted=5 energy=0,{values}\n"
+                f"MVMC_SQUARE chain={i} seed={31+i} side=2 electrons=4 "
+                "doubles=0,1,2,0 staggered=4,2,0,-4\n"
+                for i, values in enumerate(("-4,-8,-12", "-8,-12,-16"))))
+        ensemble = ("ensemble", root, "--chains", 2, "--series-tool", estimator, "--discard", 1)
+        assert set(check(*ensemble)["observables"]) == {"energy_per_site"}
+        result = check(*ensemble, "--square", 2)
+        assert result["status"] == "inconclusive" and result["seeds"] == [31, 32]
+        assert result["visits_per_chain"] == 3 and result["sites"] == 4
+        observables = result["observables"]
+        assert observables["energy_per_site"]["mean"] == -2.5
+        assert observables["double_occupancy"]["mean"] == .25
+        assert math.isclose(observables["staggered_z2"]["mean"], 5 / 48)
+        check(*ensemble, "--square", 4, fail=True)
+        params.write_text(params.read_text().replace("NVMCCalMode 1", "NVMCCalMode 0")
+                          + "NSROptItrStep 1\n")
+        check(*ensemble, fail=True)
+
 
 if __name__ == "__main__":
     main(*sys.argv[1:])

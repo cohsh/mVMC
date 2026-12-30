@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/mvmc-analysis/scripts"))
 sys.path.insert(0, str(ROOT / "test/python"))
 from mvmc_data import read_energy, read_energy_bin, read_srinfo, read_table
-from regression import read_time
+from regression import chain_reports, modpara_values, read_time
 
 
 def replica_statistics(means, seeds, *, chains=()):
@@ -198,9 +198,32 @@ def one_bin(path):
     return float(read_energy_bin(path)[0, 0])
 
 
+def chain_ensemble(work, count, series_tool, *, discard=0, square=None, local_parts=None,
+                   attempts=None):
+    """Read one fixed-state run and diagnose each retained walker observable."""
+    from ensemble import diagnose_ensemble
+
+    fields = modpara_values(work / "modpara.def")
+    if fields["NVMCCalMode"] != "1":
+        raise ValueError("Ensemble diagnostics require a fixed wave function")
+    settings = dict(square=square, local_parts=local_parts, attempts=attempts)
+    settings = {key: value for key, value in settings.items() if value is not None}
+    traces = chain_reports(work, count, series_tool=None, trace=True, **settings)
+    sites = int(fields["Nsite"])
+    observables = dict(energy_per_site=np.asarray(traces["energy"], dtype=float) / sites)
+    if square is not None:
+        for name in ("double_occupancy", "staggered_z2"):
+            observables[name] = traces[name]
+    report = diagnose_ensemble(observables, traces["seeds"], series_tool, discard=discard)
+    return dict(report, sites=sites, **settings)
+
+
 def diagnose(args):
     if args.mode == "acceptance":
         return acceptance(args.time_log)
+    if args.mode == "ensemble":
+        return chain_ensemble(args.work, args.chains, args.series_tool, discard=args.discard,
+                              square=args.square, local_parts=args.local_parts, attempts=args.attempts)
     if args.mode == "sr":
         report, _ = read_sr_history(args.history, energy=args.energy, time_log=args.time_log,
                                     expected_steps=args.expected_steps, max_update=args.max_update)
@@ -262,6 +285,7 @@ def main():
     for mode, help_text in (
             ("sr", "SR diagnostics with optional energy and time histories"),
             ("acceptance", "Trial-weighted rates from one time log"),
+            ("ensemble", "Ordered walker traces from one fixed-state run"),
             ("trace", "One scalar column per file, one fixed-state chain per file"),
             ("bins", "Consecutive ordinary energy files from one fixed-state run"),
             ("replicas", "One ordinary energy file per independent matched run")):
@@ -269,6 +293,15 @@ def main():
         command.add_argument("--json", action="store_true", help="Emit compact JSON")
         if mode == "acceptance":
             command.add_argument("time_log", type=Path)
+        elif mode == "ensemble":
+            command.add_argument("work", type=Path, help="Directory containing modpara.def and run.log")
+            command.add_argument("--chains", type=int, required=True, help="Expected walker count")
+            command.add_argument("--square", type=int, metavar="L",
+                                 help="Check square observables for even L and site = x + L*y")
+            command.add_argument("--local-parts", type=int,
+                                 help="Expected local parts in a mixed update (0 to 15)")
+            command.add_argument("--attempts", type=int,
+                                 help="Mixed-update attempts per walker interval, including warmup")
         elif mode == "sr":
             command.add_argument("history", type=Path)
             command.add_argument("--energy", type=Path)
@@ -280,13 +313,13 @@ def main():
             command.add_argument("--target-se", type=positive)
             if mode != "bins":
                 command.add_argument("--seeds", type=int, nargs="+", required=mode == "replicas")
-            if mode != "replicas":
-                default = Path(os.getenv("BUILD_DIR", "build")) / "tool/mvmc_series"
-                command.add_argument("--series-tool", type=Path,
-                                     default=default if default.exists() else
-                                     Path(shutil.which("mvmc_series") or default))
-                command.add_argument("--discard", type=int, default=0,
-                                     help="Remove leading records per chain or ordered bin sequence")
+        if mode in ("ensemble", "trace", "bins"):
+            default = Path(os.getenv("BUILD_DIR", "build")) / "tool/mvmc_series"
+            command.add_argument("--series-tool", type=Path,
+                                 default=default if default.exists() else
+                                 Path(shutil.which("mvmc_series") or default))
+            command.add_argument("--discard", type=int, default=0,
+                                 help="Remove leading records per chain or ordered bin sequence")
     args = parser.parse_args()
     if not args.mode:
         parser.error("Select a diagnostic")

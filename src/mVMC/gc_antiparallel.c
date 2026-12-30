@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "include/gc_antiparallel.h"
+#include "include/uniform_word.h"
 #include "include/metropolis.h"
 
 int GCAntiEnabled(const int grandCanonical, const int orbitalGeneral) {
@@ -178,8 +179,7 @@ uint32_t GCAntiDrawBelow(const uint32_t bound, uint32_t (*next32)(void)) {
   uint32_t threshold;
   uint32_t x;
   if (bound == 0 || next32 == NULL) return UINT32_MAX;
-  /* 2^32 mod bound words are discarded so every residue is equally likely. */
-  threshold = (uint32_t)(0U - bound) % bound;
+  threshold = uniformWordThreshold(bound);
   do {
     x = next32();
   } while (x < threshold);
