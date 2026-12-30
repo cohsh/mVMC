@@ -32,6 +32,7 @@
 #define SFMT_H
 
 #include <stdio.h>
+#include "SFMT-stream.h"
 
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
   #include <inttypes.h>
@@ -99,8 +100,7 @@ inline static double genrand_real1(void)
 /** generates a random number on [0,1)-real-interval */
 inline static double to_real2(uint32_t v)
 {
-    return v * (1.0/4294967296.0); 
-    /* divided by 2^32 */
+    return sfmtReal(v);
 }
 
 /** generates a random number on [0,1)-real-interval */

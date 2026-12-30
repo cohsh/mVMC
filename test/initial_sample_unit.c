@@ -308,7 +308,31 @@ static void test_charge_inversion(void) {
   CHECK(visited == 400, "incomplete charge enumeration");
 }
 
+/* The bulk API uses the array recurrence. Check state export before,
+ * during and at the end of a scalar refill, then cross several more. */
+static void test_random_stream(void) {
+  static _Alignas(16) uint32_t expected[8 * SFMT_WORDS];
+  const int offsets[] = {0, 1, SFMT_WORDS - 1, SFMT_WORDS, SFMT_WORDS + 1};
+  for (unsigned seed = 11; seed <= 14; ++seed) {
+    init_gen_rand(seed);
+    fill_array32(expected, 8 * SFMT_WORDS);
+    for (size_t i = 0; i < sizeof(offsets)/sizeof(*offsets); ++i) {
+      init_gen_rand(seed);
+      for (int j = 0; j < offsets[i]; ++j) (void)gen_rand32();
+      SFMTStream stream;
+      sfmtExport(&stream);
+      for (int j = offsets[i]; j < 8 * SFMT_WORDS; ++j) {
+        if (sfmtNext(&stream) != expected[j] || gen_rand32() != expected[j]) {
+          CHECK(0, "stream mismatch at seed %u, offset %d, word %d", seed, offsets[i], j);
+          return;
+        }
+      }
+    }
+  }
+}
+
 int main(void) {
+  test_random_stream();
   test_charge_inversion();
   test_unchanged();
   test_above_half_filling();

@@ -1,15 +1,17 @@
 #ifndef SFMT_PARAMS19937_H
 #define SFMT_PARAMS19937_H
 
-#define POS1	122
-#define SL1	18
-#define SL2	1
-#define SR1	11
-#define SR2	1
-#define MSK1	0xdfffffefU
-#define MSK2	0xddfecb7fU
-#define MSK3	0xbffaffffU
-#define MSK4	0xbffffff6U
+#include "SFMT-stream.h"
+
+#define POS1	SFMT_POS1
+#define SL1	SFMT_SL1
+#define SL2	SFMT_SL2
+#define SR1	SFMT_SR1
+#define SR2	SFMT_SR2
+#define MSK1	SFMT_MSK1
+#define MSK2	SFMT_MSK2
+#define MSK3	SFMT_MSK3
+#define MSK4	SFMT_MSK4
 #define PARITY1	0x00000001U
 #define PARITY2	0x00000000U
 #define PARITY3	0x00000000U
