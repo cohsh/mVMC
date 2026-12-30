@@ -262,6 +262,7 @@ def check_chain_batch(solver, directory, local, no_device):
     # The single-component state has the same analytic energy. Compare
     # four independent runs with the combined estimator on identical draws.
     histories = {}
+    dense_downloads = {}
 
     def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu", cg=0, store=0,
               transfers=None, shift=0.0, greens=None, bins=1, retry=False):
@@ -287,6 +288,11 @@ def check_chain_batch(solver, directory, local, no_device):
                     reused = steps[b-1]["backend"] == "cuda"
                     if (step["h2d"] == 0) != reused:
                         raise AssertionError((work.name, "Unexpected upload", step))
+                if expected == "cuda" and sr and not cg:
+                    # With more samples than rows, both direct modes return
+                    # the same moments. Neither should download columns.
+                    if dense_downloads.setdefault((count, b), step["d2h"]) != step["d2h"]:
+                        raise AssertionError((work.name, "Unexpected SR column transfer", step))
             # A cursor error after a rejection or SFMT refill can preserve
             # the averaged observables while changing the visit order.
             energies = np.asarray(report["energy"]) - shift

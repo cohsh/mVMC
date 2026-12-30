@@ -216,8 +216,9 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   }
   /* A failed copy cannot advance the host checkpoint. Replay overwrites
    * every derivative column before the solver is allowed to read it. */
-  if (ok && host->columnBytes)
-    ok = cudaMemcpy(host->columns, device.columns, host->columnBytes,
+  const size_t columns = chainColumnTransfer(host);
+  if (ok && columns)
+    ok = cudaMemcpy(host->columns, device.columns, columns,
                     cudaMemcpyDeviceToHost) == cudaSuccess;
   return ok;
 }

@@ -185,7 +185,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
           "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
           m->ng+m->nd, m->rows, gpu ? m->uploaded : 0,
-          gpu ? m->outputEnd-m->outputStart + m->columnBytes : 0);
+          gpu ? m->outputEnd-m->outputStart + chainColumnTransfer(m) : 0);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
@@ -250,19 +250,26 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
     m.n = Nsize; m.sites = Nsite; m.ngutz = NGutzwillerIdx; m.nj = NJastrowIdx;
     m.nt = NTransfer; m.nu = Nsite;
     m.ng = sr ? 0 : NCisAjs; m.nd = sr ? 0 : (int)nd;
+    const int external = sr && (NSRCG || NStoreO);
     if (sr) {
       const SRLayout layout = SRBufferLayout();
       m.rows = layout.rows;
-      m.stored = NSRCG || NStoreO;
+      m.stored = external;
       m.compact = SRCompactMoments();
+#ifndef _DEBUG_DUMP_SROPTO_STORE
+      /* A dense direct step consumes only OO and HO. Returning the
+       * complete overlap saves rows*(samples-rows) doubles when positive.
+       * Compact solvers and their retries still need the individual columns. */
+      if (gpu && !NSRCG && !m.compact && NVMCSample > m.rows) m.stored = 0;
+#endif
       m.momentCount = m.stored && !m.compact ? m.rows : layout.moments;
     }
     m.samples = NVMCSample; m.count = (int)count;
     m.interval = (int)interval;
     if (!chainBind(&m, NULL)) chainError("workspace overflow");
-    chainBuffer = calloc(1, m.bytes - m.columnBytes);
+    chainBuffer = calloc(1, m.bytes - (external ? m.columnBytes : 0));
     if (!chainBuffer || !chainBind(&m, chainBuffer)) chainError("workspace unavailable");
-    if (m.stored) {
+    if (external) {
       if (!SROptO_Store_real) chainError("missing SR column storage");
       m.columns = SROptO_Store_real;
     }

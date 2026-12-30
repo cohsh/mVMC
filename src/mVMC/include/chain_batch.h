@@ -75,10 +75,14 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(cfg, int, 2*sites*count);
   CHAIN_ARRAY(pivots, int, n*count);
   CHAIN_ARRAY(columns, double, rows*total);
-  m->columnBytes = m->stored ? sizeof(double)*rows*total : 0;
+  m->columnBytes = sizeof(double)*rows*total;
 #undef CHAIN_ARRAY
   m->bytes = bytes;
   return 1;
+}
+
+static inline size_t chainColumnTransfer(const ChainModel *m) {
+  return m->stored ? m->columnBytes : 0;
 }
 
 static inline size_t chainReductionSize(const ChainModel *m) {
