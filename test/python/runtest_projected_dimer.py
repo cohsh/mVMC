@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-valida
 import hubbard_dimer as dimer
 from nbodyg_exact_oracle import write_initial
 from mvmc_data import read_energy, read_table
-from regression import (charge_inversions, check_mpi_size, cmake_enabled, cmake_fields,
+from regression import (chain_reports, charge_inversions, check_mpi_size, cmake_enabled, cmake_fields,
                         cuda_batches, cuda_hops, cuda_sr, read_time, sr_solvers)
 
 
@@ -79,7 +79,7 @@ def check_observables(work, local, ratio=dimer.PAIR):
 
 
 def run_case(solver, work, pair, procs, cg=None, path=0, *,
-             samples=SAMPLES, seed=SEED, optimize=ONE_ENTRY, store=None, bins=1):
+             samples=SAMPLES, seed=SEED, optimize=ONE_ENTRY, store=None, bins=1, translations=2):
     # SR-CG supports independent chains only. Split a single
     # chain over all ranks for fixed-state and direct SR runs.
     settings = dict(NDataQtySmp=bins, NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
@@ -88,7 +88,7 @@ def run_case(solver, work, pair, procs, cg=None, path=0, *,
                         NSRCG=cg, DSROptStepDt=DT, DSROptStaDel=SHIFT)
     if store is not None:
         settings["NStore"] = store
-    dimer.prepare(work, samples, seed, pair_matrix=pair, n_mp_trans=2,
+    dimer.prepare(work, samples, seed, pair_matrix=pair, n_mp_trans=translations,
                   optimize=optimize, settings=settings)
     try:
         dimer.run(solver, work, procs)
@@ -252,6 +252,63 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
         raise AssertionError((stage, label, initial, visits["sample"]))
 
 
+def check_chain_batch(solver, directory, local, no_device):
+    # The single-component state has the same analytic energy. Compare
+    # four independent runs with the combined estimator on identical draws.
+    def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu"):
+        work = directory / ("chains-" + label)
+        options = dict(OMP_NUM_THREADS="1")
+        if count:
+            options.update(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1")
+        with patch.dict(os.environ, **options):
+            run_case(solver, work, dimer.PAIR_MATRIX, None, 0 if sr else None, samples=samples,
+                     seed=seed, optimize=ALL_ENTRIES, store=0, translations=1)
+        if count:
+            report = chain_reports(work, count)
+            expected = "fallback" if backend == "cuda" and no_device else backend
+            step, = report["steps"]
+            if step["backend"] != expected or step["sr_rows"] != (5 if sr else 0):
+                raise AssertionError((work.name, step))
+            if not sr:
+                if not np.isin(report["energy"], local).all():
+                    raise AssertionError("Invalid dimer local energy")
+                np.testing.assert_allclose(np.mean(report["energy"]),
+                                           check_observables(work, local)[0], rtol=0,
+                                           atol=dimer.IDENTITY_TOLERANCE)
+        return work
+
+    # A zero orbital needs a direct value before a move is rejected.
+    # A failed GPU trial must restart with the original RNG and labels.
+    node = dimer.PAIR_MATRIX.copy()
+    node[0, 0] = 0.0
+    outputs = []
+    for mode in ("native", "cpu", "cuda"):
+        w = directory / f"chains-node-{mode}"
+        extra = {} if mode == "native" else dict(MVMC_CHAINS="1", MVMC_CHAIN_TRACE="1",
+                                                 MVMC_CHAIN_BACKEND=mode)
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", **extra):
+            run_case(solver, w, node, None, translations=1)
+        if mode == "cuda" and chain_reports(w, 1)["steps"][0]["backend"] != "fallback":
+            raise AssertionError("Missing direct-value replay")
+        outputs.append(w / "output")
+    check_records(outputs, fixed_records(1))
+
+    separate = [solve(f"seed-{i}", samples=SAMPLES // 4, seed=SEED+i) for i in range(4)]
+    mean = np.mean([check_observables(w, local) for w in separate], axis=0)
+    for sr in (False, True):
+        ref = solve(f"reference-{sr}", sr=sr)
+        files = ["zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"] if sr else fixed_records(1)
+        for count in (1, 4):
+            outputs = [ref / "output"] if count == 1 else []
+            for backend in ("cpu", "cuda"):
+                w = solve(f"{backend}-{count}-{sr}", count=count, sr=sr, backend=backend)
+                outputs.append(w / "output")
+                if count == 4 and not sr:
+                    np.testing.assert_allclose(check_observables(w, local), mean, rtol=0,
+                                               atol=dimer.IDENTITY_TOLERANCE)
+            check_records(outputs, files)
+
+
 def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, ordered):
     kind, parts = ("complex", 2) if np.iscomplexobj(pair) else ("real", 1)
     suffix = "-ordered" if ordered else ""
@@ -331,6 +388,8 @@ def exercise(build, directory, *, cuda=False, no_device=False):
         settings = cmake_fields(build, {"MVMC_CUDA_ORDERED", "MVMC_CUDA_HOPS", "PFAFFIAN_BLOCKED"})
         if cmake_enabled(settings.get("MVMC_CUDA_HOPS", "OFF")):
             blocked = cmake_enabled(settings.get("PFAFFIAN_BLOCKED", "OFF"))
+            if not blocked:
+                check_chain_batch(solver, directory, local, no_device)
             for label, pair in cases.items():
                 check_cuda_hops(solver, directory, label, pair, local, procs,
                                 no_device=no_device, blocked=blocked)
