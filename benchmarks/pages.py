@@ -9,6 +9,7 @@ from results import ARMS, dispersion, ratios
 
 REPO = "https://github.com/cohsh/mVMC"
 BLOB = REPO + "/blob/develop/"
+PAGES = "https://cohsh.github.io/mVMC/"
 STATUS = {"within_budget": "Within budget", "regression": "Regression",
           "inconclusive": "Inconclusive", "invalid": "Not comparable"}
 OBS = {"energy": "Total energy", "green": "One-body Green function",
@@ -343,7 +344,9 @@ def site_text(summary, changes):
     def site_link(match):
         url = match[1]
         if url.startswith("docs/data/"):
-            url = url[5:]
+            # A relative link can be rewritten with the build service's
+            # internal base URL instead of the public project URL.
+            url = PAGES + url[5:]
         elif not url.startswith("https://"):
             url = BLOB + url
         return "](" + url + ")"

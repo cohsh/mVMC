@@ -521,6 +521,11 @@ class Protocol(BenchmarkCase):
             self.assertNotEqual(key, site_group("CPU A", dict(record, **change)))
 
     def test_site_selection(self):
+        from pages import site_text
+        links = site_text("[Run](docs/data/run.json)", "- [Host](docs/data/environments/host.json)")
+        for path in ("run.json", "environments/host.json"):
+            self.assertIn(f"](https://cohsh.github.io/mVMC/data/{path})", links)
+
         def rows(suite, *items):
             record = dict(suite=suite, version="2.0.0", rows=[])
             for name, elapsed in items:

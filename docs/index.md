@@ -26,7 +26,7 @@ Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). [Repositor
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Selected cases 2.0.0** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [908b5a83c3](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Standard](data/2026-12-29-standard-a189ee6e509d6209.json) · [Smoke](data/2026-12-29-smoke-f3a974e5f5901479.json) · [Large](data/2026-12-29-large-d32cedfb824a13ee.json) · [Models](data/2026-12-29-models-afeda5ba77d758a8.json)
+**Selected cases 2.0.0** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [908b5a83c3](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1) · [Environment](https://cohsh.github.io/mVMC/data/environments/env-b0380bb2457155cb747fab4f.json) · [Standard](https://cohsh.github.io/mVMC/data/2026-12-29-standard-a189ee6e509d6209.json) · [Smoke](https://cohsh.github.io/mVMC/data/2026-12-29-smoke-f3a974e5f5901479.json) · [Large](https://cohsh.github.io/mVMC/data/2026-12-29-large-d32cedfb824a13ee.json) · [Models](https://cohsh.github.io/mVMC/data/2026-12-29-models-afeda5ba77d758a8.json)
 
 <div class="timing"><svg xmlns="http://www.w3.org/2000/svg" role="img" width="819" height="336" viewBox="0 0 819 336">
 <title>Fixed work in seconds on equal logarithmic axes</title>
@@ -142,7 +142,7 @@ Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). [Repositor
 
 2 sockets, 64 cores, 125.5 GiB · GNU 8.5.0 (C/C++/Fortran) · BLAS/LAPACK MKL unknown, GMP 6.1.2, MPFR 3.1.6, MPI not launched, GNU OpenMP 8.5.0, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF · All site pairs, 64 momenta. Elapsed time for 12 concurrent chains on distinct cores. Layout and peak RSS are per process.
 
-**Spin-Correlations 2.0.0** · Requested on fork **green-products** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [908b5a83c3](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1) · [Environment](data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](data/2026-12-29-spin-correlations-c94c919dddc6c0cc.json)
+**Spin-Correlations 2.0.0** · Requested on fork **green-products** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [908b5a83c3](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1) · [Environment](https://cohsh.github.io/mVMC/data/environments/env-b0380bb2457155cb747fab4f.json) · [Data](https://cohsh.github.io/mVMC/data/2026-12-29-spin-correlations-c94c919dddc6c0cc.json)
 
 **Slower** — input generation (1 comparison).
 
@@ -152,7 +152,7 @@ Unofficial C fork of [mVMC](https://github.com/issp-center-dev/mVMC). [Repositor
 
 2 sockets, 128 cores, 251.2 GiB · GNU 10.3.0 (C/C++/Fortran) · BLAS/LAPACK OpenBLAS 0.3.15, MPI not launched, GNU OpenMP unknown, PFAPACK ebaa11b722 · BLAS threads 1 · Block updates OFF
 
-**Selected cases 2.0.0** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [908b5a83c3](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1) · [Environment](data/environments/env-8ed7af5d03fcec26bc1df8a2.json) · [Standard](data/2026-12-29-standard-050e09524d38eb2a.json) · [Smoke](data/2026-12-29-smoke-4820a9b2ad7631a4.json) · [Large](data/2026-12-29-large-e095fddd2d3b6125.json) · [Models](data/2026-12-29-models-c222b0f39396ddae.json)
+**Selected cases 2.0.0** · 2026-12-29 UTC · Upstream 1.5.0 [fbe4d1daeb](https://github.com/cohsh/mVMC/commit/fbe4d1daeb152874e498d52a53259f3c6c0b290c) → fork [908b5a83c3](https://github.com/cohsh/mVMC/commit/908b5a83c37cefad90a7af37fc43c042d993aea1) · [Environment](https://cohsh.github.io/mVMC/data/environments/env-8ed7af5d03fcec26bc1df8a2.json) · [Standard](https://cohsh.github.io/mVMC/data/2026-12-29-standard-050e09524d38eb2a.json) · [Smoke](https://cohsh.github.io/mVMC/data/2026-12-29-smoke-4820a9b2ad7631a4.json) · [Large](https://cohsh.github.io/mVMC/data/2026-12-29-large-e095fddd2d3b6125.json) · [Models](https://cohsh.github.io/mVMC/data/2026-12-29-models-c222b0f39396ddae.json)
 
 <div class="timing"><svg xmlns="http://www.w3.org/2000/svg" role="img" width="819" height="336" viewBox="0 0 819 336">
 <title>Fixed work in seconds on equal logarithmic axes</title>
