@@ -302,6 +302,62 @@ arms with the same seeds and `--samples 393216` or `--samples 786432`
 in new directories. A standalone pair has `training_journal: null`
 and supplies no evidence for a measured speedup.
 
+### Measured training runs
+
+On 30 December 2026 the [tested source tree](https://github.com/cohsh/mVMC/tree/260340b6c5aefda6fb76854076eb17025661fa38)
+ran the example above with speedup-toolkit 0.4.0. The system had
+one socket with 72 Arm Neoverse-V2 cores and one NVIDIA GH200 120GB GPU
+(reporting 97,871 MiB). The benchmark used GNU 11.4.1, OpenBLAS 0.3.21,
+CUDA compiler 13.0.48, driver 615.71.09 and binary64 arithmetic.
+Product labels were checked separately from the saved environment.
+The build used `-O3`, disabled floating-point contraction, disabled MPI
+and enabled `MVMC_CUDA_ORDERED` for CUDA architecture 90. Each arm
+ran one process on 48 observed OpenMP cores and requested 24 BLAS threads.
+
+The CPU screening varied OpenMP teams up to 72 threads, BLAS workers,
+storage and solver. The shortest CPU median among the tested full runs
+used a direct solve in parameter space. In the table, **Parameter**
+uses `--ordered-sr parameter`. **Dense** uses `--ordered-sr cuda` with the
+ordinary dense CPU solver as control. Each row gives the median and
+median absolute deviation of six complete solver runs in seconds.
+Set `--training-seed`, adapt both trial paths and use the indicated
+`--observation-seed` in the second command. Use fresh directories for
+each row. Energies and standard errors come from the independent
+final-state check in units of $t$.
+
+| Method | Training seed | Observation seed | CPU (s) | CUDA (s) | CPU / CUDA | Final $E/N$ | SE per site |
+|:---|---:|---:|---:|---:|---:|---:|---:|
+| Parameter | 123456789 | 5300000 | 7.763 ± 0.017 | 5.596 ± 0.007 | 1.387× | -0.849973 | 0.000043 |
+| Parameter | 123457789 | 5301000 | 7.712 ± 0.009 | 5.714 ± 0.105 | 1.350× | -0.850003 | 0.000057 |
+| Parameter | 123458789 | 5302000 | 7.749 ± 0.035 | 5.668 ± 0.029 | 1.367× | -0.850017 | 0.000045 |
+| Dense | 123456789 | 5300000 | 8.279 ± 0.018 | 6.083 ± 0.059 | 1.361× | -0.849973 | 0.000043 |
+| Dense | 123457789 | 5301000 | 8.176 ± 0.010 | 6.276 ± 0.036 | 1.303× | -0.850003 | 0.000057 |
+| Dense | 123458789 | 5302000 | 8.211 ± 0.038 | 6.218 ± 0.060 | 1.321× | -0.850017 | 0.000045 |
+
+The GPU finished first in all 36 pairs. Each GPU run for the last
+two seeds used one host starting factorization. All sampling steps
+ran on the requested backend. The host performed the linear solve in
+both arms. Median host peak RSS rose from 171.0 MiB for the parameter
+solver and 180.0 MiB for the dense solver to 383.5 MiB on the GPU runs.
+Device allocations are excluded.
+
+All recorded energy and parameter histories matched at every step.
+Across the six traced warmup pairs, the maximum local-energy difference
+was below $1.43 \times 10^{-14}$. The largest reported parameter-space
+solve residual was below $3.03 \times 10^{-13}$.
+The independent checks passed the late energy, one-body and density
+comparisons. The final frozen states yielded about 118,000 to 121,000
+effective energy samples per 393,216 retained visits, estimated by
+summing the per-walker counts. These error bars apply only to energy
+at fixed parameters. The two methods share seeds and do not provide
+six independent replications.
+
+Earlier implementations with backend-specific exponential rounding
+failed isolated local-energy checks despite agreement of the average
+energies. No speed ratio is assigned to those trials. The figures here
+compare backends of this fork. The [upstream comparison](../BENCHMARKS.md)
+uses separate CPU workloads.
+
 ## Compare against a tuned CPU control
 
 Choose a physical observable, an absolute standard error target and the
