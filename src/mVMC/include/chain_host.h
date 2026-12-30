@@ -124,6 +124,15 @@ static void chainOperators(ChainModel *m) {
   }
   if (m->nj && !projectionFieldSize(peak, m->coupling))
     chainError("correlation field exceeds its error bound");
+  /* An ordered rebuild contains at most sites terms. Every proposal
+   * interval adds at most two terms per accepted charge transfer. Bound
+   * the difference from rebuilding each field separately using the sum
+   * of absolute terms and the standard gamma(k) addition error bound.
+   * Include both fields, both histories and the squared amplitude. */
+  if (m->nj && m->interval <= m->sites) {
+    const double k = m->sites + 2.0*m->interval + 8.0;
+    m->fieldMargin = 16.0 * DBL_EPSILON * k * k * (1.0 + peak);
+  }
   if (m->rows && !m->orbitalSchedule) m->orbitalSchedule = chainOrbitalSchedule(m);
 }
 

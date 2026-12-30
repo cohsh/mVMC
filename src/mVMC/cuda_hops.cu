@@ -215,6 +215,8 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
                    ChainStart prepare) {
   host->recovered = 0;
   ChainModel device = *host;
+  device.electronFactor = UINT32_MAX / (host->n / 2);
+  device.siteFactor = UINT32_MAX / host->sites;
   const size_t length = host->outputEnd - host->outputStart;
   const int fresh = !workspace->data;
   const size_t terms = host->rows && host->n <= hopThreads ?

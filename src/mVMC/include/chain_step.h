@@ -213,13 +213,13 @@ typedef struct {
   ChainProposal proposals[ChainStarts];
   int start[ChainWindow];
   double pf, logWeight;
-  int length, used, sinceRefresh, paired;
+  int length, used, sinceRefresh, paired, previous;
 } ChainStep;
 
 static CHAIN_FN inline void chainDecode(const ChainModel *m, SFMTBlock *blocks,
     const int *occupied, const int *cfg, int cursor, int bounded, ChainProposal *p) {
   p->valid = drawSingleHop(blocks, &cursor, m->sites, m->n/2, occupied, cfg, NULL,
-                           &p->move.row, &p->move.dest, bounded);
+                           &p->move.row, &p->move.dest, bounded, m->electronFactor, m->siteFactor);
   if (p->valid < 0 || (bounded && p->valid && cursor == SFMT_WORDS)) {
     p->after = -1;
     return;
@@ -279,7 +279,7 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
    * the host, including cancellation between the two amplitude logs. */
   if (draw > 0 && isfinite(logNext)) {
     const double scale = 1 + fabs(s->logWeight) + fabs(logNext) + fabs(exponent);
-    if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale)
+    if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale + m->fieldMargin)
       return -1;
   }
 #endif
@@ -444,6 +444,10 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
    * preserve the charges. A scalar worker needs only two fields per hop. */
   double *cached = m->sites <= CHAIN_WIDTH ? field : NULL;
   chainFields(m, cfg, cached, 0);
+  int incremental = 0;
+#ifdef __CUDACC__
+  incremental = cached && m->fieldMargin > 0.0;
+#endif
   for (int sample = -m->warmup; sample < per; ++sample) {
     int changed = sample <= 0;
     for (int k = 0; k < m->interval;) {
@@ -512,21 +516,36 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       if (CHAIN_LANE == 0) {
         s->logWeight = chosen->logNext;
         ++s->sinceRefresh;
-        cfg[occupied[move.row]] = -1;
+        s->previous = occupied[move.row];
+        cfg[s->previous] = -1;
         cfg[move.dest] = move.row;
         occupied[move.row] = move.dest;
         ++result->accepted;
       }
       CHAIN_SYNC();
-      if (action != 1) chainFields(m, cfg, cached, 0);
+      if (incremental) {
+        /* A hop subtracts one charge at the source and adds one at
+         * the destination. Use this cheaper field only for proposals.
+         * A borderline decision still requests full host replay. */
+        const int i = CHAIN_LANE;
+        if (i < m->sites) {
+          const size_t src = s->previous % m->sites, dst = move.dest % m->sites;
+          cached[i] -= m->coupling[src*m->sites+i];
+          cached[i] += m->coupling[dst*m->sites+i];
+        }
+      } else if (action != 1) chainFields(m, cfg, cached, 0);
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
-                                     move, product, scaled, NULL, m, cfg, cached, s->paired)) {
+                                     move, product, scaled, NULL, m, cfg,
+                                     incremental ? NULL : cached, s->paired)) {
         if (CHAIN_LANE == 0) s->pf *= -product[move.row];
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
       if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result, 0.0)) return 0;
     }
+    /* Restore the original summation order before every measurement
+     * and keep the same error bound during discarded warmup intervals. */
+    if (incremental && changed) chainFields(m, cfg, cached, 0);
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
     if (!cached) chainFields(m, cfg, field, 0);

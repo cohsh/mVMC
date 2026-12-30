@@ -416,7 +416,7 @@ void ReduceBFProfileCounter(MPI_Comm comm) {
 void makeCandidate_hopping(int *mi_, int *ri_, int *rj_, int *s_, int *rejectFlag_,
                            const int *eleIdx, const int *eleCfg) {
   int row, dest;
-  *rejectFlag_ = !drawSingleHop(NULL, NULL, Nsite, Ne, eleIdx, eleCfg, LocSpn, &row, &dest, 0);
+  *rejectFlag_ = !drawSingleHop(NULL, NULL, Nsite, Ne, eleIdx, eleCfg, LocSpn, &row, &dest, 0, 0, 0);
   *s_ = row >= Ne;
   *mi_ = row - *s_ * Ne;
   *ri_ = eleIdx[row];

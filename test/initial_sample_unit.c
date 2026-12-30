@@ -14,6 +14,7 @@ extern int omp_get_max_threads(void);
 #include "global.h"
 #include "canonical_config.h"
 #include "SFMT.h"
+#include "hopping_draw.h"
 
 #include "../src/mVMC/initial_sample.c"
 
@@ -332,6 +333,13 @@ static void test_random_stream(void) {
 }
 
 int main(void) {
+  const uint32_t sizes[] = {1, 2, 3, 8, 31, 63, 99, 256, 257, 65537, INT32_MAX};
+  for (size_t i = 0; i < sizeof(sizes)/sizeof(*sizes); ++i) {
+    const uint32_t d = sizes[i], factor = UINT32_MAX / d;
+    const uint32_t words[] = {0, 1, d-1, d, d+1, factor*d-1, factor*d, UINT32_MAX};
+    for (size_t k = 0; k < sizeof(words)/sizeof(*words); ++k)
+      CHECK(hopRemainder(words[k], d, factor) == words[k] % d, "hop remainder");
+  }
   test_random_stream();
   test_charge_inversion();
   test_unchanged();
