@@ -262,6 +262,8 @@ static inline void PF_PATH(AccumulateRows)(int width, size_t n, int first,
   }
 }
 
+#include "single_row_correction.h"
+
 /* The accepted state uses the same skew updates for both scalar types.
  * Only regular endpoints reach these inverse kernels in ordinary VMC. */
 static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
@@ -270,24 +272,23 @@ static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
   const PF_VALUE *v = PF_PATH(SlaterElm) +
       ((size_t)global*Nsite2 + site)*Nsite2;
   PF_VALUE *inverse = PF_PATH(InvM) + (size_t)local*n*n;
-  PF_VALUE *pivot = inverse + (size_t)row*n;
 
   /* A fixed-spin hop may have an exactly zero same-spin Slater block.
    * Check the destination row itself. A zero times a nonfinite inverse
    * entry must still propagate through the ordinary product. */
   const int same = row < Ne ? 0 : Ne, opposite = Ne - same;
   int paired = !spin && Nsize == 2LL*Ne;
-  for (int j = same; paired && j < same + Ne; ++j)
-    paired = v[mvmc_occupied_orbital(j, Nsite, Ne, idx, NULL)] == 0.0;
-  if (paired) {
-    const PF_VALUE *skip = inverse + (size_t)same*n;
-    int invalid = 0;
-#pragma omp simd reduction(|:invalid)
-    for (size_t i = 0; i < (size_t)Ne*n; ++i) invalid |= !finite_complex(skip[i]);
-    paired = !invalid;
-  }
-
   if (!prepared) {
+    for (int j = same; paired && j < same + Ne; ++j)
+      paired = v[mvmc_occupied_orbital(j, Nsite, Ne, idx, NULL)] == 0.0;
+    if (paired) {
+      const PF_VALUE *skip = inverse + (size_t)same*n;
+      int invalid = 0;
+#pragma omp simd reduction(|:invalid)
+      for (size_t i = 0; i < (size_t)Ne*n; ++i) invalid |= !finite_complex(skip[i]);
+      paired = !invalid;
+    }
+
     for (size_t i = 0; i < n; ++i) product[i] = 0;
     /* Form the matrix-vector product by rows using skew symmetry. */
     const int end = paired ? opposite + Ne : Nsize;
@@ -297,38 +298,8 @@ static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
     for (; first < end; ++first)
       PF_PATH(AccumulateRows)(1, n, first, idx, spin, v, inverse, product);
   }
-  const PF_VALUE ratio = -product[row];
-  PF_PATH(PfM)[local] *= ratio;
-  const PF_VALUE reciprocal = 1.0 / ratio;
-  for (size_t i = 0; i < n; ++i) scaled[i] = pivot[i] * reciprocal;
-
-  /* The inverse can retain roundoff from earlier updates. Only disjoint
-   * finite vectors reduce the skew correction to one outer product and
-   * its negative transpose. Preserve each block's existing entries. */
-  for (int k = 0; paired && k < Ne; ++k)
-    paired = product[opposite+k] == 0.0 && scaled[same+k] == 0.0 &&
-             finite_complex(product[same+k]) && finite_complex(scaled[opposite+k]);
-  if (paired) {
-    for (int i = same; i < same + Ne; ++i) {
-      PF_VALUE *line = inverse + (size_t)i*n;
-#pragma omp simd
-      for (int j = opposite; j < opposite + Ne; ++j) {
-        const PF_VALUE delta = product[i] * scaled[j];
-        line[j] += delta;
-        inverse[(size_t)j*n+i] -= delta;
-      }
-    }
-  } else {
-    for (size_t i = 0; i < n; ++i) {
-      PF_VALUE *line = inverse + i*n;
-      const PF_VALUE a = product[i], b = scaled[i];
-#pragma omp simd
-      for (size_t j = 0; j < n; ++j)
-        line[j] += a * scaled[j] - product[j] * b;
-    }
-  }
-  for (size_t i = 0; i < n; ++i) inverse[i*n+row] -= scaled[i];
-  for (size_t j = 0; j < n; ++j) pivot[j] += scaled[j];
+  PF_PATH(PfM)[local] *= -product[row];
+  PF_PATH(CorrectSingleRow)(n, row, inverse, product, scaled, paired);
 }
 
 void PF_PATH(updateMAll_child)(int ma, int s, const int *idx, int start,
