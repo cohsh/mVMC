@@ -89,12 +89,12 @@ class Protocol(BenchmarkCase):
     def test_training_plateau(self):
         from hubbard_sr import progress
         points = [dict(reached=True, mean=144*energy, se=.01) for energy in (-.78, -.85, -.851)]
-        self.assertEqual(progress(points)["status"], "plateau")
+        self.assertEqual(progress(points, 144)["status"], "plateau")
         for i, change in [(0, dict(mean=-122)), (1, dict(mean=-120)), (2, dict(mean=-119)),
                           (2, dict(se=None, reached=False)), (1, dict(se=.14))]:
             trial = deepcopy(points)
             trial[i].update(change)
-            self.assertEqual(progress(trial)["status"], "inconclusive")
+            self.assertEqual(progress(trial, 144)["status"], "inconclusive")
 
     def test_training_protocol(self):
         from campaign import host_chain_settings
@@ -110,6 +110,12 @@ class Protocol(BenchmarkCase):
         case, = plan["cases"]
         self.assertEqual((case["stage"], case["expect"]["NPara"]), ("optimization", 625))
         self.assertEqual(case["fields"]["NSROptItrStep"], 120)
+        for size, count in ((14, 848), (16, 1105)):
+            args.size = size
+            large, = select()["cases"]
+            self.assertEqual(large["expect"]["NPara"], count)
+            self.assertEqual(large["expect"]["Nsite"], size**2)
+        args.size = 12
         self.assertIn("phase0 = 180", standard_input(case))
         self.assertIn("MVMC_CHAIN_TRACE", host_chain_settings(144, case, -1))
         self.assertNotIn("MVMC_CHAIN_TRACE", host_chain_settings(144, case, 0))

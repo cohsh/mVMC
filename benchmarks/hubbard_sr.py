@@ -1,8 +1,15 @@
 """A real half-filled Hubbard training trajectory, separate from the fixed CPU suites."""
+from math import isqrt
+
 import numpy as np
 
 from provenance import require
 from regression import parse_norbitalidx
+
+
+SIZES = (12, 14, 16)
+CHECKPOINTS = (0, 72, 120)
+OBSERVERS = 48
 
 
 def ordered_arms(case):
@@ -12,7 +19,7 @@ def ordered_arms(case):
 
 
 def configure(case, args, chains):
-    require(args.size == 12 and not args.sr, "--optimize requires --size 12 and excludes --sr")
+    require(args.size in SIZES and not args.sr, f"--optimize requires size in {SIZES} and excludes --sr")
     seed = getattr(args, "training_seed", None)
     if seed is not None:
         require(0 < seed <= 2**31 - chains, "Invalid training seed range")
@@ -20,7 +27,9 @@ def configure(case, args, chains):
     case["standard"].update(Lsub=2, Wsub=2)
     case.update(add={"phase0": 180}, training=dict(field=1.0, noise=1.e-4))
     case["fields"].update(NSROptItrStep=120, NSROptItrSmp=1, NStore=1, DSROptStepDt=0.02)
-    case["expect"]["NPara"] = 625
+    # Four up-spin origins in the subcell, one orbital per displacement.
+    # Reflection classes exclude the origin, replaced by one on-site term.
+    case["expect"]["NPara"] = 4*args.size**2 + (args.size//2 + 1)**2
     if getattr(args, "ordered_sr", None):
         case["training"]["ordered"] = args.ordered_sr
         if args.ordered_sr == "parameter":
@@ -87,7 +96,7 @@ def initialize(directory, case):
     write_initial(directory, [0.] * (1 + count) + list(values))
 
 
-def progress(points):
+def progress(points, sites):
     """Apply per-site energy criteria to independent frozen-state ensembles."""
     from math import hypot
     if not all(point["reached"] for point in points):
@@ -98,14 +107,14 @@ def progress(points):
     def margin(point):
         return 2.4 * hypot(point["se"], last["se"])
 
-    improvement = (first["mean"] - last["mean"] - margin(first)) / 144
-    shift = (abs(middle["mean"] - last["mean"]) + margin(middle)) / 144
+    improvement = (first["mean"] - last["mean"] - margin(first)) / sites
+    shift = (abs(middle["mean"] - last["mean"]) + margin(middle)) / sites
     reasons = []
     if improvement <= .04:
         reasons.append("Insufficient energy decrease")
     if shift > .003:
         reasons.append("Late energy change unresolved or too large")
-    if (last["mean"] + 2.4 * last["se"]) / 144 > -.84:
+    if (last["mean"] + 2.4 * last["se"]) / sites > -.84:
         reasons.append("Final energy target unresolved")
     return dict(status="inconclusive" if reasons else "plateau", reasons=reasons,
                 improvement_lower=improvement, late_shift_upper=shift)
@@ -116,7 +125,7 @@ def frozen(build, source, work, step, seed, samples, backend):
     from campaign import environment, host_chain_settings, solver_command, timed
     from chain_analysis import energy_precision
     from observables import observe
-    from regression import chain_reports, update_modpara
+    from regression import chain_reports, modpara_values, update_modpara
     from workloads import copy_input, input_files, recipe, select_operators
 
     plan = recipe("v2", "large")
@@ -131,14 +140,15 @@ def frozen(build, source, work, step, seed, samples, backend):
     select_operators(case, work)
     case["fields"].update(NVMCSample=samples, NVMCWarmUp=256, RndSeed=seed, NSPGaussLeg=1)
     update_modpara(work / "modpara.def", case["fields"], require_existing=True)
-    env = dict(environment(plan["policy"], 48), **host_chain_settings(48, case, 0))
+    env = dict(environment(plan["policy"], 48), **host_chain_settings(OBSERVERS, case, 0))
     env["MVMC_CHAIN_BACKEND"] = backend
     cost = timed(work, solver_command(build), env)
     tools = build / "tool"
-    report = chain_reports(work, 48, series_tool=tools / "mvmc_series")
+    report = chain_reports(work, OBSERVERS, series_tool=tools / "mvmc_series")
     require(all(row["backend"] == backend for row in report["steps"]), "Unexpected checkpoint backend")
     data, arrays = observe(case, work, tools, None, False, seed)
-    stats = energy_precision(report, cost["wall_seconds"], plan["policy"], True, target=.144)
+    sites = int(modpara_values(work / "modpara.def")["Nsite"])
+    stats = energy_precision(report, cost["wall_seconds"], plan["policy"], True, target=.001*sites)
     require(abs(stats["mean"] - data["means"]["energy"]) < 1.e-8, "Inconsistent energy traces")
     arrays["local_energy"] = np.asarray(report["energy"])
     return dict(step=step, input_files=input_files(work), means=data["means"], precision=stats,
@@ -192,10 +202,13 @@ def validate(args):
     training = trajectory(args.cpu, args.gpu, "v2")
     require(training["matches"] and training["steps"] == 120, "Need matched 120-step trajectories")
     fields = modpara_values(args.cpu / "modpara.def")
-    require(int(fields["Nsite"]) == 144 and int(fields["NSROptItrSmp"]) == 1,
-            "Expected a single final 12 by 12 checkpoint")
+    sites = int(fields["Nsite"])
+    size = isqrt(sites)
+    require(size in SIZES and size**2 == sites and int(fields["NSROptItrSmp"]) == 1,
+            "Expected one final checkpoint of a supported square lattice")
     first = args.observation_seed
-    require(0 < first <= 2**31 - 144, "Invalid observation seed range")
+    streams = OBSERVERS * len(CHECKPOINTS)
+    require(0 < first <= 2**31 - streams, "Invalid observation seed range")
     environments = {}
     desc = describe_build(build, environments, hardware(), args.pin, cuda=True)
     sources = {"cpu": args.cpu.absolute(), "cuda": args.gpu.absolute()}
@@ -204,7 +217,7 @@ def validate(args):
     for backend, source in sources.items():
         history = chain_reports(source, args.chains, trace=False)
         require(all(s["backend"] == backend for s in history["steps"]), "Unexpected training backend")
-        require(set(history["seeds"]).isdisjoint(range(first, first+144)), "Reused training seed")
+        require(set(history["seeds"]).isdisjoint(range(first, first+streams)), "Reused training seed")
         paired_steps.append(history["steps"])
     orders = [{step.get("ordered", 0) for step in steps} for steps in paired_steps]
     if evidence:
@@ -217,7 +230,7 @@ def validate(args):
     if evidence:
         input_id = evidence["input_id"]
     else:
-        options = SimpleNamespace(optimize=True, sr=False, size=12, threads=48, blas_threads=1,
+        options = SimpleNamespace(optimize=True, sr=False, size=size, threads=48, blas_threads=1,
                                   training_seed=int(fields["RndSeed"]), samples=int(fields["NVMCSample"]))
         if int(fields["NSRCG"]) == 2:
             options.ordered_sr = "parameter"
@@ -232,14 +245,14 @@ def validate(args):
         input_id = expected["input_id"]
     states = {backend: [] for backend in sources}
     errors = {}
-    for index, step in enumerate((0, 72, 120)):
+    for index, step in enumerate(CHECKPOINTS):
         arrays = {}
         for backend, source in sources.items():
             point, arrays[backend] = frozen(build, source, out / f"{backend}-{step}", step,
-                                            first + 48*index, args.samples, backend)
+                                            first + OBSERVERS*index, args.samples, backend)
             states[backend].append(point)
         errors[str(step)] = agree(arrays["cpu"], arrays["cuda"], protocol("v2"))
-    status = {key: progress([point["precision"] for point in points])
+    status = {key: progress([point["precision"] for point in points], sites)
               for key, points in states.items()}
     for cpu, gpu in zip(states["cpu"], states["cuda"]):
         for left, right in zip(cpu["counters"], gpu["counters"]):

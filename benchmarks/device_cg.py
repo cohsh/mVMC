@@ -55,6 +55,7 @@ def selection(size, diagonal, *, gram=None, chains=None):
             case["fields"].update(NSPGaussLeg=1, NStore=0, NExUpdatePath=0, NVMCWarmUp=32)
             case["expect"]["NQPFull"] = 1
             suffix = "fixed-chains" if fixed else "sr-chains"
+            require(training or size <= 12, "Larger chain grids require --optimize")
             if training:
                 from hubbard_sr import configure
                 configure(case, gram, chains)
