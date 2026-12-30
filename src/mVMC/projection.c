@@ -33,6 +33,8 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <limits.h>
 #include <string.h>
 
+#include "canonical_math.h"
+
 enum { projectionWordBits = CHAR_BIT * sizeof(unsigned) };
 
 static inline int projectionWords(void) {
@@ -247,12 +249,12 @@ static inline double projectionFieldRatio(const double *field, int i, int j,
   double exponent = 0.0;
   if (NGutzwillerIdx) {
     const GutzwillerChange d = gutzwillerChange(i, j, num, num + Nsite);
-    exponent = d.source * projectionParameter(GutzwillerIdx[i])
-             + d.target * projectionParameter(GutzwillerIdx[j]);
+    exponent = gutzExponent(d.source, d.target, projectionParameter(GutzwillerIdx[i]),
+                            projectionParameter(GutzwillerIdx[j]));
   }
   if (NJastrowIdx) {
-    exponent += field[j] - field[i]
-              - projectionParameter(NGutzwillerIdx + pairIndex(JastrowIdx, i, j));
+    exponent += chargeFieldChange(field[i], field[j],
+        projectionParameter(NGutzwillerIdx + pairIndex(JastrowIdx, i, j)));
     field += Nsite;
   }
   if (NSpinJastrowIdx)

@@ -43,6 +43,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include <float.h>
 #include "./include/global.h"
 #include "workspace.c"
+#include "canonical_math.h"
 #include "backflow_stable.c"
 
 #define D_PfLimit 1.0e-100
@@ -232,7 +233,7 @@ static int CheckClassicTransition(const int *idx, int start, int end,
       continue;
     }
     const double next = values ? fabs(values[q]) : cabs(zvalues[q]);
-    if (isfinite(next) && next > sqrt(DBL_EPSILON) * old) continue;
+    if (chainRegular(old, next)) continue;
     const double complex direct = ClassicProposalPfaffian(idx, NULL, start + q, values != NULL);
     if (values) values[q] = creal(direct);
     else zvalues[q] = direct;

@@ -33,6 +33,16 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
 #define D_AmpMax             4.0
 
+/* Additional canonical chains need the same RNG position as a separate
+ * solver invocation, even when input later overrides the trial state. */
+static void initializeRealSlater(double complex *values) {
+  const int offset = NProj + FlagRBM*NRBM + NProjBF;
+  for (int i = 0; i < NSlater; ++i) {
+    const double x = OptFlag[2*(offset+i)] > 0 ? 2*(genrand_real2()-0.5) : 0;
+    if (values) values[i] = x;
+  }
+}
+
 /* initialize variational parameters */
 void InitParameter() {
   int i;
@@ -63,17 +73,8 @@ void InitParameter() {
 
   BFInitParameters();
 
-  if(AllComplexFlag==0){
-    for(i=0;i<NSlater;i++){
-      if(OptFlag[2*i+2*NProj + 2*FlagRBM*NRBM + 2*NProjBF] > 0){ //TBC
-        Slater[i] =  2*(genrand_real2()-0.5); /* uniform distribution [-1,1) */
-        //Slater[i] =  1*genrand_real2(); /* uniform distribution [0,1) */
-        //Slater[i] += 1*I*genrand_real2(); /* uniform distribution [0,1) */
-        //printf("DEBUG: i=%d slater=%lf %lf \n",i,creal(Slater[i]),cimag(Slater[i]));
-      } else {
-        Slater[i] = 0.0;
-      }
-    }
+  if(AllComplexFlag==0) {
+    initializeRealSlater(Slater);
   }
   else{
     for(i=0;i<NSlater;i++){
