@@ -84,7 +84,9 @@ static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
       chainProposedPf(m, occupied, inverse, pf, row, hop.dest, NULL, tile);
   if (!isfinite(next)) return NAN;
   const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field);
-  return isfinite(exponent) ? exp(exponent) * next / pf : NAN;
+  if (!isfinite(exponent)) return NAN;
+  const double ratio = m->ordered ? orderedChargeExp(exponent) : exp(exponent);
+  return ratio * next / pf;
 }
 
 static CHAIN_FN inline void chainRecord(const ChainModel *m, size_t i,

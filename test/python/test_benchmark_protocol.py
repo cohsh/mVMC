@@ -86,6 +86,13 @@ class Protocol(BenchmarkCase):
         self.assertIn("phase0 = 180", standard_input(case))
         self.assertIn("MVMC_CHAIN_TRACE", host_chain_settings(144, case, -1))
         self.assertNotIn("MVMC_CHAIN_TRACE", host_chain_settings(144, case, 0))
+        args.ordered_sr = "parameter"
+        ordered, = select()["cases"]
+        self.assertEqual(ordered["fields"]["NSRCG"], 2)
+        ordered_env = host_chain_settings(144, ordered, 0)
+        self.assertEqual(ordered_env["MVMC_SR_SOLVER"], "direct")
+        self.assertEqual(ordered_env["MVMC_SR_FIXED_SUM"], "1")
+        args.ordered_sr = None
         args.training_seed = 101
         self.assertNotEqual(plan["recipe_id"], select()["recipe_id"])
         args.training_seed = 2**31 - 143
@@ -105,7 +112,11 @@ class Protocol(BenchmarkCase):
         self.assertNotIn("energy", chain_reports(work, 144, trace=False))
         with self.assertRaises(ValueError):
             chain_reports(work, 144)
-        for bad in (row + row, row.replace("accepted=34", "accepted=1990657"),
+        log.write_text(row.rstrip() + " host_starts=1 ordered=1\n")
+        self.assertEqual(chain_reports(work, 144, trace=False)["steps"][0]["host_starts"], 1)
+        for bad in (row.rstrip() + " host_starts=145 ordered=1\n",
+                    row.rstrip() + " host_starts=0 ordered=2\n",
+                    row + row, row.replace("accepted=34", "accepted=1990657"),
                     row + "MVMC_SERIES chain=0 seed=101 accepted=1 energy=0\n"):
             log.write_text(bad)
             with self.assertRaises(ValueError):

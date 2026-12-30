@@ -60,7 +60,8 @@ def selection(size, diagonal, *, gram=None, chains=None):
                 configure(case, gram, chains)
                 suffix = "optimization"
             else:
-                require(getattr(gram, "training_seed", None) is None, "--training-seed requires --optimize")
+                require(getattr(gram, "training_seed", None) is None and
+                        not getattr(gram, "ordered_sr", None), "Training options require --optimize")
             if getattr(gram, "all_one_body", False):
                 require(fixed, "--all-one-body requires a fixed state")
                 case["all_one_body"] = True

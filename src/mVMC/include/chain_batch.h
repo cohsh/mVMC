@@ -12,7 +12,7 @@ typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen;
   int stored, compact, momentCount;
-  int orbitalSchedule;
+  int orbitalSchedule, recovered, ordered;
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
@@ -25,6 +25,8 @@ typedef struct {
   int *cfg, *pivots;
   size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded;
 } ChainModel;
+
+enum { ChainStartDeclined = -1 };
 
 enum { ChainSerial = 1, ChainRowUnique, ChainUnique };
 
@@ -93,7 +95,9 @@ static inline size_t chainReductionSize(const ChainModel *m) {
 #ifdef __cplusplus
 extern "C" {
 #endif
-int cudaChainBatch(ChainModel *model, unsigned char *buffer, ChainDevice *workspace);
+typedef int (*ChainStart)(const ChainModel *, int, double *);
+int cudaChainBatch(ChainModel *model, unsigned char *buffer, ChainDevice *workspace,
+                   ChainStart prepare);
 int cudaChainRelease(ChainDevice *workspace);
 #ifdef __cplusplus
 }

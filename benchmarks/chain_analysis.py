@@ -56,6 +56,13 @@ def summarize_chains(plan, pairs):
         traced = "MVMC_CHAIN_TRACE" in host_chain_settings(count, case, pair["round"])
         cpu, gpu = (pair[arm]["chains"] for arm in ARMS)
         for arm, report in zip(ARMS, (cpu, gpu)):
+            ordering = case.get("training", {}).get("ordered")
+            if ordering and any(step.get("ordered") != 1 for step in report["steps"]):
+                reasons.append("Ordered SR inactive")
+            if ordering == "parameter":
+                solver = pair[arm]["solver"]
+                if solver.get("counts") != {"direct": steps}:
+                    reasons.append("Incomplete direct parameter-space SR")
             require(report["seeds"] == seeds and len(report["steps"]) == steps,
                     "Changed chain count, seeds or steps")
             require(all(s["samples"] == fields["NVMCSample"] and s["green"] == green and
@@ -90,6 +97,8 @@ def summarize_chains(plan, pairs):
         summary = result["arms"][arm]
         summary["chains"] = {key: sum(s[key] for s in rows)
                              for key in ("samples", "proposals", "accepted", "refreshes", "h2d", "d2h")}
+        if case.get("training"):
+            summary["chains"]["host_starts"] = sum(s.get("host_starts", 0) for s in rows)
         if fixed:
             result.setdefault("precision", {})[arm] = energy_precision(
                 scored[0][arm]["chains"], summary["wall_seconds"], plan["policy"], not result["reasons"], target)

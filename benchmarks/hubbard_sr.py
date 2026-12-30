@@ -15,6 +15,10 @@ def configure(case, args, chains):
     case.update(add={"phase0": 180}, training=dict(field=1.0, noise=1.e-4))
     case["fields"].update(NSROptItrStep=120, NSROptItrSmp=1, NStore=1, DSROptStepDt=0.02)
     case["expect"]["NPara"] = 625
+    if getattr(args, "ordered_sr", None):
+        case["training"]["ordered"] = args.ordered_sr
+        if args.ordered_sr == "parameter":
+            case["fields"]["NSRCG"] = 2
 
 
 def occupied_product(directory, lattice, field):
@@ -164,6 +168,8 @@ def validate(args):
     out.mkdir(mode=0o700, parents=True)
     options = SimpleNamespace(optimize=True, sr=False, size=12, threads=48, blas_threads=1,
                               training_seed=int(fields["RndSeed"]), samples=int(fields["NVMCSample"]))
+    if int(fields["NSRCG"]) == 2:
+        options.ordered_sr = "parameter"
     plan = selection(options.size, False, gram=options, chains=args.chains)
     case, = plan["cases"]
     with TemporaryDirectory(dir=out) as temp:

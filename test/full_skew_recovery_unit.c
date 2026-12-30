@@ -77,6 +77,7 @@ static void spy_pf_z(int n,double complex *a,int ld,int *p,double complex *pf) {
 #define utu2pfa_d spy_pf_d
 #define utu2pfa_z spy_pf_z
 #include "../src/mVMC/matrix.c"
+#include "canonical_math.h"
 #include "chain_lanes.h"
 #include "chain_refresh.h"
 
@@ -352,6 +353,18 @@ static void run_case(int n,int kind,int cx,int fsz,double scale,int expect_ok) {
   run_case_phase(n,kind,cx,fsz,scale,expect_ok,cx?1+0.25*I:1);
 }
 static void check_value_only(void) {
+  CHECK(orderedChargeExp(-746.0)==0.0 && isinf(orderedChargeExp(710.0)),
+        "outside the binary64 exponent range");
+  for (int k = -1021; k <= 1023; ++k) {
+    const double edge = (k + 0.5)*log(2.0);
+    const double points[] = {nextafter(edge,-INFINITY), edge, nextafter(edge,INFINITY),
+                             k*log(2.0), k*0.413};
+    for (size_t j = 0; j < sizeof(points)/sizeof(points[0]); ++j) {
+      const double x = points[j];
+      const long double ref = expl((long double)x);
+      CHECK(fabsl(orderedChargeExp(x)-ref) <= 2*DBL_EPSILON*ref, "ordered charge exponential");
+    }
+  }
   /* The signed Pfaffian of [0 F; -F^T 0] for two pairs is -det(F).
    * Distinguish an intrinsically small column from unresolved rank. */
   const int occupied[4] = {0, 1, 2, 3};
@@ -359,15 +372,19 @@ static void check_value_only(void) {
   int pivots[4];
   a[2] = 1; a[8] = -1;
   a[7] = 0x1p-45; a[13] = -a[7];
-  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots) &&
+  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots, NULL) &&
         pf == -a[7], "small but resolved column");
   a[3] = a[6] = 1; a[12] = a[9] = -1;
   a[7] = 1 + DBL_EPSILON; a[13] = -a[7];
   pf = 42;
-  CHECK(!chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots) &&
+  int validBlock = 1;
+  const int duplicate[4] = {0, 0, 2, 3};
+  CHECK(!chainRefresh(4, 4, duplicate, a, NULL, &pf, scratch, pivots, &validBlock) &&
+        !validBlock && pf == 42, "invalid occupations cannot request a numerical retry");
+  CHECK(!chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots, &validBlock) && validBlock &&
         pf == 42, "unresolved nonzero pivot must request host recovery");
   a[7] = 1 + 0x1p-30; a[13] = -a[7];
-  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots) &&
+  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots, NULL) &&
         pf == -0x1p-30, "small resolved determinant");
 }
 

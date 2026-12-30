@@ -42,7 +42,9 @@ static CHAIN_FN inline int chainPivotRow(const double *column, int k, int m,
  * scratch holds n*n doubles, pivots at least n/2 integers. */
 static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
                                        const double *slater, double *inverse,
-                                       double *pf, double *scratch, int *pivots) {
+                                       double *pf, double *scratch, int *pivots,
+                                       int *validBlock) {
+  if (validBlock) *validBlock = 0;
   if (n < 2 || n % 2 || sites2 < n || sites2 % 2 ||
       (size_t)sites2 > SIZE_MAX / sizeof(double) / sites2 ||
       !occupied || !slater || !pf || !scratch || !pivots) return 0;
@@ -81,6 +83,8 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
   }
   if (!CHAIN_ALL(valid)) return 0;
 
+  /* Only a valid block may be retried with a different factorization. */
+  if (validBlock) *validBlock = 1;
   for (int k = 0; k < m; ++k) {
     double *column = a + (size_t)k * m;
     int selected = k;

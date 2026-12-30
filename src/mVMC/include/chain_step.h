@@ -143,7 +143,7 @@ static CHAIN_FN inline int chainDirectValue(const ChainModel *m, int *occupied,
   if (!CHAIN_LANE) occupied[row] = dest;
   CHAIN_SYNC();
   const int valid = chainRefresh(m->n, 2*m->sites, occupied, m->slater, NULL,
-                                 &repair->pf, scratch, pivots);
+                                 &repair->pf, scratch, pivots, NULL);
   CHAIN_SYNC();
   if (!CHAIN_LANE) {
     occupied[row] = old;
@@ -337,21 +337,36 @@ static CHAIN_FN inline void chainColumn(const ChainModel *m, const int *occupied
   }
 }
 
+#ifndef __CUDACC__
+static int chainFullRebuild(const ChainModel *m, const int *occupied, double *inverse,
+    double *scratch, int *pivots, double *pf) {
+  int *idx = chainSites(m, occupied);
+  double *work = malloc((size_t)LapackLWork * sizeof(double));
+  const int ok = idx && work && !rebuildProjection(idx, NULL, 0, 0, 0, pivots, work,
+                                                    scratch, pf, inverse, NULL, NULL);
+  free(idx);
+  free(work);
+  return ok && isnormal(*pf);
+}
+#endif
+
 static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const int *occupied,
-    double *inverse, double *scratch, int *pivots, ChainResult *result) {
-  if (!chainRefresh(m->n, 2*m->sites, occupied, m->slater, inverse, &s->pf, scratch, pivots)) {
+    double *inverse, double *scratch, int *pivots, ChainResult *result, double initial) {
+  int validBlock;
+  if (initial != 0.0) {
+    if (!CHAIN_LANE) s->pf = initial;
+  } else if (!chainRefresh(m->n, 2*m->sites, occupied, m->slater, inverse,
+                           &s->pf, scratch, pivots, &validBlock)) {
+    if (!validBlock) return 0;
 #ifdef __CUDACC__
+    /* Only a failure before the first successful rebuild leaves the
+     * random cursor and occupations untouched. */
+    if (!CHAIN_LANE && !result->refreshes) result->complete = ChainStartDeclined;
     return 0;
 #else
     /* Retry a declined determinant using the original full skew
      * factorization, with private buffers for this OpenMP worker. */
-    int *idx = chainSites(m, occupied);
-    double *work = malloc((size_t)LapackLWork * sizeof(double));
-    const int ok = idx && work && !rebuildProjection(idx, NULL, 0, 0, 0, pivots, work,
-                                                      scratch, &s->pf, inverse, NULL, NULL);
-    free(idx);
-    free(work);
-    if (!ok || !isnormal(s->pf)) return 0;
+    if (!chainFullRebuild(m, occupied, inverse, scratch, pivots, &s->pf)) return 0;
 #endif
   }
   if (CHAIN_LANE == 0) {
@@ -363,7 +378,8 @@ static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const
   return 1;
 }
 
-static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, double *tile) {
+static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, double *tile,
+                                    double initial) {
   const int n = m->n, per = m->samples / m->count;
   const size_t offset = (size_t)id*n;
   int *occupied = m->occupied + offset, *cfg = m->cfg + 2*(size_t)id*m->sites;
@@ -392,7 +408,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     s->repair.count = 0;
     result->accepted = result->refreshes = result->complete = 0;
   }
-  if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result)) return 0;
+  if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result, initial)) return 0;
   for (int i = CHAIN_LANE; i < 2*m->sites; i += CHAIN_WIDTH) cfg[i] = -1;
   CHAIN_SYNC();
   for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) cfg[occupied[i]] = i;
@@ -454,7 +470,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
-      if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result)) return 0;
+      if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result, 0.0)) return 0;
     }
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;

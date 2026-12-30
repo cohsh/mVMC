@@ -144,16 +144,16 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
 
 /* A block carries its own random stream through warmup and all stored
  * visits. No host decision or copy is required between proposals. */
-static __global__ void sampleChains(ChainModel m, int packed) {
+static __global__ void sampleChains(ChainModel m, int packed, int first, double initial) {
   __shared__ ChainStep state;
   extern __shared__ double tile[];
-  runChain(&m, blockIdx.x, &state, packed ? tile : NULL);
+  runChain(&m, first + blockIdx.x, &state, packed ? tile : NULL, initial);
 }
 
 /* Never read partial Green sums or SR columns from a failed chain. */
 static __global__ void reduceChains(ChainModel m, size_t elements) {
   for (int i = 0; i < m.count; ++i)
-    if (!m.result[i].complete) return;
+    if (m.result[i].complete != 1) return;
   for (size_t k = (size_t)blockIdx.x*blockDim.x + threadIdx.x; k < elements;
        k += (size_t)gridDim.x*blockDim.x)
     chainReduce(&m, k);
@@ -166,7 +166,9 @@ int cudaChainRelease(ChainDevice *workspace) {
   return ok;
 }
 
-int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspace) {
+int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspace,
+                   ChainStart prepare) {
+  host->recovered = 0;
   ChainModel device = *host;
   const size_t length = host->outputEnd - host->outputStart;
   const int fresh = !workspace->data;
@@ -197,22 +199,39 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
                                   == cudaSuccess) &&
            cudaMemsetAsync(device.result, 0, host->count*sizeof(ChainResult)) == cudaSuccess;
   if (ok) {
-    sampleChains<<<host->count, hopThreads, workspace->shared>>>(device, workspace->shared != 0);
+    sampleChains<<<host->count, hopThreads, workspace->shared>>>(device, workspace->shared != 0, 0, 0.0);
     ok = cudaGetLastError() == cudaSuccess;
   }
   const size_t size = chainReductionSize(host);
-  if (ok && size) {
-    const size_t blocks = 1 + (size-1)/hopThreads;
-    reduceChains<<<(unsigned)(blocks > 65535 ? 65535 : blocks), hopThreads>>>(device, size);
-    ok = cudaGetLastError() == cudaSuccess;
-  }
-  if (ok)
-    ok = cudaMemcpy(out, data + host->outputStart, length, cudaMemcpyDeviceToHost) == cudaSuccess;
-  if (ok) {
-    /* The host still owns the original seeds and occupations on failure. */
-    const size_t offset = (unsigned char *)host->result - (buffer + host->outputStart);
-    const ChainResult *status = (const ChainResult *)(out + offset);
-    for (int i = 0; i < host->count; ++i) ok &= status[i].complete == 1;
+  const size_t offset = (unsigned char *)host->result - (buffer + host->outputStart);
+  const ChainResult *status = (const ChainResult *)(out + offset);
+  while (ok) {
+    if (size) {
+      const size_t blocks = 1 + (size-1)/hopThreads;
+      reduceChains<<<(unsigned)(blocks > 65535 ? 65535 : blocks), hopThreads>>>(device, size);
+      if (cudaGetLastError() != cudaSuccess) return 0;
+    }
+    if (cudaMemcpy(out, data + host->outputStart, length, cudaMemcpyDeviceToHost) != cudaSuccess)
+      return 0;
+    /* Only an untouched starting configuration can be resumed separately.
+     * Keep completed walkers on the device. A later failure still requests
+     * a full replay from the host snapshot. */
+    const int retry = host->recovered != 0;
+    for (int i = 0; i < host->count; ++i) {
+      if (status[i].complete == 1) continue;
+      if (retry || status[i].complete != ChainStartDeclined) return 0;
+      const size_t elements = (size_t)host->n * host->n;
+      const size_t bytes = elements * sizeof(double);
+      double pf;
+      if (!prepare(host, i, &pf) ||
+          cudaMemcpy(device.inverse + i*elements, host->inverse + i*elements,
+                     bytes, cudaMemcpyHostToDevice) != cudaSuccess) return 0;
+      host->uploaded += bytes;
+      ++host->recovered;
+      sampleChains<<<1, hopThreads, workspace->shared>>>(device, workspace->shared != 0, i, pf);
+      if (cudaGetLastError() != cudaSuccess) return 0;
+    }
+    if (retry || !host->recovered) break;
   }
   /* A failed copy cannot advance the host checkpoint. Replay overwrites
    * every derivative column before the solver is allowed to read it. */

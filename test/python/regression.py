@@ -389,7 +389,7 @@ def _counters(match):
 
 _CHAIN_RECORD = re.compile(r"MVMC_CHAINS backend=(cpu|cuda|fallback)" + _counter_fields(
     ("chains", "samples", "warmup", "proposals", "accepted", "refreshes", "green", "sr_rows",
-     "h2d", "d2h")))
+     "h2d", "d2h")) + "(?:" + _counter_fields(("host_starts", "ordered")) + ")?")
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
 
 
@@ -413,6 +413,9 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
             if not match or len(reports) >= steps:
                 raise ValueError("Malformed or unexpected chain report")
             row = _counters(match)
+            if (row.get("host_starts", 0) > (count if match[1] == "cuda" else 0) or
+                    row.get("ordered", 0) > int(bool(row["sr_rows"]))):
+                raise ValueError("Invalid walker initialization or summation mode")
             proposals = (samples + count * warmup) * interval * sites
             resident = (reports and reports[-1]["backend"] == "cuda" and
                         int(fields["NVMCCalMode"]) == 1 and row["sr_rows"] == 0)

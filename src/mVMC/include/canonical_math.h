@@ -13,6 +13,35 @@ MVMC_SCALAR static inline int chainRegular(double old, double next) {
   return isfinite(next) && next > sqrt(DBL_EPSILON) * old;
 }
 
+/* In an ordered SR trajectory even a one-ulp library difference in a
+ * hopping factor can perturb later inverses. Reduce to |r| < 0.347 and
+ * evaluate the degree-14 Taylor polynomial with one rounding per stage.
+ * The truncation error there is below 2e-19 before binary64 rounding.
+ * Pure on-site factors can extend beyond the charge-field guard. */
+MVMC_SCALAR static inline double orderedChargeExp(double x) {
+  if (isnan(x)) return x;
+  if (x >= 710.0) return INFINITY;
+  if (x <= -746.0) return 0.0;
+  const double k = round(x * 1.4426950408889634);
+  const double hi = fma(-k, 0.6931471805599453, x);
+  const double r = fma(-k, 2.3190468138462996e-17, hi);
+  double p = 1.0 / 87178291200.0;
+  p = fma(r, p, 1.0 / 6227020800.0);
+  p = fma(r, p, 1.0 / 479001600.0);
+  p = fma(r, p, 1.0 / 39916800.0);
+  p = fma(r, p, 1.0 / 3628800.0);
+  p = fma(r, p, 1.0 / 362880.0);
+  p = fma(r, p, 1.0 / 40320.0);
+  p = fma(r, p, 1.0 / 5040.0);
+  p = fma(r, p, 1.0 / 720.0);
+  p = fma(r, p, 1.0 / 120.0);
+  p = fma(r, p, 1.0 / 24.0);
+  p = fma(r, p, 1.0 / 6.0);
+  p = fma(r, p, 0.5);
+  p = fma(r, p, 1.0);
+  return ldexp(fma(r, p, 1.0), (int)k);
+}
+
 MVMC_SCALAR static inline double chargeFieldChange(double from, double to, double pair) {
   return to - from - pair;
 }

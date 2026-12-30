@@ -211,6 +211,11 @@ def host_chain_settings(count, case, turn):
     settings = dict(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND="cpu")
     if case.get("training"):
         settings["OMP_WAIT_POLICY"] = "PASSIVE"
+        mode = case["training"].get("ordered")
+        if mode:
+            settings["MVMC_SR_FIXED_SUM"] = "1"
+            if mode == "parameter":
+                settings["MVMC_SR_SOLVER"] = "direct"
     if turn < 0 or not case.get("training"):
         settings["MVMC_CHAIN_TRACE"] = "1"
     return settings
@@ -324,9 +329,9 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                 pair[arm]["chains"] = chain_reports(
                     work, chains, trace="MVMC_CHAIN_TRACE" in env,
                     series_tool=tools / "mvmc_series" if round_id == 0 else None)
-            elif plan.get("cuda_gram"):
+            if "MVMC_SR_SOLVER" in env:
                 pair[arm]["solver"] = sr_solvers(work)
-            elif device:
+            elif device and not chains:
                 pair[arm]["cuda_sr"] = cuda_sr(work)
             if plan.get("hops"):
                 pair[arm]["hops"] = cuda_hops(work)

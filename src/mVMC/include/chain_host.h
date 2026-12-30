@@ -121,6 +121,22 @@ static void initializeChains(ChainModel *m, MPI_Comm comm) {
   }
 }
 
+static int chainPrepareStart(const ChainModel *m, int id, double *pf) {
+  const size_t offset = (size_t)id*m->n;
+  double *inverse = m->inverse + offset*m->n;
+  if (!chainFullRebuild(m, m->occupied + offset, inverse, m->scratch + offset*m->n,
+                        m->pivots + offset, pf)) return 0;
+  /* Narrow device updates skip both same-spin blocks. Never discard
+   * residual entries of a general skew inverse to force that path. */
+  const int half = m->n/2;
+  for (int i = 0; i < m->n; ++i) {
+    const double *block = inverse + (size_t)i*m->n + (i < half ? 0 : half);
+    for (int j = 0; j < half; ++j)
+      if (block[j] != 0.0) return 0;
+  }
+  return 1;
+}
+
 static int hostChainBatch(ChainModel *m) {
   int success = 1;
   const size_t elements = chainReductionSize(m);
@@ -129,7 +145,7 @@ static int hostChainBatch(ChainModel *m) {
 #pragma omp for reduction(&:success)
     for (int c = 0; c < m->count; ++c) {
       ChainStep state;
-      success &= runChain(m, c, &state, NULL);
+      success &= runChain(m, c, &state, NULL, 0.0);
     }
     if (success && elements) {
 #pragma omp for
@@ -146,7 +162,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
   size_t refreshes = 0, direct = 0;
   for (int c = 0; c < m->count; ++c) {
     const ChainResult r = m->result[c];
-    if (!r.complete || r.accepted < 0 || r.accepted > (series + m->warmup)*m->interval)
+    if (r.complete != 1 || r.accepted < 0 || r.accepted > (series + m->warmup)*m->interval)
       chainError("incomplete sampling");
     accepted += r.accepted;
     refreshes += r.refreshes;
@@ -182,10 +198,12 @@ static void commitChains(const ChainModel *m, const char *backend) {
   }
   const int gpu = strcmp(backend, "cuda") == 0;
   fprintf(stderr, "MVMC_CHAINS backend=%s chains=%d samples=%d warmup=%d proposals=%d "
-          "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu\n",
+          "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu "
+          "host_starts=%d ordered=%d\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
           m->ng+m->nd, m->rows, gpu ? m->uploaded : 0,
-          gpu ? m->outputEnd-m->outputStart + chainColumnTransfer(m) : 0);
+          gpu ? (1 + (size_t)(m->recovered != 0)) * (m->outputEnd - m->outputStart)
+                + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0, m->ordered);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
@@ -255,12 +273,13 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
       const SRLayout layout = SRBufferLayout();
       m.rows = layout.rows;
       m.stored = external;
+      m.ordered = mvmcOptionEnabled("MVMC_SR_FIXED_SUM");
       m.compact = SRCompactMoments();
 #ifndef _DEBUG_DUMP_SROPTO_STORE
       /* A dense direct step consumes only OO and HO. Returning the
        * complete overlap saves rows*(samples-rows) doubles when positive.
        * Compact solvers and their retries still need the individual columns. */
-      if (gpu && !NSRCG && !m.compact && NVMCSample > m.rows) m.stored = 0;
+      if (gpu && !m.ordered && !NSRCG && !m.compact && NVMCSample > m.rows) m.stored = 0;
 #endif
       m.momentCount = m.stored && !m.compact ? m.rows : layout.moments;
     }
@@ -277,7 +296,7 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
   m.warmup = warmup;
   if (!step || sr) chainOperators(&m);
   if (!step) initializeChains(&m, comm);
-  int device = gpu && cudaChainBatch(&m, chainBuffer, &chainDevice);
+  int device = gpu && cudaChainBatch(&m, chainBuffer, &chainDevice, chainPrepareStart);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   /* Exercise rollback after the device has advanced every stream. */
   if (step == 1 && getenv("MVMC_TEST_HOP_FAILURE")) device = 0;

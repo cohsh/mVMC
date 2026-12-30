@@ -23,6 +23,8 @@ from workloads import opportunities
 def add_options(parser):
     parser.add_argument("--optimize", action="store_true",
                         help="Optimize a staggered 12 by 12 Hubbard state for 120 direct SR steps")
+    parser.add_argument("--ordered-sr", choices=("dense", "parameter"),
+                        help="Match hopping factors and host products in --optimize")
     parser.add_argument("--training-seed", type=int, help="First walker seed for --optimize")
     parser.add_argument("--size", type=int, choices=(4, 6, 8, 12), required=True)
     parser.add_argument("--samples", type=int, required=True, help="Total samples per bin or SR step")
