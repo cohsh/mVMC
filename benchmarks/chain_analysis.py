@@ -42,7 +42,9 @@ def same_moves(left, right, traced):
 def summarize_chains(plan, pairs):
     """Check all step counters and every requested trace, including warmup runs."""
     from campaign import host_chain_settings
+    from hubbard_sr import ordered_arms
     case, = plan["cases"]
+    ordered = ordered_arms(case)
     seed, = case["seeds"]
     count = plan["chains"]
     fixed = case["stage"] == "measurement"
@@ -62,8 +64,8 @@ def summarize_chains(plan, pairs):
         cpu, gpu = (pair[arm]["chains"] for arm in ARMS)
         for arm, report in zip(ARMS, (cpu, gpu)):
             ordering = case.get("training", {}).get("ordered")
-            if ordering and any(step.get("ordered") != 1 for step in report["steps"]):
-                reasons.append("Ordered SR inactive")
+            if ordering and any(step.get("ordered") != int(ordered[arm]) for step in report["steps"]):
+                reasons.append("Incorrect SR summation mode")
             if ordering == "parameter":
                 solver = pair[arm]["solver"]
                 if solver.get("counts") != {"direct": steps}:

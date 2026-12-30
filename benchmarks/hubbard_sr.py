@@ -5,6 +5,12 @@ from provenance import require
 from regression import parse_norbitalidx
 
 
+def ordered_arms(case):
+    """The CUDA-only experiment keeps the ordinary host as the performance control."""
+    mode = case.get("training", {}).get("ordered")
+    return dict(base=mode in ("dense", "parameter"), candidate=bool(mode))
+
+
 def configure(case, args, chains):
     require(args.size == 12 and not args.sr, "--optimize requires --size 12 and excludes --sr")
     seed = getattr(args, "training_seed", None)
@@ -166,7 +172,7 @@ def matched_trial(cpu, gpu, description, count):
                 "Changed or mismatched first scored checkpoint")
     require(digest(input_files(cpu)) == first["input_id"], "Changed training input")
     return dict(input_id=first["input_id"], trials=plan["trials_digest"],
-                ordered=bool(case["training"].get("ordered")))
+                ordered=ordered_arms(case))
 
 
 def validate(args):
@@ -200,9 +206,12 @@ def validate(args):
         require(all(s["backend"] == backend for s in history["steps"]), "Unexpected training backend")
         require(set(history["seeds"]).isdisjoint(range(first, first+144)), "Reused training seed")
         paired_steps.append(history["steps"])
-    orders = {step.get("ordered", 0) for steps in paired_steps for step in steps}
-    require(len(orders) == 1 and (not evidence or int(evidence["ordered"]) in orders),
-            "Different training summation modes")
+    orders = [{step.get("ordered", 0) for step in steps} for steps in paired_steps]
+    if evidence:
+        require(orders == [{int(evidence["ordered"][arm])} for arm in ("base", "candidate")],
+                "Training summation modes differ from the paired plan")
+    else:
+        require(len(orders[0]) == 1 and orders[0] == orders[1], "Different training summation modes")
     require(all(same_moves(a, b, False) for a, b in zip(*paired_steps)), "Different training moves")
     out.mkdir(mode=0o700, parents=True)
     if evidence:

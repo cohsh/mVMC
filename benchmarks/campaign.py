@@ -211,10 +211,10 @@ def host_chain_settings(count, case, turn):
     settings = dict(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND="cpu")
     if case.get("training"):
         settings["OMP_WAIT_POLICY"] = "PASSIVE"
-        mode = case["training"].get("ordered")
-        if mode:
+        from hubbard_sr import ordered_arms
+        if ordered_arms(case)["base"]:
             settings["MVMC_SR_FIXED_SUM"] = "1"
-            if mode == "parameter":
+            if case["training"]["ordered"] == "parameter":
                 settings["MVMC_SR_SOLVER"] = "direct"
     if turn < 0 or not case.get("training"):
         settings["MVMC_CHAIN_TRACE"] = "1"
@@ -240,7 +240,10 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
         env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
     if chains:
         from regression import chain_reports
+        from hubbard_sr import ordered_arms
         settings["MVMC_CHAIN_BACKEND"] = "cuda"
+        if ordered_arms(case)["candidate"]:
+            settings["MVMC_SR_FIXED_SUM"] = "1"
     elif plan.get("hops"):
         control = plan["hops"]["control"]
         phase = plan["hops"]["phase"]

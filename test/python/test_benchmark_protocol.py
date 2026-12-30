@@ -77,7 +77,7 @@ class Protocol(BenchmarkCase):
              patch("results.recorded_pairs", return_value=[record]), \
              patch("device_cg.summarize", return_value=result), \
              patch("workloads.input_files", return_value={}):
-            self.assertTrue(matched_trial(cpu, gpu, {}, 2)["ordered"])
+            self.assertEqual(matched_trial(cpu, gpu, {}, 2)["ordered"], dict(base=True, candidate=True))
             with self.assertRaises(ValueError):
                 matched_trial(gpu, cpu, {}, 2)
             with self.assertRaises(ValueError):
@@ -119,6 +119,12 @@ class Protocol(BenchmarkCase):
         ordered_env = host_chain_settings(144, ordered, 0)
         self.assertEqual(ordered_env["MVMC_SR_SOLVER"], "direct")
         self.assertEqual(ordered_env["MVMC_SR_FIXED_SUM"], "1")
+        from hubbard_sr import ordered_arms
+        args.ordered_sr = "cuda"
+        native, = select()["cases"]
+        self.assertEqual(ordered_arms(native), dict(base=False, candidate=True))
+        self.assertNotIn("MVMC_SR_FIXED_SUM", host_chain_settings(144, native, 0))
+        self.assertEqual(native["fields"], case["fields"])
         args.ordered_sr = None
         args.training_seed = 101
         self.assertNotEqual(plan["recipe_id"], select()["recipe_id"])
