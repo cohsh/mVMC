@@ -59,6 +59,71 @@ class Protocol(BenchmarkCase):
             pair.update(seed=seed, input_id=digest(seed))
         return case, pairs
 
+    def test_chain_reports(self):
+        from chain_analysis import summarize_chains
+        from device_cg import selection
+        from regression import chain_reports
+        work = self.workspace()
+        args = SimpleNamespace(samples=4, threads=1, blas_threads=1, sr=False)
+        plan = selection(8, False, gram=args, chains=2)
+        case, pairs = self.device_pairs(plan)
+        seed, = case["seeds"]
+        fields = dict(case["fields"], RndSeed=seed, Nsite=64)
+        (work / "modpara.def").write_text("".join(f"{k} {v}\n" for k, v in fields.items()))
+        log = work / "run.log"
+        records = "".join(
+            f"MVMC_CHAINS backend=cuda chains=2 samples=4 warmup={warm} proposals={trials} "
+            f"accepted=5 refreshes=2 green=2 sr_rows=0 h2d=100 d2h=50\n"
+            f"MVMC_SERIES chain=0 seed={seed} accepted=2 energy=-3,-2\n"
+            f"MVMC_SERIES chain=1 seed={seed + 1} accepted=3 energy=-2,-1\n"
+            for warm, trials in [(32, 4352), (1, 384)])
+        for old, new in [("4352", "4351"), ("warmup=1", "warmup=2"), ("chain=1", "chain=0"),
+                         (f"seed={seed}", "seed=1"), ("accepted=2", "accepted=1"),
+                         ("-3,-2", "-3"), ("-3,-2", "-3,nan"), ("cuda", "cpu"),
+                         ("refreshes=2", "refreshes=0")]:
+            log.write_text(records.replace(old, new, 1))
+            with self.assertRaises(ValueError):
+                chain_reports(work, 2)
+        for arm, body in [("candidate", records), ("base", records.replace("cuda", "cpu")
+                          .replace("h2d=100 d2h=50", "h2d=0 d2h=0"))]:
+            log.write_text(body)
+            for pair in pairs:
+                # Four retained samples per walker cannot establish mixing.
+                tool = "unused" if pair["round"] == 0 else None
+                data = chain_reports(work, 2, series_tool=tool)
+                pair[arm].update(chains=data, counters_id="same")
+                pair[arm]["acceptance"].update(steps=2, moves={"hop": {"trials": 4736}})
+        summary = summarize_chains(plan, pairs)
+        self.assertEqual((summary["wall_ratio"], summary["device_steps"]), (2, 12))
+        self.assertEqual(summary["arms"]["candidate"]["chains"]["samples"], 48)
+        precision = summary["precision"]["candidate"]
+        self.assertEqual((precision["n"], precision["per_chain"][0]["n"]), (2, 4))
+        self.assertIsNone(precision["seconds_times_se_squared"])
+        row = pairs[0]["candidate"]["chains"]["steps"][0]
+        for edit in (dict(backend="fallback"), dict(accepted_by_chain=[3, 2])):
+            with patch.dict(row, edit):
+                self.assertIsNone(summarize_chains(plan, pairs)["wall_ratio"])
+        with patch.dict(row, green=0):
+            with self.assertRaisesRegex(ValueError, "workload"):
+                summarize_chains(plan, pairs)
+        pairs[-1]["candidate"]["chains"]["energy"][0][1] += 0.1
+        self.assertIsNone(summarize_chains(plan, pairs)["wall_ratio"])
+
+        # Optimization steps use different wave functions and cannot be pooled.
+        case["stage"] = "optimization"
+        case["fields"].update(NVMCCalMode=0, NSROptItrStep=2)
+        for pair in pairs:
+            pair["trajectory"] = {"matches": True}
+            for arm in ("base", "candidate"):
+                pair[arm]["sr"] = {}
+                for step in pair[arm]["chains"]["steps"]:
+                    step.update(green=0, sr_rows=6177)
+        pairs[-1]["candidate"]["chains"]["energy"][0][1] = -2
+        result = summarize_chains(plan, pairs)
+        self.assertNotIn("precision", result)
+        self.assertEqual(result["convergence"], "undetermined")
+        self.assertEqual(result["wall_ratio"], 2)
+
     def test_cuda_sr_fixed_work(self):
         from device_cg import selection, summarize
         for size, suite in ((6, "standard"), (8, "large")):

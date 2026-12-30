@@ -211,9 +211,14 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     options = plan.get("candidate_options", [])
     settings = candidate_settings(options)
     device = plan.get("cuda_sr")
+    chains = plan.get("chains")
     if plan.get("cuda_gram"):
         env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
-    if plan.get("hops"):
+    if chains:
+        from regression import chain_reports
+        env.update(MVMC_CHAINS=str(chains), MVMC_CHAIN_BACKEND="cpu", MVMC_CHAIN_TRACE="1")
+        settings["MVMC_CHAIN_BACKEND"] = "cuda"
+    elif plan.get("hops"):
         control = plan["hops"]["control"]
         phase = plan["hops"]["phase"]
         if control in ("ordered", "previous"):
@@ -294,7 +299,10 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
                     require(visits["mode"] == mode, "Fixed streaming inactive")
                     data["visits"] = visits
             pair[arm] = dict(data, cost=cost)
-            if plan.get("cuda_gram"):
+            if chains:
+                pair[arm]["chains"] = chain_reports(
+                    work, chains, series_tool=tools / "mvmc_series" if round_id == 0 else None)
+            elif plan.get("cuda_gram"):
                 pair[arm]["solver"] = sr_solvers(work)
             elif device:
                 pair[arm]["cuda_sr"] = cuda_sr(work)

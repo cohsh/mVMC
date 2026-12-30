@@ -63,19 +63,26 @@ def main():
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
-    for name, purpose in (("cuda-hops-bench", "Compare sampling and measurement hop products"),
+    for name, purpose in (("cuda-chains", "Compare CPU and CUDA ensembles at fixed total sample count"),
+                          ("cuda-hops-bench", "Compare sampling and measurement hop products"),
                           ("cuda-sr-gram", "Compare CPU and CUDA sample-space SR"),
                           ("cuda-sr-validate", "Compare library and fixed-order SR-CG products"),
                           ("cuda-sr-bench", "Pair separate CPU and GPU SR-CG processes")):
         device = actions.add_parser(name, help=purpose)
         device.set_defaults(resume=False, device_trial=True)
-        if name in ("cuda-sr-gram", "cuda-hops-bench"):
-            device.add_argument("--size", type=int, required=True, choices=(8, 12, 16))
+        if name in ("cuda-sr-gram", "cuda-hops-bench", "cuda-chains"):
+            sizes = (4, 6, 8, 12) if name == "cuda-chains" else (8, 12, 16)
+            device.add_argument("--size", type=int, required=True, choices=sizes)
             device.add_argument("--samples", type=int, required=True, help="Samples per SR step or measurement bin")
             device.add_argument("--threads", type=int, required=True, help="OpenMP threads per process")
             device.add_argument("--blas-threads", type=int, required=True, help="Requested BLAS workers")
-            device.set_defaults(diagonal=True)
-            if name == "cuda-hops-bench":
+            device.set_defaults(diagonal=name != "cuda-chains")
+            if name == "cuda-chains":
+                device.add_argument("--chains", type=int, nargs="+", default=[1, 4, 16, 64],
+                                    help="Distinct positive chain counts dividing --samples")
+                device.add_argument("--sr", action="store_true",
+                                    help="Run three direct SR updates instead of two fixed-state bins")
+            elif name == "cuda-hops-bench":
                 device.add_argument("--fixed", action="store_true",
                                     help="Measure two bins at fixed parameters with four spin points")
                 device.add_argument("--phase", choices=("sample", "measure", "both"), default="both")

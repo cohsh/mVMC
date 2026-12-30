@@ -8,34 +8,37 @@ from tempfile import TemporaryDirectory
 from campaign import (configured, engine_files, environment, finish, match_conditions, simulations,
                       solver_command, stage_solver_input, timed)
 from history import archived, verify_streams
+from metadata_schema import load_unique
 from observables import trajectory
 from regression import (HOP_COUNTS, cmake_enabled, cmake_fields, cuda_sr, hop_transfer_fields,
                         measurement_steps_key, sha256_file, sr_solvers)
 from check_input import check
 from environment import hardware, placement
 from provenance import describe_build, digest, require
-from results import (ARMS, NumericalMismatch, budget, check_pairs, dispersion, ratios, recorded_pairs,
-                     recorded_plan, summarize_arm)
-from run_checkpoint import Journal, checkpoint
+from results import (ARMS, NumericalMismatch, budget, check_pairs, combine, dispersion, ratios,
+                     recorded_pairs, recorded_plan, summarize_arm)
+from run_checkpoint import Journal, analysis_tools, checkpoint, exclusive
 from workloads import prepare, recipe, standard_input
 
 
-def selection(size, diagonal, *, gram=None):
-    plan = recipe("v2", "standard" if size == 6 else "large")
+def selection(size, diagonal, *, gram=None, chains=None):
+    ensemble = chains is not None
+    plan = recipe("v2", "standard" if size == 6 and not ensemble else "large")
     identity = digest(plan)
-    fixed = getattr(gram, "fixed", False)
+    fixed = not gram.sr if ensemble else getattr(gram, "fixed", False)
     if fixed:
         case, = [c for c in plan["cases"] if c["stage"] == "measurement"]
         case["check_counters"] = True
     else:
-        case, = [c for c in plan["cases"] if c["fields"]["NSRCG"] == 1]
-    if size >= 12:
+        case, = [c for c in plan["cases"] if c["stage"] == "optimization" and
+                 c["fields"]["NSRCG"] == (0 if ensemble else 1)]
+    if size >= 12 or ensemble:
         case["standard"].update(L=size, W=size, Lsub=size, Wsub=size, nelec=size**2)
         case["expect"].update(Nsite=size**2, electrons=size**2, NPara=size**2 * (3 * size**2 + 1) // 2)
-        if not fixed:
+        if not fixed and not ensemble:
             case["fields"]["NSROptCGMaxIter"] = 0
         suffix = "cg"
-    if diagonal and not fixed:
+    if diagonal and not fixed and not ensemble:
         case["fields"]["NSRCG"] = 2
     if gram:
         require(min(gram.samples, gram.threads, gram.blas_threads) > 0,
@@ -44,9 +47,16 @@ def selection(size, diagonal, *, gram=None):
         case["threads"] = gram.threads
         suffix = "gram"
         plan["policy"]["blas_threads"] = gram.blas_threads
-        if not fixed:
+        if ensemble:
+            require(chains > 0 and gram.samples % chains == 0,
+                    "Each chain count must be positive and divide the sample count")
+            plan["chains"] = chains
+            case["fields"].update(NSPGaussLeg=1, NStore=0, NExUpdatePath=0, NVMCWarmUp=32)
+            case["expect"]["NQPFull"] = 1
+            suffix = "fixed-chains" if fixed else "sr-chains"
+        elif not fixed:
             plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
-        if hasattr(gram, "phase"):
+        if not ensemble and hasattr(gram, "phase"):
             previous = getattr(gram, "previous_build", None)
             plan["hops"] = dict(phase=gram.phase, control="previous" if previous else gram.control)
             suffix = "fixed-hops" if fixed else "hops"
@@ -54,7 +64,8 @@ def selection(size, diagonal, *, gram=None):
         case["name"] = case["workload"] = f"hubbard-{size}x{size}-{suffix}"
     if size >= 12 or diagonal or gram:
         # Derived experiments must never stand in for a fixed CPU suite.
-        plan.update(suite="cuda-hops" if fixed else "cuda-sr", cases=[case])
+        suite = "cuda-chains" if ensemble else "cuda-hops" if fixed else "cuda-sr"
+        plan.update(suite=suite, cases=[case])
         identity = digest(plan)
     plan.update(cases=[case], recipe_id=identity)
     if not fixed:
@@ -75,10 +86,57 @@ def hop_build(build):
 
 
 def measure(args, out):
+    options = args if hasattr(args, "samples") else None
+    if args.action != "cuda-chains":
+        return measure_case(args, out, selection(args.size, args.diagonal, gram=options))
+    counts = args.chains
+    require(counts and len(counts) == len(set(counts)), "Expected distinct chain counts")
+    plans = [selection(args.size, False, gram=args, chains=count) for count in counts]
+    request = dict(counts=counts, recipes=[plan["recipe_id"] for plan in plans])
+    manifest = out / "sweep.json"
+    # The enclosing exclusive() holds an empty lock file. Each count owns
+    # its own trial journal so an interruption cannot mix different grids.
+    lock = out / "trials.jsonl"
+    require(not lock.stat().st_size, "Expected a chain sweep directory")
+    if manifest.exists():
+        require(args.resume and not manifest.is_symlink() and load_unique(manifest) == request,
+                "Changed chain sweep")
+    else:
+        require(set(out.iterdir()) == {lock}, "Missing chain sweep manifest")
+        checkpoint(manifest, request)
+
+    summary = out / "chains.json"
+    require(not summary.is_symlink(), "Unexpected chain summary link")
+    completed = load_unique(summary) if summary.exists() else None
+    result = dict(counts=counts, runs={}, status="invalid")
+    conditions = None
+    for plan in plans:
+        label = str(plan["chains"])
+        directory = out / ("chains-" + label)
+        require(not directory.is_symlink(), "Unexpected link in chain sweep")
+        if completed is not None:
+            require((directory / "completed.json").is_file(), "Missing completed chain trials")
+        directory.mkdir(mode=0o700, exist_ok=args.resume)
+        with exclusive(directory, args.resume):
+            row = measure_case(args, directory, plan)
+        case, = plan["cases"]
+        identity = digest([plan["build"], plan["ordinal"], plan["engine"],
+                           case["inputs"], case["placement"]])
+        if conditions is None:
+            conditions = identity
+        require(conditions == identity, "Chain sweep inputs, build or placement differ")
+        result["runs"][label] = row
+    result["status"] = combine([row["status"] for row in result["runs"].values()])
+    if completed is not None:
+        require(digest(result) == digest(completed), "Chain sweep report differs from verified trials")
+    else:
+        checkpoint(summary, result)
+    return result
+
+
+def measure_case(args, out, plan):
     build = args.build.resolve()
     builds = dict.fromkeys(ARMS, build)
-    plan = selection(args.size, args.diagonal,
-                     gram=args if hasattr(args, "samples") else None)
     case, = plan["cases"]
     environments = {}
     system = hardware()
@@ -90,8 +148,13 @@ def measure(args, out):
                 started=datetime.now(timezone.utc).isoformat(),
                 ordinal=int(visible) if visible is not None else 0)
     validation = args.action == "cuda-sr-validate"
-    if plan.get("hops"):
+    if plan.get("hops") or plan.get("chains"):
         options = hop_build(build)
+    if plan.get("chains") and case["stage"] == "measurement":
+        series = analysis_tools(build).get("mvmc_series")
+        require(series, "Build mvmc_series before comparing fixed-state chains")
+        plan["engine"]["tool/mvmc_series"] = series
+    if plan.get("hops"):
         if args.previous_build:
             previous = builds["base"] = args.previous_build.resolve()
             require(previous != build, "Expected two different builds")
@@ -126,6 +189,9 @@ def measure(args, out):
     require(system == hardware() and
             description == describe_build(build, environments, system, args.pin, cuda=True),
             "Device benchmark conditions changed")
+    if "tool/mvmc_series" in plan["engine"]:
+        require(plan["engine"]["tool/mvmc_series"] == analysis_tools(build).get("mvmc_series"),
+                "Changed series analysis tool")
     if "previous" in plan:
         require(options == hop_build(build) == hop_build(previous) and
                 plan["previous"] == describe_build(previous, environments, system, args.previous_pin,
@@ -272,13 +338,46 @@ def hop_steps(pair, run, steps):
     return sum(ok)
 
 
-def summarize(plan, pairs):
+def device_summary(plan, pairs, steps, complete, reasons, gpu_arms=("candidate",)):
+    """Apply the same numerical and timing checks to all paired device trials."""
     case, = plan["cases"]
-    reasons = []
     try:
         check_pairs(plan, case, pairs)
     except NumericalMismatch as error:
         reasons.append(str(error))
+    for pair in pairs:
+        if case["stage"] == "measurement":
+            if pair["base"]["counters_id"] != pair["candidate"]["counters_id"]:
+                reasons.append("Different sampling counters")
+        elif not pair["trajectory"]["matches"]:
+            reasons.append("Different trajectories")
+    groups = [[p] for p in pairs if p["round"] >= 0]
+    arms = {arm: summarize_arm(case, groups, arm) for arm in ARMS}
+    base, candidate = arms.values()
+    if len(set(base["proposals"] + candidate["proposals"])) != 1:
+        reasons.append("Different proposal counts")
+    base["placement"] = case["placement"]
+    for arm in gpu_arms:
+        arms[arm]["placement"] = dict(case["placement"], gpu_count=1 if complete else "unknown",
+                                      gpu_assignment=[0] if complete else [])
+    result = dict(name=case["name"], arms=arms, status="inconclusive", wall_ratio=None,
+                  device_steps=complete, expected_steps=len(groups) * steps,
+                  reasons=sorted(set(reasons)), convergence="undetermined",
+                  input_id=case["inputs"][0]["input_id"], revision=plan["build"]["revision"])
+    if not reasons:
+        result["wall_ratio"], result["host_memory_reduction"] = ratios(base, candidate)
+        timing = budget(base["wall"]["values"], candidate["wall"]["values"],
+                        plan["policy"]["relative_time_budget"], paired=True)
+        result.update(status=timing["status"], time_check=timing)
+    return result
+
+
+def summarize(plan, pairs):
+    if "chains" in plan:
+        from chain_analysis import summarize_chains
+        return summarize_chains(plan, pairs)
+    case, = plan["cases"]
+    reasons = []
     fields = case["fields"]
     steps = fields[measurement_steps_key(fields)]
     gram = plan.get("cuda_gram")
@@ -292,11 +391,7 @@ def summarize(plan, pairs):
             if pair["round"] >= 0:
                 completed += count
             if case["stage"] == "measurement":
-                if pair["base"]["counters_id"] != pair["candidate"]["counters_id"]:
-                    reasons.append("Different sampling counters")
                 continue
-        if not pair["trajectory"]["matches"]:
-            reasons.append("Different trajectories")
         if gram:
             for arm, backend in (("base", "cpu"), ("candidate", "cpu" if hops else "device")):
                 runs = pair[arm]["solver"].get("gram_steps", [])
@@ -312,11 +407,21 @@ def summarize(plan, pairs):
             reasons.append("Incomplete GPU execution")
         check_product_mode(case, trial)
     scored = [p for p in pairs if p["round"] >= 0]
-    groups = [[p] for p in scored]
-    arms = {arm: summarize_arm(case, groups, arm) for arm in ARMS}
-    base, candidate = arms.values()
-    if len(set(base["proposals"] + candidate["proposals"])) != 1:
-        reasons.append("Different proposal counts")
+    if hops:
+        complete = completed
+    elif gram:
+        attempts = [s for p in scored for s in p["candidate"]["solver"].get("gram_steps", [])]
+        key = "gram"
+        complete = sum(s.get(key) == "device" for s in attempts)
+    else:
+        trials = [p["candidate"]["cuda_sr"] for p in scored]
+        complete = sum(t.get("device_steps", 0) for t in trials)
+        attempts = [step for trial in trials for step in trial.get("steps", [])]
+        key = "result"
+    previous = hops and hops["control"] == "previous"
+    gpu_arms = ARMS if previous else ("candidate",)
+    result = device_summary(plan, pairs, steps, complete, reasons, gpu_arms)
+    arms = result["arms"]
     if gram:
         for arm, summary in arms.items():
             reports = [p[arm]["solver"].get("gram_steps", []) for p in scored]
@@ -324,18 +429,7 @@ def summarize(plan, pairs):
                 summary["gram_seconds"] = dispersion([sum(s["gram_seconds"] for s in rows)
                                                       for rows in reports])
                 summary["max_workspace_bytes"] = max(s["workspace_bytes"] for rows in reports for s in rows)
-        attempts = [s for p in scored for s in p["candidate"]["solver"].get("gram_steps", [])]
-        key = "gram"
-        complete = sum(s.get(key) == "device" for s in attempts)
-    elif not hops:
-        trials = [p["candidate"]["cuda_sr"] for p in scored]
-        complete = sum(t.get("device_steps", 0) for t in trials)
-        attempts = [step for trial in trials for step in trial.get("steps", [])]
-        key = "result"
-    previous = hops and hops["control"] == "previous"
-    gpu_arms = ARMS if previous else ("candidate",)
     if hops:
-        complete = completed
         for arm in gpu_arms:
             # Older controls may predate transfer counters. Never infer
             # their traffic or mix schemas within a single build.
@@ -349,25 +443,11 @@ def summarize(plan, pairs):
                     totals = {k: sum(r[k] for r in rows) for k in counters}
                     totals["max_workspace_bytes"] = max(r["workspace_bytes"] for r in rows)
                     arms[arm].setdefault("hops", {})[phase] = totals
-    base["placement"] = case["placement"]
-    for arm in gpu_arms:
-        arms[arm]["placement"] = dict(case["placement"], gpu_count=1 if complete else "unknown",
-                                      gpu_assignment=[0] if complete else [])
-    result = dict(name=case["name"], arms=arms, status="inconclusive", wall_ratio=None,
-                  device_steps=complete, expected_steps=len(scored) * steps,
-                  reasons=sorted(set(reasons)), convergence="undetermined",
-                  input_id=case["inputs"][0]["input_id"], revision=plan["build"]["revision"])
-    if hops:
         if previous:
             result["previous_revision"] = plan["previous"]["revision"]
-        result.update(hops=hops, outcomes=dict(completed=completed, incomplete=len(scored)*steps-completed))
+        result.update(hops=hops, outcomes=dict(completed=complete, incomplete=result["expected_steps"]-complete))
     else:
         residuals = [s["residual"] for s in attempts if s.get(key) == "device"]
         result.update(outcomes=dict(Counter(s.get(key, "skipped") for s in attempts)),
                       max_device_residual=max(residuals, default=None))
-    if not reasons:
-        result["wall_ratio"], result["host_memory_reduction"] = ratios(base, candidate)
-        timing = budget(base["wall"]["values"], candidate["wall"]["values"],
-                        plan["policy"]["relative_time_budget"], paired=True)
-        result.update(status=timing["status"], time_check=timing)
     return result

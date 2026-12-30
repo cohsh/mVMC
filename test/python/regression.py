@@ -260,6 +260,7 @@ def cmake_enabled(value):
 def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
     for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
+                "MVMC_CHAINS", "MVMC_CHAIN_TRACE", "MVMC_CHAIN_BACKEND",
                 "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
@@ -378,13 +379,72 @@ _HOP_TRANSFERS = ("inverse_uploads", "inverse_bytes", "reuses", "h2d_calls", "h2
                   "d2h_calls", "d2h_bytes", "blocking_copies")
 
 
-def _hop_fields(names):
+def _counter_fields(names):
     return "".join(rf" {name}=(?P<{name}>\d+)" for name in names)
 
 
+def _counters(match):
+    return {k: int(v) for k, v in match.groupdict().items() if v is not None}
+
+
+_CHAIN_RECORD = re.compile(r"MVMC_CHAINS backend=(cpu|cuda|fallback)" + _counter_fields(
+    ("chains", "samples", "warmup", "proposals", "accepted", "refreshes", "green", "sr_rows",
+     "h2d", "d2h")))
+_SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
+
+
+def chain_reports(work, count, *, series_tool=None):
+    """Verify one trace per walker and bin or SR step, including warmup proposals."""
+    fields = modpara_values(work / "modpara.def")
+    steps = int(fields[measurement_steps_key(fields)])
+    samples, warmup, seed, interval, sites = (int(fields[key]) for key in
+        ("NVMCSample", "NVMCWarmUp", "RndSeed", "NVMCInterval", "Nsite"))
+    if min(count, samples, interval, sites) < 1 or samples % count or warmup < 0:
+        raise ValueError("Expected equally sized nonempty chains")
+    seeds = list(range(seed, seed + count))
+    energy = [[] for _ in seeds]
+    reports = []
+    with (work / "run.log").open() as log:
+        records = (line.rstrip() for line in log if line.startswith(("MVMC_CHAINS", "MVMC_SERIES")))
+        for line in records:
+            match = _CHAIN_RECORD.fullmatch(line)
+            if not match or len(reports) >= steps:
+                raise ValueError("Malformed or unexpected chain report")
+            row = _counters(match)
+            proposals = (samples + count * warmup) * interval * sites
+            if (row["chains"] != count or row["samples"] != samples or
+                    row["warmup"] != warmup or row["proposals"] != proposals or
+                    not count <= row["refreshes"] <= count + row["accepted"] or
+                    (match[1] == "cpu" and (row["h2d"] or row["d2h"])) or
+                    (match[1] == "cuda" and not (row["h2d"] and row["d2h"]))):
+                raise ValueError("Inconsistent chain work or transfers")
+            accepted = []
+            for i, expected in enumerate(seeds):
+                trace = _SERIES.fullmatch(next(records, ""))
+                if not trace or int(trace["chain"]) != i or int(trace["seed"]) != expected:
+                    raise ValueError("Missing or reordered chain trace")
+                values = list(map(float, trace[4].split(",")))
+                accepted.append(int(trace["accepted"]))
+                if (len(values) != samples // count or not all(map(math.isfinite, values)) or
+                        accepted[-1] > proposals // count):
+                    raise ValueError("Invalid chain energy or acceptance history")
+                energy[i].extend(values)
+            if sum(accepted) != row["accepted"]:
+                raise ValueError("Inconsistent chain acceptance total")
+            reports.append(dict(row, backend=match[1], accepted_by_chain=accepted))
+            warmup = 1
+    if len(reports) != steps:
+        raise ValueError("Incomplete chain history")
+    result = dict(seeds=seeds, steps=reports, energy=energy)
+    if series_tool is not None and int(fields["NVMCCalMode"]) == 1:
+        from diagnose import ordered
+        result["ordered"] = [ordered(values, series_tool) for values in energy]
+    return result
+
+
 _HOP_RECORD = re.compile(r"MVMC_CUDA_HOPS phase=(sample|measure)" +
-                         _hop_fields(HOP_COUNTS + ("workspace_bytes",)) +
-                         "(?:" + _hop_fields(_HOP_TRANSFERS) + ")?")
+                         _counter_fields(HOP_COUNTS + ("workspace_bytes",)) +
+                         "(?:" + _counter_fields(_HOP_TRANSFERS) + ")?")
 
 
 def hop_transfer_fields(reports):
@@ -427,7 +487,7 @@ def cuda_hops(work):
             if not match:
                 raise ValueError("Malformed CUDA hop record")
             phase = match[1]
-            row = {k: int(v) for k, v in match.groupdict().items() if v is not None}
+            row = _counters(match)
             calls, device, host, fallback, _, terms = (row[k] for k in HOP_COUNTS)
             memory = row["workspace_bytes"]
             if (calls != device + host + fallback or terms < calls or
