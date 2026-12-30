@@ -263,7 +263,7 @@ def check_chain_batch(solver, directory, local, no_device):
     # four independent runs with the combined estimator on identical draws.
     histories = {}
 
-    def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu",
+    def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu", cg=0, store=0,
               transfers=None, shift=0.0, greens=None, bins=1, retry=False):
         work = directory / ("chains-" + label)
         options = dict(OMP_NUM_THREADS="1")
@@ -272,8 +272,8 @@ def check_chain_batch(solver, directory, local, no_device):
         if count:
             options.update(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1")
         with patch.dict(os.environ, **options):
-            run_case(solver, work, dimer.PAIR_MATRIX, None, 0 if sr else None, samples=samples,
-                     seed=seed, optimize=ALL_ENTRIES, store=0, translations=1, transfers=transfers,
+            run_case(solver, work, dimer.PAIR_MATRIX, None, cg if sr else None, samples=samples,
+                     seed=seed, optimize=ALL_ENTRIES, store=store, translations=1, transfers=transfers,
                      greens=greens, bins=bins)
         if count:
             report = chain_reports(work, count)
@@ -327,13 +327,17 @@ def check_chain_batch(solver, directory, local, no_device):
 
     separate = [solve(f"seed-{i}", samples=SAMPLES // 4, seed=SEED+i) for i in range(4)]
     mean = np.mean([check_observables(w, local) for w in separate], axis=0)
-    for sr in (False, True):
-        ref = solve(f"reference-{sr}", sr=sr)
+    # Compare each solver with its native one-chain reference. The
+    # first-step sampling history must agree across all storage modes.
+    for sr, cg, store in ((False, 0, 0), (True, 0, 0), (True, 0, 1), (True, 1, 1), (True, 2, 0)):
+        mode = f"{sr}-{cg}-{store}"
+        ref = solve(f"reference-{mode}", sr=sr, cg=cg, store=store)
         files = ["zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"] if sr else fixed_records(1)
         for count in (1, 4):
             outputs = [ref / "output"] if count == 1 else []
             for backend in ("cpu", "cuda"):
-                w = solve(f"{backend}-{count}-{sr}", count=count, sr=sr, backend=backend)
+                w = solve(f"{backend}-{count}-{mode}", count=count, sr=sr, backend=backend,
+                          cg=cg, store=store)
                 outputs.append(w / "output")
                 if count == 4 and not sr:
                     np.testing.assert_allclose(check_observables(w, local), mean, rtol=0,

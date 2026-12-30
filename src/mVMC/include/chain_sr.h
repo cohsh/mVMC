@@ -26,16 +26,17 @@ static CHAIN_FN inline void chainDerivative(int n, int sites, const int *occupie
   CHAIN_SYNC();
 }
 
-/* One output per worker. The last column of the direct SR moment buffer
- * is HO, so the final operand there is the measured local energy.
- * Keep the unweighted sample order and defer normalization to SRReduceMoments. */
-static CHAIN_FN inline double chainMoment(int rows, int samples, const double *columns,
-                                         const double *energy, size_t element) {
-  const size_t i = element % rows, j = element / rows;
+/* The last vector is HO. Compact storage needs only O0*Oi and Oi*Oi
+ * before it. Stored dense SR forms OO with the existing matrix product.
+ * Every chain visit has unit weight. Normalize once in SRReduceMoments. */
+static CHAIN_FN inline double chainMoment(const ChainModel *m, size_t element) {
+  const size_t rows = m->rows, i = element % rows;
+  const int ho = element >= (size_t)m->momentCount - rows;
+  const size_t j = m->compact && element >= rows ? i : element / rows;
   double sum = 0.0;
-  for (int s = 0; s < samples; ++s) {
-    const double *o = columns + (size_t)s * rows;
-    const double right = j == (size_t)rows ? energy[s] : o[j];
+  for (int s = 0; s < m->samples; ++s) {
+    const double *o = m->columns + (size_t)s * rows;
+    const double right = ho ? m->energy[s] : o[j];
 #ifdef __CUDA_ARCH__
     sum = __dadd_rn(sum, __dmul_rn(o[i], right));
 #else

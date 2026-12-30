@@ -149,17 +149,20 @@ static void commitChains(const ChainModel *m, const char *backend) {
     *sum = m->green[k];
   }
   if (m->rows) {
-    const int elements = SRBufferLayout().moments;
-    for (int k = 0; k < elements; ++k) {
+    const int dense = m->stored && !m->compact;
+    double *target = dense ? SROptHO_real : SROptOO_real;
+    for (int k = 0; k < m->momentCount; ++k) {
       if (!isfinite(m->moments[k])) chainError("nonfinite SR moment");
-      SROptOO_real[k] = m->moments[k];
+      target[k] = m->moments[k];
     }
+    if (dense) SRStoredProduct(0, m->samples);
   }
   const int gpu = strcmp(backend, "cuda") == 0;
   fprintf(stderr, "MVMC_CHAINS backend=%s chains=%d samples=%d warmup=%d proposals=%d "
           "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
-          m->ng+m->nd, m->rows, gpu ? m->uploaded : 0, gpu ? m->outputEnd-m->outputStart : 0);
+          m->ng+m->nd, m->rows, gpu ? m->uploaded : 0,
+          gpu ? m->outputEnd-m->outputStart + m->columnBytes : 0);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
@@ -206,7 +209,7 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
       NCoulombInter || NHundCoupling || NPairHopping || NExchangeCoupling ||
       NInterAll || NNBodyInterAll || NAnomalousTerm || !finiteRealArray(ParaTransfer, NTransfer) ||
       (!sr && (NCisAjsCktAlt || NAnomalousG || NTwist)) ||
-      (sr && (NSRCG || NStoreO || SRCompactMoments() || NPara != NProj + NSlater)) ||
+      (sr && NPara != NProj + NSlater) ||
       getenv("MVMC_CUDA_HOPS") || getenv("MVMC_CUDA_BATCH"))
     chainError("requires one real canonical hopping sector and supported operators");
 #ifdef _pf_block_update
@@ -224,12 +227,22 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
     m.n = Nsize; m.sites = Nsite; m.ngutz = NGutzwillerIdx; m.nj = NJastrowIdx;
     m.nt = NTransfer; m.nu = Nsite;
     m.ng = sr ? 0 : NCisAjs; m.nd = sr ? 0 : (int)nd;
-    m.rows = sr ? SRRows() : 0;
+    if (sr) {
+      const SRLayout layout = SRBufferLayout();
+      m.rows = layout.rows;
+      m.stored = NSRCG || NStoreO;
+      m.compact = SRCompactMoments();
+      m.momentCount = m.stored && !m.compact ? m.rows : layout.moments;
+    }
     m.samples = NVMCSample; m.count = (int)count;
     m.interval = (int)interval;
     if (!chainBind(&m, NULL)) chainError("workspace overflow");
-    chainBuffer = calloc(1, m.bytes);
+    chainBuffer = calloc(1, m.bytes - m.columnBytes);
     if (!chainBuffer || !chainBind(&m, chainBuffer)) chainError("workspace unavailable");
+    if (m.stored) {
+      if (!SROptO_Store_real) chainError("missing SR column storage");
+      m.columns = SROptO_Store_real;
+    }
   }
   m.warmup = warmup;
   if (!step || sr) chainOperators(&m);

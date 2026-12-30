@@ -15,7 +15,7 @@
  * All rows have been filled before the first one is overwritten. */
 static CHAIN_FN inline void chainReduce(const ChainModel *m, size_t k) {
   if (m->rows) {
-    m->moments[k] = chainMoment(m->rows, m->samples, m->columns, m->energy, k);
+    m->moments[k] = chainMoment(m, k);
     return;
   }
   const size_t stride = (size_t)m->ng + m->nd;

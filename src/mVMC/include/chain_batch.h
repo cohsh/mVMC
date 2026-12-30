@@ -11,6 +11,7 @@ typedef struct { int accepted, refreshes, complete; size_t direct; } ChainResult
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen;
+  int stored, compact, momentCount;
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
@@ -21,7 +22,7 @@ typedef struct {
   double *energy, *green, *moments;
   double *columns, *inverse, *scratch, *terms;
   int *cfg, *pivots;
-  size_t inputs, outputStart, outputEnd, bytes, uploaded;
+  size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded;
 } ChainModel;
 
 typedef struct {
@@ -29,8 +30,8 @@ typedef struct {
   size_t shared;
 } ChainDevice;
 
-/* Use the same checked layout for host and device. Copy only the input
- * and output ranges. Neither contains inverse matrices or SR columns. */
+/* Inverses are private scratch. Stored SR columns occupy the tail so the
+ * host can bind the solver's own allocation instead of making a copy. */
 static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   size_t bytes = 0;
   const size_t n = m->n, sites = m->sites, count = m->count, total = m->samples;
@@ -59,25 +60,26 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   m->inputs = bytes;
   CHAIN_ARRAY(result, ChainResult, count);
   CHAIN_ARRAY(energy, double, total);
-  CHAIN_ARRAY(moments, double, rows*(rows+1));
+  CHAIN_ARRAY(moments, double, m->momentCount);
   CHAIN_ARRAY(green, double, observations*count);
   /* A completed ensemble leaves the ordered sum in the first row.
    * The other rows are scratch, including on a full host retry. */
   m->outputEnd = bytes - (count-1)*observations*sizeof(double);
-  CHAIN_ARRAY(columns, double, rows*total);
   CHAIN_ARRAY(inverse, double, count*n*n);
   CHAIN_ARRAY(scratch, double, count*n*n);
   CHAIN_ARRAY(terms, double, count*m->nt);
   CHAIN_ARRAY(fields, double, m->nj ? sites*count : 0);
   CHAIN_ARRAY(cfg, int, 2*sites*count);
   CHAIN_ARRAY(pivots, int, n*count);
+  CHAIN_ARRAY(columns, double, rows*total);
+  m->columnBytes = m->stored ? sizeof(double)*rows*total : 0;
 #undef CHAIN_ARRAY
   m->bytes = bytes;
   return 1;
 }
 
 static inline size_t chainReductionSize(const ChainModel *m) {
-  if (m->rows) return (size_t)m->rows * ((size_t)m->rows + 1);
+  if (m->rows) return m->momentCount;
   return m->count > 1 ? (size_t)m->ng + m->nd : 0;
 }
 
