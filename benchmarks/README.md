@@ -380,9 +380,24 @@ MVMC_CUDA_HOPS=both vmc.out -e namelist.def initial.def >run.log 2>&1
 
 The CPU generates proposals and random draws and decides acceptance.
 For an accepted single-electron hop, the GPU computes the negative
-product of the transposed inverse and the new occupied row. The CPU
-applies the skew correction. Two-row moves, singular
-transitions, block updates and selective repair retain the CPU update.
+product of the transposed inverse and the new occupied row. A block owns
+one projection at a time. All columns finish reading the inverse before
+the block snapshots the scaled pivot row. Warps then apply the correction
+to disjoint rows or pairs of entries. The block keeps vectors of up to
+256 elements in shared memory. Longer vectors use the global workspace.
+
+The CPU needs its own current inverse for the next proposal. It checks
+all products and Pfaffian pivots before committing any projection.
+Both processors use the [same skew correction](../src/mVMC/include/single_row_correction.h).
+The device state is speculative until those host checks succeed. On
+failure the solver discards that state and retries on the host.
+
+The first eligible accepted hop loads the inverse and occupied orbitals.
+Subsequent single hops send the changed row and destination as kernel arguments.
+Rejections preserve the device state. Rebuilding the chain, accepting a
+two-row move or taking a host-only update invalidates it, even if the
+address of the host matrix is unchanged. Delayed block updates and
+selective repair keep their original host paths.
 
 For each measured configuration, eligible hopping terms are grouped
 across projections. The GPU contracts the corresponding inverse rows
@@ -392,13 +407,16 @@ accumulation and other observables. A zero Pfaffian component has no
 inverse, so that configuration uses the existing CPU treatment.
 
 The Slater table stays on the device for a chain or a measurement pass.
-Each call transfers the current inverse and occupied orbitals. A failed
-device call discards the scratch results and uses the host path. This
-transfer cost can dominate short products and small projection grids.
-The ordered CPU path uses the same FP64 dot product as CUDA. Use the
-native CPU control for performance comparisons. A working device can
-increase elapsed time and host memory use, especially when each accepted
-move requires a separate transfer.
+Measurements keep a separate workspace and upload the current inverse
+for each eligible configuration. A pinned host buffer packs each upload
+into one asynchronous copy. A blocking read returns the products for
+the host checks. This still requires one result wait per device call.
+Host staging, the device mirror and its scaled pivot cost memory.
+
+Use the native CPU control for performance comparisons. The ordered
+CPU path uses the same FP64 dot product as CUDA and helps isolate
+arithmetic differences. Small products and frequent rebuilds can
+still make GPU execution slower.
 
 ~~~sh
 python3 benchmarks/bench.py cuda-hops-bench --build build-cuda --size 8 \
@@ -425,6 +443,22 @@ initialization, transfers and output. Numerical comparisons follow the
 timed solver calls. These repetitions use one random stream and cannot
 establish an improvement in time to a target statistical error.
 
+For a direct comparison with an earlier GPU build, select the same
+phase on both sides. Omit `--control` and supply `--previous-build`.
+
+~~~sh
+python3 benchmarks/bench.py cuda-hops-bench --fixed --size 12 --samples 512 \
+  --threads 8 --blas-threads 8 --phase both --previous-build build-before \
+  --build build-cuda --out hops-change
+~~~
+
+Use `--previous-pin` for an archived control. Both builds must support
+the requested kernels and use matching dependencies, CUDA settings and
+placement. The report records both revisions. A ratio above one means
+the new GPU path finished sooner than the earlier GPU path. Run the
+native CPU comparison separately. An older build can lack transfer
+counters. Its missing fields are omitted, never filled with zero.
+
 Use `--pin` for an archive build and `--resume` to verify an
 existing run. Check the complete wall time, sampling timer 3 and
 measurement timer 4. Times for nested stages overlap.
@@ -443,6 +477,25 @@ ratio. In `device.json`, `device_steps` counts updates or bins that
 used every requested phase. See `arms.candidate.hops` for actual
 calls, skipped work, term counts and device workspace bytes. The
 workspace excludes the CUDA context and other allocations.
+
+#### Reading the transfer counters
+
+The counters describe successful explicit copy calls in the hopping loop.
+They exclude one-time Slater setup, kernel arguments and driver traffic.
+
+| Counter | Interpretation |
+|---|---|
+| `inverse_uploads`, `inverse_bytes` | Inverse payloads and bytes submitted to the device |
+| `reuses` | Completed products using a resident sampling inverse |
+| `h2d_calls`, `h2d_bytes` | Packed uploads including orbital indices and any transfer targets |
+| `d2h_calls`, `d2h_bytes` | Completed product reads and their bytes |
+| `blocking_copies` | Synchronous copy calls that completed in the loop |
+
+For a successful run without retries, uploads plus reuses equal device
+calls. Measurements have zero reuses. A rejected device result can
+still contribute to the traffic counters. A blocking call count does
+not measure stall duration or include implicit synchronization during
+allocation or cleanup. Use full wall times to judge performance.
 
 ### CUDA sample-space SR
 

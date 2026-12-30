@@ -63,9 +63,9 @@ and independent GPU updates, including the hidden-device fallback.
 
 For [single-hop products](../../benchmarks/README.md#cuda-hopping-products),
 add `-DMVMC_CUDA_HOPS=ON` and use immediate updates. The device tests
-compare both orientations of the inverse, singular configurations and
-the hidden-device path. Leave all device switches unset when running
-the test driver.
+check both inverse orientations, reuse after consecutive accepted hops,
+host rebuilds, singular configurations and recovery from bad products.
+Leave all device switches unset when running the test driver.
 
 For batched matrix reconstruction, set `MVMC_CUDA_BATCH=1` for the solver
 process only. Start with a single rank, one visible GPU and a real state

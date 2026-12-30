@@ -149,5 +149,10 @@ For [hopping products](../../../benchmarks/README.md#cuda-hopping-products),
 test both a regular and a partially singular projected dimer. Check the
 accepted single-hop count separately from the number of measured states.
 Compare the original CPU path and the ordered CPU reference with the
-device. Confirm the hidden-device and unsupported-update paths before
-using a larger input.
+device. Check that regular chains both load and reuse the inverse.
+The [CUDA unit test](../../../test/cuda_sr_unit.c) changes the host
+matrix at the same address and crosses a thread-block boundary. The
+[projected dimer](../../../test/python/runtest_projected_dimer.py)
+injects a bad product after the first successful device call. Check
+the output records after host recovery as well as the hidden-device
+and unsupported-update paths before using a larger input.

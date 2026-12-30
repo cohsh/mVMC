@@ -22,9 +22,10 @@ For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
 start with `cuda-hops-bench --control native --phase both` and use the
 ordered control for stage isolation. Add `--fixed` for measurements at
 fixed parameters. Use `cuda-hops` to audit both stages in a trial
-directory. Count completed and skipped work per phase. Include the
-cost of copying each inverse. Check the output history, even when
-all selected kernels ran.
+directory. For a GPU-to-GPU comparison, use `--previous-build` in place
+of `--control`. Compare [inverse uploads, reuses and blocking copies](../../benchmarks/README.md#reading-the-transfer-counters)
+per phase. Check the output history and wall time. A lower transfer
+count alone cannot establish a speedup.
 
 For [sample-space SR](../../benchmarks/README.md#cuda-sample-space-sr), use
 `bench.py cuda-sr-gram` with explicit sample, OpenMP and BLAS counts.
