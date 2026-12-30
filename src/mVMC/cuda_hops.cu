@@ -11,6 +11,7 @@
 #include "include/single_row_correction.h"
 #undef PF_PATH
 #undef PF_VALUE
+#include "include/chain_step.h"
 
 struct CudaHops {
   int n, sites2, projections, capacity, resident;
@@ -89,16 +90,8 @@ static __global__ void acceptedHop(CudaHops h, HopTarget target) {
   for (size_t q = blockIdx.x; q < (size_t)h.projections; q += gridDim.x) {
     double *product = n <= hopThreads ? vectors : h.output + q*n;
     double *scaled = n <= hopThreads ? vectors + hopThreads : h.scaled + q*n;
-    for (size_t j = threadIdx.x; j < n; j += blockDim.x) {
-      const double value = hopProduct(h.n, h.sites2, h.projections, h.slater, h.inverse,
-                                      h.occupied, &target, q*n+j, 1);
-      h.output[q*n+j] = value;
-      if (n <= hopThreads) product[j] = value;
-    }
-    __syncthreads();
-    if (product[target.row] != 0.0)
-      CorrectSingleRow(n, target.row, h.inverse + q*n*n, product, scaled, n%2 == 0);
-    __syncthreads();
+    chainUpdate(n, h.sites2, h.slater + q*h.sites2*h.sites2, h.inverse + q*n*n,
+                h.occupied, target, product, scaled, n <= hopThreads ? h.output + q*n : NULL);
   }
   /* All blocks substitute target.dest without reading this slot. */
   if (!blockIdx.x && !threadIdx.x) h.occupied[target.row] = target.dest;
@@ -144,4 +137,55 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
   if (reuse) ++traffic->reuses;
   h->resident = update;
   return 1;
+}
+
+/* A block carries its own random stream through warmup and all stored
+ * visits. No host decision or copy is required between proposals. */
+static __global__ void sampleChains(ChainModel m) {
+  __shared__ ChainStep state;
+  runChain(&m, blockIdx.x, &state);
+}
+
+/* Direct SR reads the columns and local energies where they were made.
+ * A failed chain must never expose uninitialized columns to the reduction. */
+static __global__ void reduceChains(ChainModel m, size_t elements) {
+  for (int i = 0; i < m.count; ++i)
+    if (!m.result[i].complete) return;
+  for (size_t k = (size_t)blockIdx.x*blockDim.x + threadIdx.x; k < elements;
+       k += (size_t)gridDim.x*blockDim.x)
+    m.moments[k] = chainMoment(m.rows, m.samples, m.columns, m.energy, k);
+}
+
+int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
+  ChainModel device = *host;
+  const size_t length = host->outputEnd - host->outputStart;
+  unsigned char *data = NULL;
+  unsigned char *out = (unsigned char *)malloc(length);
+  if (!out) return 0;
+  int ok = cudaMalloc((void **)&data, host->bytes) == cudaSuccess &&
+           chainBind(&device, data) &&
+           cudaMemcpy(data, buffer, host->inputs, cudaMemcpyHostToDevice) == cudaSuccess &&
+           cudaMemsetAsync(data + host->inputs, 0, host->outputEnd - host->inputs) == cudaSuccess;
+  if (ok) {
+    sampleChains<<<host->count, hopThreads>>>(device);
+    ok = cudaGetLastError() == cudaSuccess;
+  }
+  if (ok && host->rows) {
+    const size_t size = (size_t)host->rows * (host->rows + 1);
+    const size_t blocks = 1 + (size-1)/hopThreads;
+    reduceChains<<<(unsigned)(blocks > 65535 ? 65535 : blocks), hopThreads>>>(device, size);
+    ok = cudaGetLastError() == cudaSuccess;
+  }
+  if (ok)
+    ok = cudaMemcpy(out, data + host->outputStart, length, cudaMemcpyDeviceToHost) == cudaSuccess;
+  if (data && cudaFree(data) != cudaSuccess) ok = 0;
+  if (ok) {
+    /* The host still owns the original seeds and occupations on failure. */
+    const size_t offset = (unsigned char *)host->result - (buffer + host->outputStart);
+    const ChainResult *status = (const ChainResult *)(out + offset);
+    for (int i = 0; i < host->count; ++i) ok &= status[i].complete == 1;
+  }
+  if (ok) memcpy(buffer + host->outputStart, out, length);
+  free(out);
+  return ok;
 }

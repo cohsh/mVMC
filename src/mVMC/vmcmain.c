@@ -1159,6 +1159,18 @@ int main(int argc, char* argv[])
   GCTestDumpSpinQP(comm0);
 #endif
   if(rank0==0) fprintf(stdout,"End  : Initialize variables for quantum projection.\n");
+  const int chains = getenv("MVMC_CHAINS") != NULL;
+#ifndef MVMC_CUDA_HOPS
+  if (chains) {
+    if (!rank0) fprintf(stderr, "Error: MVMC_CHAINS requires MVMC_CUDA_HOPS at build time.\n");
+    MPI_Abort(comm0, EXIT_FAILURE);
+  }
+#endif
+  if ((chains && (NLanczosMode || (NVMCCalMode != 0 && NVMCCalMode != 1))) ||
+      (!chains && (getenv("MVMC_CHAIN_BACKEND") || getenv("MVMC_CHAIN_TRACE")))) {
+    if (!rank0) fprintf(stderr, "Error: invalid chain sampling controls.\n");
+    MPI_Abort(comm0, EXIT_FAILURE);
+  }
   /* initialize output files */
   if(rank0==0) InitFile(fileDefList, rank0);
 
@@ -1231,6 +1243,10 @@ static void prepareRealOrbitals(void) {
   for (size_t i = 0; i < count; ++i) SlaterElm_real[i] = creal(SlaterElm[i]);
 }
 
+#ifdef MVMC_CUDA_HOPS
+#include "chain_host.h"
+#endif
+
 /* Both optimization steps and observation bins use the same pairing
  * of sampler and estimator. Stabilized power Lanczos owns its own loop. */
 static void sampleAndMeasure(MPI_Comm parent, MPI_Comm child, int rank, int step) {
@@ -1253,6 +1269,13 @@ static void sampleAndMeasure(MPI_Comm parent, MPI_Comm child, int rank, int step
     }
     StopTimer(69);
   }
+#ifdef MVMC_CUDA_HOPS
+  const char *chains = getenv("MVMC_CHAINS");
+  if (chains) {
+    sampleChainBatch(child, step, chains);
+    return;
+  }
+#endif
   if (FlagGrandCanonical) VMCMakeSampleGC(child);
   else if (NProjBF) {
     if (iFlgOrbitalGeneral) VMC_BF_MakeSample_fsz(child);
