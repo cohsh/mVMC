@@ -198,8 +198,69 @@ def one_bin(path):
     return float(read_energy_bin(path)[0, 0])
 
 
+def walker_quantities(traces, sites):
+    """Convert each total energy to energy per site and retain square densities."""
+    if sites <= 0:
+        raise ValueError("Expected a positive site count")
+    result = dict(energy_per_site=np.asarray(traces["energy"], dtype=float) / sites)
+    if "double_occupancy" in traces:
+        for name in ("double_occupancy", "staggered_z2"):
+            result[name] = np.asarray(traces[name], dtype=float)
+    return result
+
+
+def fit_walker_controls(history, sites):
+    """Fit after the simulator has recorded a complete independent pilot."""
+    from control_variates import fit_controls
+    return fit_controls(walker_quantities(history, sites), history["controls"], history["seeds"])
+
+
+def _read_pilot(pilot, work, count, square, local_parts, attempts):
+    """Check a standalone pilot against the production input before fitting."""
+    sys.path.insert(0, str(ROOT / "benchmarks"))
+    from workloads import input_files
+    from square_observables import square_geometry
+    from regression import definition_fields
+
+    def identity(directory):
+        files = input_files(directory)
+        if "initial.def" not in files or "geometry.dat" not in files:
+            raise ValueError("Expected frozen parameters and geometry")
+        files["modpara.def"] = [fields for fields in definition_fields(directory / "modpara.def")
+                                if fields[0] not in ("NVMCSample", "RndSeed")]
+        return files
+
+    if identity(pilot) != identity(work):
+        raise ValueError("Different pilot and production inputs")
+    square_geometry(work, square)
+    record = chain_reports(pilot, count, square=square, local_parts=local_parts,
+                           attempts=attempts, control=True)
+    return fit_walker_controls(record, square*square)
+
+
+def paired_walker_check(raw, adjusted, label="correction"):
+    """Check the signed change in walker means paired by their random seeds."""
+    if raw["seeds"] != adjusted["seeds"] or raw["observables"].keys() != adjusted["observables"].keys():
+        raise ValueError("Expected paired seeds and quantities")
+    quantities, reasons = {}, []
+    for name, original in raw["observables"].items():
+        corrected = adjusted["observables"][name]["per_chain"]
+        if any(len(rows) != len(raw["seeds"]) for rows in (original["per_chain"], corrected)):
+            raise ValueError("Unequal paired records")
+        shifts = [b["mean"] - a["mean"] for a, b in zip(original["per_chain"], corrected)]
+        stats = replica_statistics(shifts, raw["seeds"])
+        if stats["minimum"] == stats["maximum"] == 0:
+            stats.update(status="unchanged", reasons=[])
+        elif stats["se"] is None:
+            reasons.append(f"Unresolved uncertainty in nonzero {label} for {name}")
+        elif abs(stats["mean"]) > 3 * stats["se"]:
+            reasons.append(f"Mean {label} exceeds three SE for {name}")
+        quantities[name] = stats
+    return dict(reasons=reasons, quantities=quantities)
+
+
 def chain_ensemble(work, count, series_tool, *, discard=0, square=None, local_parts=None,
-                   attempts=None):
+                   attempts=None, fit=None):
     """Read one fixed-state run and diagnose each retained walker observable."""
     from ensemble import diagnose_ensemble
 
@@ -208,13 +269,27 @@ def chain_ensemble(work, count, series_tool, *, discard=0, square=None, local_pa
         raise ValueError("Ensemble diagnostics require a fixed wave function")
     settings = dict(square=square, local_parts=local_parts, attempts=attempts)
     settings = {key: value for key, value in settings.items() if value is not None}
-    traces = chain_reports(work, count, series_tool=None, trace=True, **settings)
+    options = dict(settings, control=True) if fit is not None else settings
+    traces = chain_reports(work, count, series_tool=None, trace=True, **options)
     sites = int(fields["Nsite"])
-    observables = dict(energy_per_site=np.asarray(traces["energy"], dtype=float) / sites)
-    if square is not None:
-        for name in ("double_occupancy", "staggered_z2"):
-            observables[name] = traces[name]
-    report = diagnose_ensemble(observables, traces["seeds"], series_tool, discard=discard)
+    observables = walker_quantities(traces, sites)
+    seeds = traces["seeds"]
+    if fit is not None:
+        from control_variates import adjust_observables
+
+        controls = traces["controls"]
+        values = adjust_observables(observables, controls, seeds, fit)
+    report = diagnose_ensemble(observables, seeds, series_tool, discard=discard)
+    if fit is not None:
+        adjusted = diagnose_ensemble(values, seeds, series_tool, discard=discard)
+        # The parser checks each equal-budget bin against the solver's sum.
+        # Recompute only when the retained interval differs from the full run.
+        if discard:
+            observed = {k: float(np.asarray(v)[:, discard:].mean()) for k, v in controls.items()}
+        else:
+            observed = {k: mean(row["control_means"][k] for row in traces["steps"]) for k in controls}
+        report.update(adjusted=adjusted, control_means=observed,
+                      correction_check=paired_walker_check(report, adjusted))
     return dict(report, sites=sites, **settings)
 
 
@@ -222,8 +297,25 @@ def diagnose(args):
     if args.mode == "acceptance":
         return acceptance(args.time_log)
     if args.mode == "ensemble":
-        return chain_ensemble(args.work, args.chains, args.series_tool, discard=args.discard,
-                              square=args.square, local_parts=args.local_parts, attempts=args.attempts)
+        from ensemble import reversal_test
+        fit = None
+        if args.control_pilot:
+            if not args.square:
+                raise ValueError("Control variates require --square")
+            fit = _read_pilot(args.control_pilot, args.work, args.chains, args.square,
+                              args.local_parts, args.attempts)
+        report = chain_ensemble(args.work, args.chains, args.series_tool, discard=args.discard,
+                                square=args.square, local_parts=args.local_parts,
+                                attempts=args.attempts, fit=fit)
+        if fit:
+            report["fit"] = fit
+            if report["adjusted"]["reasons"] or report["correction_check"]["reasons"]:
+                report["status"] = "inconclusive"
+                report["reasons"] = [*report["reasons"], *report["adjusted"]["reasons"],
+                                     *report["correction_check"]["reasons"]]
+        if args.discard == 0:
+            report["reversal"] = reversal_test(report)
+        return report
     if args.mode == "sr":
         report, _ = read_sr_history(args.history, energy=args.energy, time_log=args.time_log,
                                     expected_steps=args.expected_steps, max_update=args.max_update)
@@ -298,6 +390,8 @@ def main():
             command.add_argument("--chains", type=int, required=True, help="Expected walker count")
             command.add_argument("--square", type=int, metavar="L",
                                  help="Check square observables for even L and site = x + L*y")
+            command.add_argument("--control-pilot", type=Path, metavar="DIR",
+                                 help="Fit on an independent matched control trace")
             command.add_argument("--local-parts", type=int,
                                  help="Expected local parts in a mixed update (0 to 15)")
             command.add_argument("--attempts", type=int,

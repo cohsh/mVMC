@@ -21,10 +21,10 @@ def _traces(observables, controls, seeds):
     return arrays, seeds, visits
 
 
-def _pilot_dof(seeds, visits):
+def pilot_dof(count, visits):
     # Fit one intercept and one slope per control. Each half needs at least
     # eight visits for the separate ordered diagnostic to be possible.
-    dof = len(seeds) - 1 - len(CONTROLS)
+    dof = count - 1 - len(CONTROLS)
     if dof < 1 or type(visits) is not int or visits < 16:
         raise ValueError("Insufficient pilot walkers or visits")
     return dof
@@ -47,7 +47,7 @@ def fit_controls(observables, controls, seeds):
     separately and measure the variance on independent production walkers.
     """
     arrays, seeds, visits = _traces(observables, controls, seeds)
-    dof = _pilot_dof(seeds, visits)
+    dof = pilot_dof(len(seeds), visits)
     try:
         with np.errstate(over="raise", invalid="raise", divide="raise"):
             x, sx = _standardized_means(arrays, CONTROLS)
@@ -73,10 +73,22 @@ def adjust_observables(observables, controls, seeds, fit):
     Centering controls on the production sample would undo the adjustment.
     """
     arrays, seeds, _ = _traces(observables, controls, seeds)
+    return _apply(arrays, seeds, fit)
+
+
+def adjust_means(observables, controls, seeds, fit):
+    """Apply the same slopes directly to aggregate output without a trace."""
+    if set(observables) != set(QUANTITIES) or set(controls) != set(CONTROLS):
+        raise ValueError("Incomplete observed means")
+    values = _apply({**observables, **controls}, walker_seeds(seeds), fit)
+    return {key: float(value) for key, value in values.items()}
+
+
+def _apply(arrays, seeds, fit):
     if not isinstance(fit, Mapping):
         raise ValueError("Missing pilot fit")
     pilot = walker_seeds(fit.get("pilot_seeds", ()))
-    dof = _pilot_dof(pilot, fit.get("visits_per_chain"))
+    dof = pilot_dof(len(pilot), fit.get("visits_per_chain"))
     if not set(pilot).isdisjoint(seeds):
         raise ValueError("Production streams overlap the pilot")
     coefficients = fit.get("coefficients")
@@ -90,7 +102,7 @@ def adjust_observables(observables, controls, seeds, fit):
         if (not isinstance(row, Mapping) or set(row) != set(CONTROLS)
                 or any(type(v) not in (float, int) or not math.isfinite(v) for v in row.values())):
             raise ValueError("Invalid control variate coefficients")
-        values = arrays[key].copy()
+        values = np.array(arrays[key], dtype=float, copy=True)
         with np.errstate(over="ignore", invalid="ignore"):
             for name in CONTROLS:
                 values -= row[name] * arrays[name]

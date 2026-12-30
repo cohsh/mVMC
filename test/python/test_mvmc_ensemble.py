@@ -7,8 +7,8 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
-from ensemble import diagnose_ensemble
-from control_variates import CONTROLS, QUANTITIES, adjust_observables, fit_controls
+from ensemble import diagnose_ensemble, reversal_test
+from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, fit_controls
 
 
 def check_controls():
@@ -38,7 +38,10 @@ def check_controls():
     new_controls = {k: x[:, :, j] for j, k in enumerate(CONTROLS)}
     raw = {k: baseline + x @ slopes[:, j] for j, k in enumerate(QUANTITIES)}
     adjusted = adjust_observables(raw, new_controls, fresh, fit)
+    summary = adjust_means({k: float(v.mean()) for k, v in raw.items()},
+                           {k: float(v.mean()) for k, v in new_controls.items()}, fresh, fit)
     for k in QUANTITIES:
+        np.testing.assert_allclose(summary[k], adjusted[k].mean(), atol=1e-12)
         np.testing.assert_allclose(adjusted[k], baseline, atol=1e-12)
         assert not np.shares_memory(raw[k], adjusted[k])
     for ids in ([11, 22, 23, 24], [21, 22, 23, 23]):
@@ -59,7 +62,30 @@ def check_controls():
         adjust_observables(raw, new_controls, fresh, fit)
 
 
+def check_reversals():
+    def report(values):
+        seeds = list(range(len(values)))
+        def column(data):
+            rows = [dict(seed=i, late_minus_early=x) for i, x in enumerate(data)]
+            return dict(per_chain=rows)
+        return dict(seeds=seeds, observables=dict(energy=column(values), spin=column(-2*values)))
+    # Reversing both columns together preserves their perfect correlation.
+    same = report(np.ones(8))
+    joint = reversal_test(dict(same, adjusted=same))
+    assert joint["exact"] and joint["p"] == 2/256 and joint["quantities"] == 4
+    assert reversal_test(report(np.array([1., -1.]*4)))["p"] == 1
+    assert reversal_test(report(np.zeros(8)))["p"] is None
+    assert reversal_test(report(np.array([10., 0, 0, 0])))["p"] == 1
+    large = report(np.ones(32))
+    first = reversal_test(large)
+    assert first == reversal_test(large) and not first["exact"] and 0 < first["p"] < .001
+    large["observables"]["spin"]["per_chain"].reverse()
+    with np.testing.assert_raises(ValueError):
+        reversal_test(large)
+
+
 def main(estimator):
+    check_reversals()
     check_controls()
     seeds = [11, 17, 23, 29]
     pattern = np.tile(np.repeat([1., -1.], 4), 8)

@@ -334,6 +334,44 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["convergence"], "undetermined")
         self.assertEqual(result["wall_ratio"], 2)
 
+    def test_control_pilot_charge(self):
+        from chain_precision import QUANTITIES, pilot_settings, summarize
+        args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, control_pilot=(192, 16),
+                               size=4, local_parts=8, repeats=2)
+        self.assertEqual(pilot_settings(args), dict(seed=192, visits=16))
+        for seed, visits in [(193, 16), (207, 16), (212, 15), (2**31-7, 16)]:
+            with self.assertRaises(ValueError):
+                pilot_settings(SimpleNamespace(**dict(vars(args), control_pilot=(seed, visits))))
+        targets = dict.fromkeys(QUANTITIES, .1)
+        stats = dict(seeds=list(range(200, 208)), reasons=[], observables={
+            q: dict(mean=0., per_chain=[dict(mean=0., seed=s, late_minus_early=0.) for s in range(200, 208)],
+                    se=.08, within_chain_se=.07)
+            for q in QUANTITIES})
+        training = dict(cost=dict(wall_seconds=1., max_rss_bytes=50), fit_seconds=.5, fit=dict(rank=3))
+        means = dict.fromkeys(QUANTITIES, 0.)
+        controls = dict(kinetic=0., charge=0., spin=0.)
+        mixed = dict(stats, adjusted=deepcopy(stats), control_means=controls,
+                     correction_check=dict(reasons=[]))
+        trial = dict(means=means, counters=dict(control_means=controls))
+        pair = {k: dict(trial, cost=dict(wall_seconds=w, max_rss_bytes=40))
+                for k, w in (("base", 8.), ("candidate", 2.))}
+
+        def replay():
+            with patch("chain_precision.chain_ensemble", side_effect=[stats, mixed]), \
+                    patch("chain_precision.adjust_means", return_value=means):
+                return summarize(args, Path("."), Path("."), targets, [pair]*2, training)
+        result = replay()
+        self.assertFalse(result["fixed_visits"])
+        self.assertEqual(result["qualified_budget_ratio"], 8 / 3.5)
+        self.assertEqual(result["arms"]["candidate"]["rss"]["median"], 50)
+        for record in (mixed, mixed["adjusted"], mixed["correction_check"]):
+            record["reasons"] = ["drift"]
+            self.assertIsNone(replay()["qualified_budget_ratio"])
+            record["reasons"] = []
+        mixed["control_means"] = dict(controls, charge=1.)
+        with self.assertRaises(ValueError):
+            replay()
+
     def test_joint_precision(self):
         from chain_precision import assess, QUANTITIES
         targets = dict.fromkeys(QUANTITIES, .1)

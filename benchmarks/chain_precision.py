@@ -1,16 +1,15 @@
 """Compare fixed GPU measurement budgets with untimed diagnostic replays."""
 from datetime import datetime, timezone
-import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-import numpy as np
+from time import perf_counter
 
 from campaign import (engine_files, environment, finish, match_conditions, require_solver_unset,
                       solver_command, timed)
-from control_variates import QUANTITIES
-from diagnose import chain_ensemble
+from control_variates import QUANTITIES, adjust_means, pilot_dof
+from diagnose import chain_ensemble, fit_walker_controls, paired_walker_check
+from ensemble import reversal_test
 from environment import hardware, placement
 from metadata_schema import load_unique
 from provenance import describe_build, digest, protocol, require
@@ -31,6 +30,8 @@ def add_parser(actions):
         p.add_argument("--" + key, type=int, required=True)
     p.add_argument("--visits", type=int, nargs=2, required=True, metavar=("CONTROL", "MIXED"))
     p.add_argument("--targets", type=float, required=True, nargs=3, metavar=("ENERGY", "DOUBLE", "SPIN"))
+    p.add_argument("--control-pilot", type=int, nargs=2, metavar=("SEED", "VISITS"),
+                   help="Fit independent mixed-arm control variates and charge the pilot once per estimate")
     p.add_argument("--repeats", type=int, default=6)
     p.add_argument("--resume", action="store_true")
     return p
@@ -52,13 +53,18 @@ def assess(stats, targets, elapsed):
                 quantities=costs, measured_seconds=None if reasons else elapsed)
 
 
-def _trial(args, template, build, arm, work, policy, replay, traced):
+def _trial(args, template, build, arm, work, policy, replay, traced, *, pilot=False):
     local = args.local_parts if arm == "candidate" else None
+    controls = local is not None and args.control_pilot is not None
     env = dict(environment(policy, args.threads), MVMC_CHAINS=str(args.chains), MVMC_CHAIN_BACKEND="cuda")
     if local is not None:
         env["MVMC_CHAIN_LOCAL"] = str(local)
+    if traced or controls:
+        env["MVMC_CHAIN_SQUARE"] = str(args.size)
+    if controls:
+        env["MVMC_CHAIN_CONTROL"] = "1"
     if traced:
-        env.update(MVMC_CHAIN_TRACE="1", MVMC_CHAIN_SQUARE=str(args.size))
+        env["MVMC_CHAIN_TRACE"] = "1"
     if not replay:
         copy_input(template, work)
     require(input_files(work) == input_files(template), "Different fixed-state inputs")
@@ -67,21 +73,47 @@ def _trial(args, template, build, arm, work, policy, replay, traced):
                        policy, dict(complex_arithmetic=False), [])
     require(layout["threads_observed"] == layout["cores_used"] == args.threads,
             "Could not verify OpenMP placement")
-    step, = chain_reports(work, args.chains, trace=traced, counters_only=not traced,
-                          local_parts=local, square=args.size if traced else None)["steps"]
+    start = perf_counter()
+    history = chain_reports(work, args.chains, trace=traced, counters_only=not traced,
+                            local_parts=local, square=args.size if traced or controls else None,
+                            control=controls)
+    step, = history["steps"]
     require(step["backend"] == "cuda", "GPU batch did not complete")
-    return dict(cost=cost, placement=dict(layout, gpu_assignment=[0], gpu_count=1),
-                counters=step, means=read_square(work, args.size))
+    result = dict(cost=cost, placement=dict(layout, gpu_assignment=[0], gpu_count=1), counters=step)
+    if pilot:
+        fit = fit_walker_controls(history, args.size**2)
+        # Pilot trace processing is needed to produce the slopes. Replaying a
+        # journal verifies the fit but never replaces its first measured cost.
+        path = work / "fit.json"
+        if not replay:
+            checkpoint(path, dict(fit=fit, seconds=perf_counter() - start))
+        saved = load_unique(path)
+        require(saved["fit"] == fit, "Changed pilot fit")
+        result.update(fit=fit, fit_seconds=positive(saved["seconds"], "pilot processing"))
+    result["means"] = read_square(work, args.size)
+    return result
 
 
-def _inputs(directory, args, visits):
+def _inputs(directory, args, visits, seed):
     copy_input(args.template, directory)
     require((directory / "initial.def").is_file(), "Missing frozen variational parameters")
     update_modpara(directory / "modpara.def",
-                   dict(NDataIdxStart=1, NDataQtySmp=1, NVMCWarmUp=args.warmup, RndSeed=args.seed,
+                   dict(NDataIdxStart=1, NDataQtySmp=1, NVMCWarmUp=args.warmup, RndSeed=seed,
                         NVMCSample=args.chains * visits), require_existing=True)
     prepare_square(directory, args.size)
     return input_files(directory)
+
+
+def pilot_settings(args):
+    if args.control_pilot is None:
+        return None
+    seed, visits = args.control_pilot
+    require(seed > 0 and abs(seed - args.seed) >= args.chains and
+            max(seed, args.seed) + args.chains <= 2**31,
+            "Use disjoint representable pilot and production seeds")
+    pilot_dof(args.chains, visits)
+    return dict(seed=seed, visits=visits)
+
 
 def run(args):
     require_solver_unset()
@@ -89,6 +121,7 @@ def run(args):
             args.chains >= 4 and 0 <= args.local_parts < 16 and args.repeats >= 2,
             "Invalid chain parameters or insufficient replicas")
     require(os.environ.get("CUDA_VISIBLE_DEVICES") == "0", "Select device zero for both arms")
+    pilot = pilot_settings(args)
     targets = dict(zip(QUANTITIES, args.targets))
     for value in targets.values():
         positive(value, "target SE")
@@ -107,10 +140,13 @@ def run(args):
     with exclusive(out, args.resume), TemporaryDirectory(dir=out.parent) as tmp:
         match_conditions(desc, environments, out, args.resume)
         templates = {k: Path(tmp) / k for k in ARMS}
-        files = {k: _inputs(templates[k], args, n) for k, n in zip(ARMS, args.visits)}
+        files = {k: _inputs(templates[k], args, n, args.seed) for k, n in zip(ARMS, args.visits)}
         case = dict(size=args.size, seed=args.seed, chains=args.chains, threads=args.threads,
                     warmup=args.warmup, visits=dict(zip(ARMS, args.visits)), local_parts=args.local_parts,
                     targets=targets, files=files)
+        if pilot:
+            templates["pilot"] = Path(tmp) / "pilot"
+            case["control_pilot"] = dict(pilot, files=_inputs(templates["pilot"], args, **pilot))
         plan = dict(suite="chain-precision", cases=[case], policy=policy, builds=desc,
                     observer=analysis_tools(builds["candidate"]),
                     environments=environments, engine=engine_files(), recipe_id=digest(case),
@@ -122,18 +158,26 @@ def run(args):
         # An additional current-binary replay provides the independent
         # density contraction and ordered diagnostics for both schedules.
         schedule = [*opportunities(plan), ("trace", ARMS)]
+        training = None
+        if pilot:
+            schedule.insert(0, ("pilot", ("candidate",)))
         for turn, order in schedule:
-            traced = turn == "trace"
+            traced = turn in ("trace", "pilot")
             paths = [out / f"{turn}-{k}" for k in order]
             pair = dict(round=turn, order=order)
             replay = journal.begin(pair, paths)
             for k, path in zip(order, paths):
                 build = builds["candidate" if traced else k]
-                v = _trial(args, templates[k], build, k, path, policy, replay, traced)
+                template = templates["pilot" if turn == "pilot" else k]
+                v = _trial(args, template, build, k, path, policy, replay, traced, pilot=turn == "pilot")
                 if layout is None:
                     layout = v["placement"]
-                history = (v["counters"]["accepted"], v["counters"]["refreshes"], v["means"])
-                require(layout == v["placement"] and anchors.setdefault(k, history) == history,
+                if turn == "pilot":
+                    training = v
+                history = (v["counters"]["accepted"], v["counters"]["refreshes"], v["means"],
+                           v["counters"].get("control_means"))
+                key = "pilot" if turn == "pilot" else k
+                require(layout == v["placement"] and anchors.setdefault(key, history) == history,
                         "Changed placement, counters or numerical results on replay")
                 pair[k] = v
             journal.commit(pair, paths)
@@ -143,7 +187,7 @@ def run(args):
         require(system == hardware() and desc == identify(), "Changed build or measurement environment")
         if not verify:
             finish(out, plan)
-        result = summarize(args, builds["candidate"], out, targets, scored)
+        result = summarize(args, builds["candidate"], out, targets, scored, training)
         path = out / "precision.json"
         if path.exists():
             require(load_unique(path) == result, "Changed precision report")
@@ -152,34 +196,56 @@ def run(args):
         return result
 
 
-def summarize(args, build, out, targets, pairs):
+def summarize(args, build, out, targets, pairs, training=None):
     require(len(pairs) == args.repeats, "Unexpected number of measured pairs")
     summaries, diagnostics = {}, {}
     reasons = []
     for k in ARMS:
-        wall = dispersion([p[k]["cost"]["wall_seconds"] for p in pairs])
-        memory = dispersion([p[k]["cost"]["max_rss_bytes"] for p in pairs])
+        pilot = training if k == "candidate" else None
+        overhead = pilot["cost"]["wall_seconds"] + pilot["fit_seconds"] if pilot else 0
+        pilot_rss = pilot["cost"]["max_rss_bytes"] if pilot else 0
+        wall = dispersion([p[k]["cost"]["wall_seconds"] + overhead for p in pairs])
+        memory = dispersion([max(p[k]["cost"]["max_rss_bytes"], pilot_rss) for p in pairs])
         work = out / f"trace-{k}"
         stats = chain_ensemble(work, args.chains, build / "tool/mvmc_series", square=args.size,
-                               local_parts=args.local_parts if k == "candidate" else None)
+                               local_parts=args.local_parts if k == "candidate" else None,
+                               fit=pilot["fit"] if pilot else None)
         for key, value in pairs[0][k]["means"].items():
             require(abs(stats["observables"][key]["mean"] - value) <= protocol("v2")["absolute_tolerance"],
                     "Ordered observations disagree with ordinary density or energy output")
         diagnostics[k] = stats
-        assessment = assess(stats, targets, wall["median"])
-        summaries[k] = dict(time=wall, rss=memory, means=pairs[0][k]["means"], precision=assessment)
+        # A single bin at constant spacing is time symmetric. The arms
+        # share seeds, so account for both without assuming independence.
+        reversal = reversal_test(stats)
+        if reversal["p"] is not None and 2*reversal["p"] <= 0.0027:
+            reasons.append(f"{k} coherent shift in the joint reversal test")
+        measured = stats
+        if pilot:
+            require(stats["control_means"] == pairs[0][k]["counters"]["control_means"],
+                    "Changed control means between timing and replay")
+            measured = stats["adjusted"]
+            reasons.extend(f"Unadjusted {r}" for r in stats["reasons"])
+            reasons.extend(stats["correction_check"]["reasons"])
+            shift = paired_walker_check(diagnostics["base"], measured, "adjusted paired shift")
+            reasons.extend(shift["reasons"])
+            corrected = adjust_means(pairs[0][k]["means"], stats["control_means"], stats["seeds"], pilot["fit"])
+            require(all(abs(measured["observables"][q]["mean"] - corrected[q]) <=
+                        protocol("v2")["absolute_tolerance"] for q in QUANTITIES),
+                    "Adjusted traces differ from the corrected production output")
+        assessment = assess(measured, targets, wall["median"])
+        summaries[k] = dict(time=wall, rss=memory, means=pairs[0][k]["means"],
+                            precision=assessment, reversal=reversal)
+        if pilot:
+            summaries[k].update(pilot_seconds=overhead, fit=pilot["fit"],
+                                production_time=dispersion([p[k]["cost"]["wall_seconds"] for p in pairs]),
+                                adjusted_means=corrected, paired_check=shift)
         reasons.extend(f"{k} {r}" for r in assessment["reasons"])
-    # Matching seeds induce paired differences. A large shift vetoes the
-    # comparison. A small shift alone cannot demonstrate equivalence.
-    for key in QUANTITIES:
-        a, b = (np.asarray([c["mean"] for c in diagnostics[k]["observables"][key]["per_chain"]])
-                for k in ARMS)
-        diff = a - b
-        if abs(diff.mean()) > 3 * diff.std(ddof=1) / math.sqrt(len(diff)):
-            reasons.append(f"Large paired shift in {key}")
+    shifts = paired_walker_check(diagnostics["base"], diagnostics["candidate"], "paired shift")
+    reasons.extend(shifts["reasons"])
     times = [summaries[k]["time"] for k in ARMS]
     ratio = times[0]["median"] / times[1]["median"]
     return dict(status="inconclusive" if reasons else "reached", reasons=reasons,
-                arms=summaries, diagnostics=diagnostics, fixed_visits=args.visits[0] == args.visits[1],
+                arms=summaries, diagnostics=diagnostics, paired_check=shifts,
+                fixed_visits=training is None and args.visits[0] == args.visits[1],
                 raw_elapsed_ratio=ratio, qualified_budget_ratio=None if reasons else ratio,
                 paired_timing=None if reasons else budget(*(t["values"] for t in times), .5, paired=True))

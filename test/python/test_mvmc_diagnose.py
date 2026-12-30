@@ -122,6 +122,11 @@ def main(cli, estimator):
         result = check(*ensemble, "--square", 2)
         assert result["status"] == "inconclusive" and result["seeds"] == [31, 32]
         assert result["visits_per_chain"] == 3 and result["sites"] == 4
+        assert "reversal" not in result
+        assert "reversal" in check("ensemble", root, "--chains", 2, "--square", 2,
+                                   "--series-tool", estimator)
+        check(*ensemble, "--control-pilot", root, fail=True)
+        check(*ensemble, "--square", 2, "--control-pilot", root, fail=True)
         observables = result["observables"]
         assert observables["energy_per_site"]["mean"] == -2.5
         assert observables["double_occupancy"]["mean"] == .25

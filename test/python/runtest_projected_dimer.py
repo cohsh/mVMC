@@ -310,6 +310,21 @@ def check_control_identities(solver, directory, no_device):
         actual = np.column_stack([np.asarray(r["controls"][k]).ravel() for k in CONTROLS])
         np.testing.assert_allclose(actual, [lookup[k] for k in states], atol=1e-14, rtol=0)
 
+    # Matching the sum of transfer amplitudes alone does not suffice.
+    # Two extra forward terms cancel but have no matching signed multiset.
+    for label, wrong, diagnostic in (
+            ("magnitude", [s.replace(" -1 0", " -2 0") for s in edges], "unit-magnitude"),
+            ("direction", edges + [edges[0], edges[0].replace(" -1 0", " 1 0")],
+             "matching reverse transfers")):
+        work = directory / f"control-{label}"
+        prepare_case(work, complex_type=0, gutz_count=1, mode=1)
+        dimer.write_def(work, "trans.def", "NTransfer", len(wrong), wrong)
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHAINS="4",
+                        MVMC_CHAIN_BACKEND="cpu", MVMC_CHAIN_CONTROL="1", MVMC_CHAIN_SQUARE="2"):
+            with np.testing.assert_raises(subprocess.CalledProcessError):
+                dimer.run(solver, work)
+        assert diagnostic in (work / "run.log").read_text()
+
 
 def check_square_chains(solver, directory, no_device):
     """Compare visit traces with every density product in the same two bins."""

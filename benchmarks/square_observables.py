@@ -10,7 +10,7 @@ from regression import modpara_values
 from runtest_greenr2k import read_index_file, write_index_file
 
 
-def _operators(work, L):
+def square_geometry(work, L):
     """Match the row-major checkerboard used by the per-visit diagnostics."""
     require(type(L) is int and L >= 2 and L % 2 == 0, "Expected an even square lattice")
     fields = {key.casefold(): value for key, value in modpara_values(work / "modpara.def").items()}
@@ -24,8 +24,12 @@ def _operators(work, L):
             np.array_equal(read_table(lines[7:], 4), coordinates),
             "Expected one site per cell in the order x + L*y")
 
+    return coordinates
+
+
+def _operators(work, L):
     a, b = [], []
-    for site, (x, y, _, _) in enumerate(coordinates):
+    for site, (x, y, _, _) in enumerate(square_geometry(work, L)):
         up, down = (site, 0, site, 0), (site, 1, site, 1)
         if (x + y) % 2:
             b.append(up + down)

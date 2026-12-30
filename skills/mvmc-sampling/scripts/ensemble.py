@@ -118,6 +118,65 @@ def walker_seeds(seeds):
     return list(map(int, seeds))
 
 
+def reversal_test(report):
+    """Test coherent half-chain shifts across jointly measured observables.
+
+    Independent stationary reversible paths are invariant to independently
+    reversing each entire path. Reverse every quantity from one walker
+    together. The studentizing denominator is invariant to reversal.
+    This test has no power against one isolated unsigned outlier and
+    cannot establish mixing. Call only for time-symmetric visit schedules.
+    """
+    seeds = walker_seeds(report["seeds"])
+    size = len(seeds)
+    columns = []
+    for series in (report, report.get("adjusted")):
+        if series is None:
+            continue
+        if series["seeds"] != seeds:
+            raise ValueError("Mismatched walkers in reversal test")
+        for item in series["observables"].values():
+            rows = item["per_chain"]
+            if [r["seed"] for r in rows] != seeds:
+                raise ValueError("Reordered walkers in reversal test")
+            if any("late_minus_early" not in r for r in rows):
+                return dict(status="inconclusive", p=None)
+            columns.append([r["late_minus_early"] for r in rows])
+    shifts = np.asarray(columns, dtype=float).T
+    if not columns or not np.isfinite(shifts).all():
+        raise ValueError("Expected finite paired differences")
+    peak = np.abs(shifts).max(axis=0)
+    active = peak > 0
+    if size < 2 or not active.any():
+        return dict(status="inconclusive", p=None)
+    shifts = shifts[:, active] / peak[active]
+    shifts /= np.sqrt((shifts**2).sum(axis=0))
+
+    def statistic(signs):
+        return np.abs(np.einsum("ij,jk->ik", signs, shifts)).max(axis=1)
+
+    observed = float(statistic(np.ones((1, size)))[0])
+    # The absolute maximum is invariant under a simultaneous reversal.
+    # Enumerate up to 2^15 orientations, then sample with a fixed seed.
+    exact = size <= 16
+    repeats = 1 << (size - 1) if exact else 65535
+    rng = np.random.default_rng(1729)
+    extreme = 0
+    for start in range(0, repeats, 512):
+        stop = min(start + 512, repeats)
+        signs = np.ones((stop-start, size))
+        if exact:
+            bits = (np.arange(start, stop)[:, None] >> np.arange(size - 1)) & 1
+        else:
+            bits = rng.integers(2, size=(stop-start, size-1), dtype=np.int8)
+        signs[:, 1:] -= 2 * bits
+        extreme += int(np.count_nonzero(statistic(signs) >= observed))
+    p = extreme / repeats if exact else (1 + extreme) / (1 + repeats)
+    return dict(status="estimated", statistic=observed, p=p, exact=exact,
+                orientations=repeats, random_seed=None if exact else 1729,
+                quantities=len(columns), varying=int(active.sum()))
+
+
 def walker_arrays(observables, seeds, *, discard=0):
     """Check equal-length real traces before any per-walker analysis."""
     if not isinstance(observables, Mapping) or not observables:
