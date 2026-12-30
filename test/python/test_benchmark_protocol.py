@@ -86,6 +86,17 @@ class Protocol(BenchmarkCase):
             with self.assertRaises(ValueError):
                 matched_trial(cpu, gpu, {}, 2)
 
+    def test_observation_budget(self):
+        from hubbard_sr import INITIAL_WARMUP, OBSERVERS, observation_budget
+        previous = 786432
+        discard = INITIAL_WARMUP + 2*previous//OBSERVERS + 1
+        self.assertEqual(observation_budget(256, 2*previous, discard),
+                         dict(NVMCSample=1572864, NVMCWarmUp=33025))
+        for samples, warmup in ((previous, 255), (0, discard), (previous-1, discard),
+                                (previous, 2**31//(256*OBSERVERS))):
+            with self.assertRaises(ValueError):
+                observation_budget(256, samples, warmup)
+
     def test_training_plateau(self):
         from hubbard_sr import progress
         points = [dict(reached=True, mean=144*energy, se=.01) for energy in (-.78, -.85, -.851)]

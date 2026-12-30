@@ -10,6 +10,7 @@ from regression import parse_norbitalidx
 SIZES = (12, 14, 16)
 CHECKPOINTS = (0, 72, 120)
 OBSERVERS = 48
+INITIAL_WARMUP = 256
 
 
 def ordered_arms(case):
@@ -120,7 +121,15 @@ def progress(points, sites):
                 improvement_lower=improvement, late_shift_upper=shift)
 
 
-def frozen(build, source, work, step, seed, samples, backend):
+def observation_budget(sites, samples, warmup):
+    """Validate the per-bin budget before starting either observation arm."""
+    require(warmup >= INITIAL_WARMUP, "Do not shorten the checkpoint warmup")
+    require(samples > 0 and samples % OBSERVERS == 0, "Expected equal nonempty walker budgets")
+    require((samples + OBSERVERS*warmup)*sites < 2**31, "Checkpoint proposal count overflow")
+    return dict(NVMCSample=samples, NVMCWarmUp=warmup)
+
+
+def frozen(build, source, work, step, seed, budget, backend):
     """Remeasure one checkpoint with new random streams outside all optimization timings."""
     from campaign import environment, host_chain_settings, solver_command, timed
     from chain_analysis import energy_precision
@@ -138,7 +147,7 @@ def frozen(build, source, work, step, seed, samples, backend):
                 (out / "zvo_var_001.dat").read_text().splitlines()[step] + "\n")
         (work / "initial.def").write_text(text)
     select_operators(case, work)
-    case["fields"].update(NVMCSample=samples, NVMCWarmUp=256, RndSeed=seed, NSPGaussLeg=1)
+    case["fields"].update(budget, RndSeed=seed, NSPGaussLeg=1)
     update_modpara(work / "modpara.def", case["fields"], require_existing=True)
     env = dict(environment(plan["policy"], 48), **host_chain_settings(OBSERVERS, case, 0))
     env["MVMC_CHAIN_BACKEND"] = backend
@@ -206,6 +215,7 @@ def validate(args):
     size = isqrt(sites)
     require(size in SIZES and size**2 == sites and int(fields["NSROptItrSmp"]) == 1,
             "Expected one final checkpoint of a supported square lattice")
+    budget = observation_budget(sites, args.samples, args.warmup)
     first = args.observation_seed
     streams = OBSERVERS * len(CHECKPOINTS)
     require(0 < first <= 2**31 - streams, "Invalid observation seed range")
@@ -249,7 +259,7 @@ def validate(args):
         arrays = {}
         for backend, source in sources.items():
             point, arrays[backend] = frozen(build, source, out / f"{backend}-{step}", step,
-                                            first + OBSERVERS*index, args.samples, backend)
+                                            first + OBSERVERS*index, budget, backend)
             states[backend].append(point)
         errors[str(step)] = agree(arrays["cpu"], arrays["cuda"], protocol("v2"))
     status = {key: progress([point["precision"] for point in points], sites)
@@ -265,5 +275,6 @@ def validate(args):
                   training_journal=evidence["trials"] if evidence else None)
     save(out / "checkpoints.json", dict(result, states=states, training=training,
                                         observer=desc, environments=environments,
-                                        training_input_id=input_id, samples_per_bin=args.samples))
+                                        training_input_id=input_id, samples_per_bin=args.samples,
+                                        warmup_intervals=args.warmup))
     return result

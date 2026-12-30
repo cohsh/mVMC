@@ -75,7 +75,10 @@ def main():
     observe.add_argument("cpu", type=Path)
     observe.add_argument("gpu", type=Path)
     observe.add_argument("--chains", type=int, required=True, help="Training walkers")
-    observe.add_argument("--samples", type=int, choices=(196608, 393216, 786432), default=196608)
+    from hubbard_sr import INITIAL_WARMUP
+    observe.add_argument("--samples", type=int, choices=(196608, 393216, 786432, 1572864), default=196608)
+    observe.add_argument("--warmup", type=int, default=INITIAL_WARMUP,
+                         help="Initial discarded intervals per observer at every checkpoint")
     observe.add_argument("--observation-seed", type=int, required=True)
     device_build(chain_pilot.add_parser(actions))
     for name, purpose in (("cuda-chains", "Compare CPU and CUDA ensembles at fixed total sample count"),
