@@ -262,9 +262,7 @@ enum RebuildMode { REQUIRE_INVERSE, ALLOW_SINGULAR, BACKFLOW_FSZ };
 static double squareOneNorm(const double *f, int n) {
   double norm = 0;
   for (int j = 0; j < n; ++j) {
-    double column = 0;
-    for (int i = 0; i < n; ++i) column += fabs(f[(size_t)j * n + i]);
-    if (!isfinite(column)) return INFINITY;
+    const double column = pairColumnSum(f + (size_t)j * n, n);
     if (column > norm) norm = column;
   }
   return norm;
@@ -275,7 +273,7 @@ static double squareOneNorm(const double *f, int n) {
 static int usableRealInverse(int n, double pf, double norm, const double *inverse,
                              double *worst) {
   const double condition = norm * squareOneNorm(inverse, n);
-  if (!isnormal(pf) || !(condition > 0 && condition < 1 / sqrt(DBL_EPSILON))) return 0;
+  if (!pairInverseResolved(pf, condition)) return 0;
   if (worst && condition > *worst) *worst = condition;
   return 1;
 }

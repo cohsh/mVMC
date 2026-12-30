@@ -1,5 +1,5 @@
 /* Included once per scalar type by backflow_stable.c. */
-#include <limits.h>
+#include "pair_arithmetic.h"
 #if MVMC_PAIR_REAL
 #define PAIR_VALUE double
 #define PAIR_NAME(name) name##_real
@@ -8,8 +8,6 @@
 #define PAIR_GETRF M_DGETRF
 #define PAIR_GETRI M_DGETRI
 #define PAIR_FINITE isfinite
-#define PAIR_MAGNITUDE fabs
-#define PAIR_SCALE scalbn
 #else
 #define PAIR_VALUE double complex
 #define PAIR_NAME(name) name##_fcmp
@@ -18,8 +16,6 @@
 #define PAIR_GETRF M_ZGETRF
 #define PAIR_GETRI M_ZGETRI
 #define PAIR_FINITE finite_complex
-#define PAIR_MAGNITUDE maxComplexComponent
-#define PAIR_SCALE scaleComplex
 #endif
 
 static inline int PAIR_NAME(BFStableBuild)(const PAIR_VALUE *slater, const int *eleIdx,
@@ -64,32 +60,6 @@ static inline int PAIR_NAME(BFStableBuild)(const PAIR_VALUE *slater, const int *
   return status;
 }
 
-/* Keep both operands of a product in the ordinary binary64 range.
- * A subnormal intermediate can lose digits even if the determinant and
- * the condition number are both unexceptional. Only rescale extremes. */
-static inline PAIR_VALUE PAIR_NAME(pairMantissa)(PAIR_VALUE z, long long *power) {
-  const double m=PAIR_MAGNITUDE(z);
-  if((m>=0x1p-500 && m<=0x1p500) || m==0 || !isfinite(m)) return z;
-  const int shift=ilogb(m);
-  *power+=shift;
-  return PAIR_SCALE(z,-shift);
-}
-
-/* The pivot sequence uses LAPACK's one-based row indices. */
-static inline PAIR_VALUE PAIR_NAME(BFStablePf)(const PAIR_VALUE *lu, const int *pivot, int block) {
-  PAIR_VALUE value=((block&3)==2 || (block&3)==3) ? -1.0 : 1.0;
-  long long power=0;
-  for(int i=0;i<block;i++) {
-    if(pivot[i]!=i+1) value=-value;
-    const PAIR_VALUE diag=PAIR_NAME(pairMantissa)(lu[(size_t)i*block+i],&power);
-    value=PAIR_NAME(pairMantissa)(value,&power)*diag;
-  }
-  if(!power || !PAIR_FINITE(value) || value==0) return value;
-  if(power>INT_MAX) return NAN;
-  if(power<INT_MIN) return 0;
-  return PAIR_SCALE(value,(int)power);
-}
-
 static inline int PAIR_NAME(BFStableExpand)(const PAIR_VALUE *f, PAIR_VALUE *inverse, int block) {
   const int dim=2*block;
   int status=BF_PF_OK;
@@ -97,8 +67,7 @@ static inline int PAIR_NAME(BFStableExpand)(const PAIR_VALUE *f, PAIR_VALUE *inv
   for(int j=0;j<block;j++) for(int i=0;i<block;i++) {
     const PAIR_VALUE value=f[(size_t)j*block+i];
     if(!PAIR_FINITE(value)) status=BF_PF_NONFINITE;
-    inverse[(size_t)(block+i)*dim+j]=value;
-    inverse[(size_t)j*dim+block+i]=-value;
+    PAIR_NAME(pairInverseEntry)(inverse,block,i,j,value);
   }
   return status;
 }
@@ -182,8 +151,6 @@ static inline int PAIR_NAME(BFStableRange)(const PAIR_VALUE *slater, const int *
   return BF_PF_OK;
 }
 
-#undef PAIR_SCALE
-#undef PAIR_MAGNITUDE
 #undef PAIR_FINITE
 #undef PAIR_GETRI
 #undef PAIR_GETRF
