@@ -100,7 +100,7 @@ static int hostChainBatch(ChainModel *m) {
 #pragma omp parallel for reduction(&:success)
   for (int c = 0; c < m->count; ++c) {
     ChainStep state;
-    success &= runChain(m, c, &state);
+    success &= runChain(m, c, &state, NULL);
   }
   if (success && m->rows) {
     const size_t elements = (size_t)m->rows*(m->rows+1);
@@ -115,13 +115,14 @@ static void commitChains(const ChainModel *m, const char *backend) {
   clearPhysQuantity();
   const int series = m->samples/m->count;
   int accepted = 0;
-  size_t refreshes = 0;
+  size_t refreshes = 0, direct = 0;
   for (int c = 0; c < m->count; ++c) {
     const ChainResult r = m->result[c];
     if (!r.complete || r.accepted < 0 || r.accepted > (series + m->warmup)*m->interval)
       chainError("incomplete sampling");
     accepted += r.accepted;
     refreshes += r.refreshes;
+    direct += r.direct;
   }
   for (int i = 0; i < Counter_max; ++i) Counter[i] = 0;
   Counter[0] = (series + m->warmup)*m->interval*m->count;
@@ -159,6 +160,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
           "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
           m->ng+m->nd, m->rows, gpu ? m->inputs : 0, gpu ? m->outputEnd-m->outputStart : 0);
+  if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
       fprintf(stderr, "MVMC_SERIES chain=%d seed=%d accepted=%d energy=",

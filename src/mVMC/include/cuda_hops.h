@@ -70,6 +70,28 @@ static inline int hopIndicesValid(int n, int sites2, const int *occupied,
   return !update || occupied[targets[0].row] == targets[0].dest;
 }
 
+/* Both layouts keep the same electron order. The line begins at
+ * the first contracted component, even for a transposed tile. */
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+static inline double orderedHopDot(const double *line, size_t stride, const double *v,
+                                   const int *occupied, HopTarget hop,
+                                   int first, int end, int oppositeOnly) {
+  double sum = 0.0;
+  for (int j = first; j < end; ++j) {
+    const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
+#ifdef __CUDA_ARCH__
+    sum = __dsub_rn(sum, __dmul_rn(line[(j - first) * stride], v[orbital]));
+#else
+    /* Keep multiplication and subtraction separate even with contraction enabled. */
+    const volatile double term = line[(j - first) * stride] * v[orbital];
+    sum -= term;
+#endif
+  }
+  return sum;
+}
+
 /* Keep the inverse orientation explicit. A stored inverse need not be
  * exactly antisymmetric after a sequence of floating-point updates. */
 #ifdef __CUDACC__
@@ -89,18 +111,7 @@ static inline double hopContraction(int n, int sites2, int projections,
    * block is zero. All other callers retain the full contraction. */
   const int first = oppositeOnly && hop.row < n/2 ? n/2 : 0;
   const int end = first + (oppositeOnly ? n/2 : n);
-  double sum = 0.0;
-  for (int j = first; j < end; ++j) {
-    const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
-#ifdef __CUDA_ARCH__
-    sum = __dsub_rn(sum, __dmul_rn(line[j * stride], v[orbital]));
-#else
-    /* Keep multiplication and subtraction separate even with contraction enabled. */
-    const volatile double term = line[j * stride] * v[orbital];
-    sum -= term;
-#endif
-  }
-  return sum;
+  return orderedHopDot(line + first * stride, stride, v, occupied, hop, first, end, oppositeOnly);
 }
 
 #ifdef __CUDACC__

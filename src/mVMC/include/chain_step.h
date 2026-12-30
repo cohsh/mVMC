@@ -7,22 +7,7 @@
 #include "cuda_hops.h"
 #include "hopping_draw.h"
 
-#ifdef __CUDACC__
-#define CHAIN_FN __device__
-#define CHAIN_LANE ((int)threadIdx.x)
-#define CHAIN_WIDTH ((int)blockDim.x)
-#define CHAIN_SYNC() __syncthreads()
-#define CHAIN_ALL(x) __syncthreads_and(x)
-#define CHAIN_CORRECT CorrectSingleRow
-#else
-#define CHAIN_FN
-#define CHAIN_LANE 0
-#define CHAIN_WIDTH 1
-#define CHAIN_SYNC() ((void)0)
-#define CHAIN_ALL(x) (x)
-#define CHAIN_CORRECT CorrectSingleRow_real
-#endif
-
+#include "chain_lanes.h"
 #include "chain_refresh.h"
 #include "chain_sr.h"
 
@@ -38,15 +23,18 @@ static int *chainSites(const ChainModel *m, const int *occupied) {
 /* The two orientations of a stored inverse need not be exact negatives.
  * Use the row for proposals and the column product for accepted updates. */
 static CHAIN_FN inline double chainProposedPf(const ChainModel *m, const int *occupied,
-    const double *inverse, double pf, int row, int dest, int *direct) {
+    const double *inverse, double pf, int row, int dest, int *direct, const double *tile) {
   const HopTarget hop = {row, dest};
-  const double next = pf * hopContraction(m->n, 2*m->sites, 1, m->slater, inverse,
-                                          occupied, &hop, 0, 0, 1);
+  const int half = m->n / 2, first = row < half ? half : 0;
+  const double next = pf * (tile ?
+      orderedHopDot(tile + row, m->n, m->slater + (size_t)dest * (2*m->sites),
+                    occupied, hop, first, first + half, 1) :
+      hopContraction(m->n, 2*m->sites, 1, m->slater, inverse, occupied, &hop, 0, 0, 1));
   const int unstable = !chainRegular(fabs(pf), fabs(next));
   if (direct) *direct = unstable;
   if (!unstable) return next;
 #ifdef __CUDACC__
-  /* Replay the whole batch on the host when a direct value is needed. */
+  /* Defer direct evaluation until the block agrees on the affected row. */
   return NAN;
 #else
   int *idx = chainSites(m, occupied);
@@ -91,6 +79,33 @@ static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg,
   return exponent;
 }
 
+/* The block repairs a small ratio directly without touching the current
+ * inverse. Singular or unrepresentable values still require host replay. */
+typedef struct {
+  int pending, label[8];
+  size_t count;
+  double pf;
+} ChainRepair;
+
+#ifdef __CUDACC__
+static CHAIN_FN inline int chainDirectValue(const ChainModel *m, int *occupied,
+    int row, int dest, double *scratch, int *pivots, ChainRepair *repair) {
+  const int old = occupied[row];
+  CHAIN_SYNC();
+  if (!CHAIN_LANE) occupied[row] = dest;
+  CHAIN_SYNC();
+  const int valid = chainRefresh(m->n, 2*m->sites, occupied, m->slater, NULL,
+                                 &repair->pf, scratch, pivots);
+  CHAIN_SYNC();
+  if (!CHAIN_LANE) {
+    occupied[row] = old;
+    ++repair->count;
+  }
+  CHAIN_SYNC();
+  return valid;
+}
+#endif
+
 #include "chain_observable.h"
 
 /* Every lane must finish reading the old inverse before any lane writes.
@@ -130,6 +145,13 @@ typedef struct {
 
 typedef struct {
   SFMTStream random;
+  ChainRepair repair;
+#ifdef __CUDACC__
+  /* Keep the cooperative working vectors close to the block. The
+   * original allocations cover larger states without truncation. */
+  int labels[256], slots[512];
+  double product[256], scaled[256], field[256];
+#endif
   ChainProposal proposals[ChainWindow];
   double pf, logWeight;
   int length, used, sinceRefresh;
@@ -151,14 +173,16 @@ static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
 }
 
 static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s,
-    const int *occupied, const int *cfg, const double *inverse, ChainProposal *p) {
+    const int *occupied, const int *cfg, const double *inverse, ChainProposal *p, const double *repaired) {
   if (!p->valid) return 0;
   const int row = p->move.row, dest = p->move.dest;
-  int direct;
-  const double next = chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct);
+  int direct = 1;
+  const double next = repaired ? *repaired :
+      chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct, NULL);
+  if (!isfinite(next)) return -2;
   const double exponent = chainExponent(m, cfg, occupied[row], dest, NULL);
   const double draw = p->draw;
-  if (!isfinite(next) || !isfinite(exponent)) return -1;
+  if (!isfinite(exponent)) return -1;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
   const MVMCMetropolisDecision decision =
       realMetropolisDecision(s->logWeight, logNext, exponent, 1.0, draw);
@@ -225,12 +249,25 @@ static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const
   return 1;
 }
 
-static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
+static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, double *tile) {
   const int n = m->n, per = m->samples / m->count;
   const size_t offset = (size_t)id*n;
   int *occupied = m->occupied + offset, *cfg = m->cfg + 2*(size_t)id*m->sites;
   int *pivots = m->pivots + offset;
   double *inverse = m->inverse + offset*n, *scratch = m->scratch + offset*n;
+  double *product = scratch, *scaled = scratch+n;
+  double *field = m->nj ? m->fields + (size_t)id*m->sites : NULL;
+#ifdef __CUDACC__
+  if (n <= 256 && m->sites <= 256) {
+    for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) s->labels[i] = occupied[i];
+    occupied = s->labels;
+    cfg = s->slots;
+    product = s->product;
+    scaled = s->scaled;
+    field = m->nj ? s->field : NULL;
+    CHAIN_SYNC();
+  }
+#endif
   ChainResult *result = m->result + id;
   /* One writer per operator over all visits of this walker. Reset the
    * accumulators on every new bin, including a complete host retry. */
@@ -238,6 +275,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
   for (int i = CHAIN_LANE; i < m->ng+m->nd; i += CHAIN_WIDTH) green[i] = 0;
   if (CHAIN_LANE == 0) {
     s->random = m->streams[id];
+    s->repair.count = 0;
     result->accepted = result->refreshes = result->complete = 0;
   }
   if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result)) return 0;
@@ -251,7 +289,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
       CHAIN_SYNC();
       if (CHAIN_LANE < s->length) {
         ChainProposal *p = s->proposals + CHAIN_LANE;
-        p->action = chainDecision(m, s, occupied, cfg, inverse, p);
+        p->action = chainDecision(m, s, occupied, cfg, inverse, p, NULL);
       }
       CHAIN_SYNC();
       if (CHAIN_LANE == 0) {
@@ -262,10 +300,22 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
       }
       CHAIN_SYNC();
       const int used = s->used;
-      const int action = s->proposals[used-1].action;
+      int action = s->proposals[used-1].action;
       const HopTarget move = s->proposals[used-1].move;
       k += used;
       CHAIN_SYNC();
+#ifdef __CUDACC__
+      if (action == -2) {
+        if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair))
+          return 0;
+        ChainProposal *p = s->proposals + used-1;
+        if (!CHAIN_LANE)
+          p->action = chainDecision(m, s, occupied, cfg, inverse, p, &s->repair.pf);
+        CHAIN_SYNC();
+        action = p->action;
+        CHAIN_SYNC();
+      }
+#endif
       if (action < 0) return 0;
       if (!action) continue;
       if (CHAIN_LANE == 0) {
@@ -278,8 +328,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
       }
       CHAIN_SYNC();
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
-                                     move, scratch, scratch+n, NULL, 1)) {
-        if (CHAIN_LANE == 0) s->pf *= -scratch[move.row];
+                                     move, product, scaled, NULL, 1)) {
+        if (CHAIN_LANE == 0) s->pf *= -product[move.row];
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
@@ -287,13 +337,17 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
     }
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
-    double *field = m->nj ? m->fields + (size_t)id*m->sites : NULL;
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
-                      green, m->energy + index)) return 0;
+                      green, m->energy + index, &s->repair, scratch, pivots, tile)) return 0;
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);
   }
+#ifdef __CUDACC__
+  if (occupied == s->labels)
+    for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) m->occupied[offset+i] = occupied[i];
+#endif
   if (CHAIN_LANE == 0) {
     m->streams[id] = s->random;
+    result->direct = s->repair.count;
     result->complete = 1;
   }
   return 1;

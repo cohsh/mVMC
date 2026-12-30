@@ -277,21 +277,29 @@ def check_chain_batch(solver, directory, local, no_device):
                                            atol=dimer.IDENTITY_TOLERANCE)
         return work
 
-    # A zero orbital needs a direct value before a move is rejected.
-    # A failed GPU trial must restart with the original RNG and labels.
-    node = dimer.PAIR_MATRIX.copy()
-    node[0, 0] = 0.0
-    outputs = []
-    for mode in ("native", "cpu", "cuda"):
-        w = directory / f"chains-node-{mode}"
-        extra = {} if mode == "native" else dict(MVMC_CHAINS="1", MVMC_CHAIN_TRACE="1",
-                                                 MVMC_CHAIN_BACKEND=mode)
-        with patch.dict(os.environ, OMP_NUM_THREADS="1", **extra):
-            run_case(solver, w, node, None, translations=1)
-        if mode == "cuda" and chain_reports(w, 1)["steps"][0]["backend"] != "fallback":
-            raise AssertionError("Missing direct-value replay")
-        outputs.append(w / "output")
-    check_records(outputs, fixed_records(1))
+    # The exact node requires host replay. The small, nonzero orbital
+    # falls below the same trigger but permits a direct GPU value.
+    for label, value in (("node", 0.0), ("small", 2.0**-32)):
+        node = dimer.PAIR_MATRIX.copy()
+        node[0, 0] = value
+        outputs = []
+        for mode in ("native", "cpu", "cuda"):
+            w = directory / f"chains-{label}-{mode}"
+            extra = {} if mode == "native" else dict(MVMC_CHAINS="1", MVMC_CHAIN_TRACE="1",
+                                                     MVMC_CHAIN_BACKEND=mode)
+            with patch.dict(os.environ, OMP_NUM_THREADS="1", **extra):
+                run_case(solver, w, node, None, translations=1)
+            if mode == "cuda":
+                expected = "fallback" if no_device or not value else "cuda"
+                if chain_reports(w, 1)["steps"][0]["backend"] != expected:
+                    raise AssertionError("Unexpected direct-value backend")
+                if expected == "cuda":
+                    record, = [r for r in (w / "run.log").read_text().splitlines()
+                               if r.startswith("MVMC_CHAIN_DIRECT values=")]
+                    if int(record.split("=")[1]) <= 0:
+                        raise AssertionError("No direct values computed")
+            outputs.append(w / "output")
+        check_records(outputs, fixed_records(1))
 
     separate = [solve(f"seed-{i}", samples=SAMPLES // 4, seed=SEED+i) for i in range(4)]
     mean = np.mean([check_observables(w, local) for w in separate], axis=0)

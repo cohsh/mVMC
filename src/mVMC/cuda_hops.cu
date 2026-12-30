@@ -141,9 +141,10 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
 
 /* A block carries its own random stream through warmup and all stored
  * visits. No host decision or copy is required between proposals. */
-static __global__ void sampleChains(ChainModel m) {
+static __global__ void sampleChains(ChainModel m, int packed) {
   __shared__ ChainStep state;
-  runChain(&m, blockIdx.x, &state);
+  extern __shared__ double tile[];
+  runChain(&m, blockIdx.x, &state, packed ? tile : NULL);
 }
 
 /* Direct SR reads the columns and local energies where they were made.
@@ -167,7 +168,20 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
            cudaMemcpy(data, buffer, host->inputs, cudaMemcpyHostToDevice) == cudaSuccess &&
            cudaMemsetAsync(data + host->inputs, 0, host->outputEnd - host->inputs) == cudaSuccess;
   if (ok) {
-    sampleChains<<<host->count, hopThreads>>>(device);
+    size_t shared = 0;
+    if (host->ng > host->n && host->n <= 256) {
+      const size_t tile = (size_t)host->n * (host->n/2) * sizeof(double);
+      int id, limit;
+      cudaFuncAttributes attrs;
+      if (cudaGetDevice(&id) == cudaSuccess &&
+          cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, id) == cudaSuccess &&
+          cudaFuncGetAttributes(&attrs, sampleChains) == cudaSuccess &&
+          tile + attrs.sharedSizeBytes <= (size_t)limit &&
+          cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                               (int)tile) == cudaSuccess)
+        shared = tile;
+    }
+    sampleChains<<<host->count, hopThreads, shared>>>(device, shared != 0);
     ok = cudaGetLastError() == cudaSuccess;
   }
   if (ok && host->rows) {
