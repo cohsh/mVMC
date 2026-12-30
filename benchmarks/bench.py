@@ -155,6 +155,10 @@ def main():
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
     args = parser.parse_args()
+    if args.action == "chain-score":
+        result = chain_pilot.score(args.pilot, args.trial)
+        print(encoded(result))
+        return 0 if result["gpu_advantage"] else EXIT["inconclusive"]
     if args.action == "chain-pilot":
         print(encoded(chain_pilot.run(args)))
         return 0

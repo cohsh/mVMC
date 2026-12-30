@@ -15,7 +15,7 @@ from metadata_schema import load_unique
 from observables import agree, observe
 from provenance import describe_build, digest, require
 from regression import chain_reports
-from results import dispersion
+from results import dispersion, recorded_pairs, recorded_plan
 from run_checkpoint import Journal, checked_cost, checkpoint, exclusive
 from workloads import opportunities
 
@@ -37,7 +37,21 @@ def add_parser(actions):
     pilot.add_argument("--repeats", type=int, default=3, help="Measured rounds after warmup")
     pilot.add_argument("--resume", action="store_true", help="Verify and continue the same pilot")
     pilot.set_defaults(sr=False)
+    score = actions.add_parser("chain-score", help="Check a completed pilot against an independent chain trial")
+    score.add_argument("pilot", type=Path)
+    score.add_argument("trial", type=Path, help="The chains-N directory of a paired sweep")
     return pilot
+
+
+def rank_teams(grid, trials):
+    timings = {}
+    for n in grid:
+        rows = [t["cpu"] for t in trials if t["threads"] == n and t["round"] >= 0]
+        require(rows and all(row["placement"] == rows[0]["placement"] for row in rows),
+                "Inconsistent host team in pilot")
+        timings[str(n)] = dict(placement=rows[0]["placement"], wall=dispersion(
+            [checked_cost(row["cost"])["wall_seconds"] for row in rows]))
+    return min(grid, key=lambda n: (timings[str(n)]["wall"]["median"], n)), timings
 
 
 def run(args):
@@ -110,10 +124,7 @@ def run(args):
         require(system == hardware() and desc == describe_build(build, environments, system,
                                                                 args.pin, cuda=True),
                 "CPU pilot conditions changed")
-        timings = {str(n): dict(placement=layouts[n], wall=dispersion([
-            t["cpu"]["cost"]["wall_seconds"] for t in trials if t["round"] >= 0 and t["threads"] == n
-        ])) for n in grid}
-        best = min(grid, key=lambda n: (timings[str(n)]["wall"]["median"], n))
+        best, timings = rank_teams(grid, trials)
         options.threads = best
         paired = selection(args.size, False, gram=options, chains=args.chains)
         report = dict(best_threads=best, paired_recipe_id=paired["recipe_id"],
@@ -129,3 +140,62 @@ def run(args):
         else:
             checkpoint(path, report)
         return report
+
+
+def advantage(row, pilot_median):
+    """Keep the predeclared success test separate from the regression budget."""
+    reasons = list(row["reasons"])
+    evidence = {}
+    if not reasons:
+        ratios = row["time_check"]["candidate_over_base"]
+        wins = sum(value < 1 for value in ratios)
+        evidence.update(wins=wins, pairs=len(ratios), wall_ratio=row["wall_ratio"])
+        if len(ratios) < 6 or wins != len(ratios):
+            reasons.append("Need at least six consistently faster pairs")
+        base, gpu = (row["arms"][arm]["wall_seconds"] for arm in ("base", "candidate"))
+        if gpu >= pilot_median:
+            reasons.append("GPU median did not beat the fastest pilot median")
+        left, right = (row["precision"][arm] for arm in ("base", "candidate"))
+        if not all(arm.get("reached") for arm in (left, right)):
+            reasons.append("Both arms must reach the declared energy precision")
+        else:
+            # Compare even against the faster of the two independent CPU medians.
+            cpu_cost = left["seconds_times_se_squared"] * min(1.0, pilot_median / base)
+            gpu_cost = right["seconds_times_se_squared"]
+            evidence.update(target=left["target"], cpu_se=left["se"], gpu_se=right["se"],
+                            conservative_precision_ratio=cpu_cost / gpu_cost)
+            if gpu_cost >= cpu_cost:
+                reasons.append("No reduction in time times squared standard error")
+    return dict(gpu_advantage=not reasons, reasons=reasons, **evidence)
+
+
+def score(pilot, trial):
+    """Validate both journals before judging a matched, out-of-pilot comparison."""
+    from device_cg import summarize
+    search, plan = recorded_plan(pilot), recorded_plan(trial)
+    require(search["suite"] == "chain-pilot" and plan["suite"] == "cuda-chains" and
+            plan["cases"][0]["stage"] == "measurement", "Expected a fixed-state chain comparison")
+    require(datetime.fromisoformat(search["finished"]) <= datetime.fromisoformat(plan["started"]),
+            "Pilot must finish before paired measurement")
+    require(search["build"] == plan["build"] and search["environments"] == plan["environments"]
+            and search["chains"] == plan["chains"] and
+            all(plan["engine"].get(k) == v for k, v in search["engine"].items()),
+            "Different hardware, build, chain count or measurement code")
+    records = list(recorded_pairs(pilot))
+    stored = load_unique(pilot / "pilot.json")
+    require(digest(records) == digest(stored["trials"]), "Changed pilot records")
+    best, timings = rank_teams(search["thread_grid"], records)
+    require(len(search["thread_grid"]) >= 2 and search["policy"]["repeats"] >= 3,
+            "Need multiple host team sizes and at least three measured pilot rounds")
+    require(best == stored["best_threads"] and digest(timings) == digest(stored["timings"]) and
+            plan["recipe_id"] == stored["paired_recipe_id"], "Different team or recipe")
+    control, = search["cases"]
+    case, = plan["cases"]
+    require(case["inputs"] == control["inputs"] and case["threads"] == best and
+            case["placement"] == timings[str(best)]["placement"], "Different inputs or placement")
+    require("energy" in case.get("targets", {}), "Missing predeclared energy precision")
+    result = summarize(plan, list(recorded_pairs(trial)))
+    require(digest(result) == digest(load_unique(trial / "device.json")), "Changed device report")
+    median = timings[str(best)]["wall"]["median"]
+    return dict(advantage(result, median), revision=result["revision"], threads=best,
+                pilot_median=median, input_id=result["input_id"])

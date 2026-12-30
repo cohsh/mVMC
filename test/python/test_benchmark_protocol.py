@@ -158,6 +158,33 @@ class Protocol(BenchmarkCase):
         self.assertIsNone(invalid["projected_seconds"])
         self.assertIsNone(invalid["reached"])
 
+    def test_chain_advantage(self):
+        from chain_pilot import advantage, rank_teams
+        timings = []
+        for n, times in ((2, (0.1, 7, 8, 9)), (4, (90, 6, 5, 7))):
+            for r, value in enumerate(times, -1):
+                cost = dict(status="completed", exit_code=0, wall_seconds=value, max_rss_bytes=64)
+                timings.append(dict(threads=n, round=r, cpu=dict(cost=cost, placement=n)))
+        best, table = rank_teams([2, 4], timings)
+        self.assertEqual(best, 4)
+        pilot = table["4"]["wall"]["median"]
+        self.assertEqual(pilot, 6)
+        cpu = dict(se=0.1, target=0.15, reached=True, seconds_times_se_squared=0.08)
+        gpu = dict(cpu, seconds_times_se_squared=0.04)
+        paired = dict(candidate_over_base=[0.5]*6)
+        trial = dict(reasons=[], precision=dict(base=cpu, candidate=gpu),
+                     arms=dict(base=dict(wall_seconds=8), candidate=dict(wall_seconds=4)),
+                     time_check=paired, wall_ratio=2)
+        ok = advantage(trial, pilot)
+        self.assertTrue(ok["gpu_advantage"])
+        self.assertAlmostEqual(ok["conservative_precision_ratio"], 1.5)
+        self.assertFalse(advantage(trial, 4)["gpu_advantage"])
+        for section, key, value in ((gpu, "reached", None), (gpu, "seconds_times_se_squared", 0.07),
+                                    (paired, "candidate_over_base", [0.5]*5 + [1.01]),
+                                    (trial, "reasons", ["Incomplete chain offload"])):
+            with patch.dict(section, {key: value}):
+                self.assertFalse(advantage(trial, pilot)["gpu_advantage"])
+
     def test_chain_matrix(self):
         from device_cg import selection
         from observables import measure_series
