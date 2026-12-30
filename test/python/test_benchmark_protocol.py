@@ -334,6 +334,22 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["convergence"], "undetermined")
         self.assertEqual(result["wall_ratio"], 2)
 
+    def test_validation_panel_inputs(self):
+        from chain_precision import panel_settings, _window_means
+        args = SimpleNamespace(seed=292, chains=8, visits=[32, 16], validation_panel=(4, 2))
+        pilot = dict(seed=300)
+        plan = panel_settings(args, pilot)
+        self.assertEqual(plan, dict(blocks=4, extra=2, stride=16))
+        with self.assertRaises(ValueError):
+            panel_settings(args, None)
+        with self.assertRaises(ValueError):
+            panel_settings(args, dict(seed=2**31-8))
+        values = np.arange(8*18.).reshape(8, 18)
+        means, ratios = _window_means(dict(value=values), 2)
+        np.testing.assert_equal(means["main"]["value"], values[:, :-2].mean(axis=1))
+        np.testing.assert_equal(means["late"]["value"], values[:, 2:].mean(axis=1))
+        self.assertEqual(ratios["late"], ratios["main"])
+
     def test_control_pilot_charge(self):
         from chain_precision import QUANTITIES, pilot_settings, summarize
         args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, control_pilot=(192, 16),

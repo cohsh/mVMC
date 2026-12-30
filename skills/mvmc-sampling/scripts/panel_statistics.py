@@ -1,0 +1,127 @@
+"""Independent fixed-state precision checks for matched walker blocks."""
+from collections.abc import Mapping
+import math
+from numbers import Real
+
+import numpy as np
+
+from control_variates import CONTROLS, QUANTITIES
+from diagnose import replica_statistics
+from ensemble import walker_seeds
+
+
+MIN_WALKERS = len(CONTROLS) + 2
+MIN_BLOCKS = 32
+_GUARD = 4
+_ARMS = ("base", "candidate", "raw")
+_WINDOWS = ("main", "late")
+_PAIRS = {
+    "candidate_minus_base": ("candidate.main", "base.main"),
+    "candidate_minus_raw": ("candidate.main", "raw.main"),
+    "base_late_minus_main": ("base.late", "base.main"),
+    "candidate_late_minus_main": ("candidate.late", "candidate.main"),
+}
+
+
+def _keys(record, keys):
+    if not isinstance(record, Mapping) or set(record) != set(keys):
+        raise ValueError("Unexpected or missing panel fields")
+
+
+def _validate(blocks, targets):
+    _keys(targets, QUANTITIES)
+    for value in targets.values():
+        if (isinstance(value, bool) or not isinstance(value, Real)
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError("Expected a positive finite target per quantity")
+    for block in blocks:
+        _keys(block, ("seed", "pilot_seed", *_ARMS))
+        for arm in _ARMS:
+            _keys(block[arm], _WINDOWS)
+            for window in _WINDOWS:
+                _keys(block[arm][window], QUANTITIES)
+    if not blocks:
+        return 0
+    first = np.asarray(blocks[0]["base"]["main"][QUANTITIES[0]])
+    if first.ndim != 1 or first.size < MIN_WALKERS:
+        raise ValueError(f"Expected at least {MIN_WALKERS} walkers per block")
+    count = first.size
+    starts = sorted(walker_seeds(b[k] for b in blocks for k in ("seed", "pilot_seed")))
+    if (starts[0] <= 0 or starts[-1] + count > 2**31
+            or any(b - a < count for a, b in zip(starts, starts[1:]))):
+        raise ValueError("Overlapping or invalid pilot and production seed ranges")
+    return count
+
+
+def _block_statistics(block, name, count):
+    first = int(block["seed"])
+    seeds = range(first, first + count)
+    stats = {}
+    for arm in _ARMS:
+        for window in _WINDOWS:
+            values = np.asarray(block[arm][window][name])
+            if values.shape != (count,) or values.dtype.kind not in "iuf":
+                raise ValueError("Expected one real mean per walker")
+            stats[f"{arm}.{window}"] = replica_statistics(values, seeds)
+    return stats
+
+
+def _guarded(values, seeds):
+    stats = replica_statistics(values, seeds)
+    center, se = stats["mean"], stats["se"]
+    upper = abs(center) + _GUARD * se if se else None
+    if upper is not None and not math.isfinite(upper):
+        raise ValueError("Unrepresentable panel statistic")
+    return dict(mean=center, se=se, upper=upper)
+
+
+def _quantity(blocks, seeds, count, name, target):
+    rows = [_block_statistics(block, name, count) for block in blocks]
+    reasons, arms, comparisons = [], {}, {}
+    means = {key: [row[key]["mean"] for row in rows] for key in rows[0]}
+    for key in means:
+        if any(not row[key]["se"] for row in rows):
+            reasons.append(f"Unresolved walker scatter in {key}")
+    for arm in ("base", "candidate"):
+        key = f"{arm}.main"
+        # The SD of block means measures the spread of one complete run.
+        # The SE of their grand mean would shrink with the panel size.
+        runs = replica_statistics(means[key], seeds)
+        sd = runs["se"] * math.sqrt(len(rows)) if runs["se"] else None
+        if sd is None or sd > target:
+            reasons.append(f"{arm} block mean SD unresolved or above target")
+        errors = [row[key]["se"] for row in rows]
+        variance = (_guarded([se**2 for se in errors], seeds) if all(errors)
+                    else dict(mean=None, se=None, upper=None))
+        upper = math.sqrt(variance["upper"]) if variance["upper"] is not None else None
+        if upper is None or upper > target:
+            reasons.append(f"{arm} predicted SE unresolved or above target")
+        arms[arm] = dict(mean=runs["mean"], block_mean_sd=sd, predicted_se_upper=upper,
+                         mean_se_squared=variance["mean"], se_of_se_squared=variance["se"])
+    for label, (a, b) in _PAIRS.items():
+        check = _guarded([x - y for x, y in zip(means[a], means[b])], seeds)
+        if check["upper"] is None or check["upper"] > target:
+            reasons.append(f"{label} unresolved or outside tolerance")
+        comparisons[label] = check
+    return dict(target=target, arms=arms, comparisons=comparisons, reasons=reasons)
+
+
+def assess_panel(blocks, targets):
+    """Check one fixed state using independent production and pilot blocks.
+
+    The four-SE guards are descriptive normal approximations. This panel
+    cannot certify a speedup or clear warnings on individual trajectories.
+    """
+    blocks = list(blocks)
+    count = _validate(blocks, targets)
+    reasons, quantities = [], {}
+    if len(blocks) < MIN_BLOCKS:
+        reasons.append(f"At least {MIN_BLOCKS} independent blocks required")
+    seeds = [block["seed"] for block in blocks]
+    if blocks:
+        for name in QUANTITIES:
+            result = _quantity(blocks, seeds, count, name, float(targets[name]))
+            quantities[name] = result
+            reasons.extend(f"{name}: {reason}" for reason in result["reasons"])
+    return dict(status="inconclusive" if reasons else "consistent", reasons=reasons,
+                blocks=len(blocks), walkers=count, guard_se=_GUARD, quantities=quantities)

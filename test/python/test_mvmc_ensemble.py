@@ -9,6 +9,56 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
 from ensemble import diagnose_ensemble, reversal_test
 from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, fit_controls
+from panel_statistics import assess_panel
+
+
+def check_panel():
+    targets = dict.fromkeys(QUANTITIES, .125)
+    blocks = []
+    centers = (np.arange(32) % 4 - 1.5) / 32
+    scales = np.tile([.125, .25], 16)
+    for i, (center, scale) in enumerate(zip(centers, scales)):
+        delta = (-1)**i / 64
+        walkers = center + scale * np.array([1., -1.] * 4)
+
+        def windows(offset):
+            return {window: {k: (walkers + offset + shift).tolist() for k in QUANTITIES}
+                    for window, shift in (("main", 0), ("late", delta))}
+
+        blocks.append(dict(seed=1 + 16*i, pilot_seed=9 + 16*i, base=windows(0),
+                           candidate=windows(delta), raw=windows(-delta)))
+    report = assess_panel(blocks, targets)
+    json.dumps(report, allow_nan=False)
+    assert report["status"] == "consistent" and report["walkers"] == 8
+    energy = report["quantities"]["energy_per_site"]
+    base = energy["arms"]["base"]
+    # For eight balanced +/- scale samples the variance of the mean is scale²/7.
+    variances = scales**2 / 7
+    assert math.isclose(base["predicted_se_upper"]**2,
+                        variances.mean() + 4 * variances.std(ddof=1) / math.sqrt(32))
+    assert math.isclose(base["block_mean_sd"], centers.std(ddof=1))
+    contrasts = energy["comparisons"]
+    assert math.isclose(contrasts["candidate_minus_raw"]["upper"], 4 / (32 * math.sqrt(31)))
+    assert assess_panel(blocks[:2], targets)["status"] == "inconclusive"
+    assert assess_panel(blocks, dict(targets, energy_per_site=.08))["status"] == "inconclusive"
+
+    for change in [dict(seed=2), dict(pilot_seed=8), dict(seed=16), dict(seed=True)]:
+        with np.testing.assert_raises(ValueError):
+            assess_panel([blocks[0], dict(blocks[1], **change)], targets)
+    # Constant paired changes and a reproducible late-window bias both veto
+    # a panel even when all individual runs have small sampling uncertainty.
+    for block in blocks:
+        block["raw"]["main"]["energy_per_site"] = block["candidate"]["main"]["energy_per_site"]
+        late = block["candidate"]["late"]
+        late["double_occupancy"] = [v + .125 for v in late["double_occupancy"]]
+        block["base"]["main"]["staggered_z2"] = [1.] * 8
+    flagged = assess_panel(blocks, targets)
+    assert flagged["status"] == "inconclusive" and flagged["reasons"]
+    assert all(item["reasons"] for item in flagged["quantities"].values())
+    for invalid in [[0.] * 7, [float("inf")] * 8]:
+        blocks[0]["raw"]["late"]["energy_per_site"] = invalid
+        with np.testing.assert_raises(ValueError):
+            assess_panel(blocks[:2], targets)
 
 
 def check_controls():
@@ -85,6 +135,7 @@ def check_reversals():
 
 
 def main(estimator):
+    check_panel()
     check_reversals()
     check_controls()
     seeds = [11, 17, 23, 29]

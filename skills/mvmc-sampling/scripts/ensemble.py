@@ -8,7 +8,10 @@ import numpy as np
 from diagnose import ordered, replica_statistics
 
 
-def _split_rhat(values):
+RHAT_LIMIT = 1.01
+
+
+def split_rhat(values):
     """Classical split R-hat, omitting the middle visit for odd lengths."""
     count, visits = values.shape
     half = visits // 2
@@ -85,7 +88,7 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
     if between is None:
         # Keep the raw scatter for diagnosis even when mixing is unresolved.
         between = replica_statistics(means, seeds)["se"]
-    rhat = _split_rhat(values[:, discard:])
+    rhat = split_rhat(values[:, discard:])
     if rhat is None:
         reasons.append("Split R-hat unavailable")
     elif rhat > limit:
@@ -197,7 +200,7 @@ def walker_arrays(observables, seeds, *, discard=0):
 
 
 def diagnose_ensemble(observables, seeds, series_tool, *, discard=0, lag_unit="sample",
-                      rhat_limit=1.01, ordered_results=None):
+                      rhat_limit=RHAT_LIMIT, ordered_results=None):
     """Summarize real [chain, visit] arrays sharing independent seeds and visits.
 
     Pass ordered_results only for trusted diagnose.ordered rows computed from

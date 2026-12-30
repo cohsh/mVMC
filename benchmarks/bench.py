@@ -172,7 +172,7 @@ def main():
     if args.action == "chain-precision":
         result = chain_precision.run(args)
         print(encoded(result))
-        return 0 if result["status"] == "reached" else EXIT["inconclusive"]
+        return 0 if result["status"] in ("reached", "consistent") else EXIT["inconclusive"]
     if args.action == "chain-checkpoints":
         from hubbard_sr import validate
         result = validate(args)
