@@ -94,7 +94,7 @@ static __global__ void acceptedHop(CudaHops h, HopTarget target) {
     double *scaled = n <= hopThreads ? vectors + hopThreads : h.scaled + q*n;
     chainUpdate(n, h.sites2, h.slater + q*h.sites2*h.sites2, h.inverse + q*n*n,
                 h.occupied, target, product, scaled, n <= hopThreads ? h.output + q*n : NULL,
-                NULL, NULL, NULL);
+                NULL, NULL, NULL, 0);
   }
   /* All blocks substitute target.dest without reading this slot. */
   if (!blockIdx.x && !threadIdx.x) h.occupied[target.row] = target.dest;

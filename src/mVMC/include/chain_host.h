@@ -126,15 +126,7 @@ static int chainPrepareStart(const ChainModel *m, int id, double *pf) {
   double *inverse = m->inverse + offset*m->n;
   if (!chainFullRebuild(m, m->occupied + offset, inverse, m->scratch + offset*m->n,
                         m->pivots + offset, pf)) return 0;
-  /* Narrow device updates skip both same-spin blocks. Never discard
-   * residual entries of a general skew inverse to force that path. */
-  const int half = m->n/2;
-  for (int i = 0; i < m->n; ++i) {
-    const double *block = inverse + (size_t)i*m->n + (i < half ? 0 : half);
-    for (int j = 0; j < half; ++j)
-      if (block[j] != 0.0) return 0;
-  }
-  return 1;
+  return chainBlockInverse(m->n, inverse);
 }
 
 static int hostChainBatch(ChainModel *m) {

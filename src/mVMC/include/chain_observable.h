@@ -85,7 +85,9 @@ static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
   if (!isfinite(next)) return NAN;
   const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field);
   if (!isfinite(exponent)) return NAN;
-  const double ratio = m->ordered ? orderedChargeExp(exponent) : exp(exponent);
+  /* A local-energy rounding difference feeds every later SR step.
+   * Keep the same factor on both backends for all training modes. */
+  const double ratio = m->rows ? orderedChargeExp(exponent) : exp(exponent);
   return ratio * next / pf;
 }
 

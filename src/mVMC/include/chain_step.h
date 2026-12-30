@@ -161,15 +161,9 @@ static CHAIN_FN inline int chainDirectValue(const ChainModel *m, int *occupied,
 static CHAIN_FN inline int chainUpdate(int n, int sites2, const double *slater,
     double *inverse, const int *occupied, HopTarget move,
     double *product, double *scaled, double *mirror,
-    const ChainModel *chain, const int *cfg, double *field) {
-  /* Only a device chain always starts from the checked block inverse.
-   * Its same-spin blocks stay zero under paired corrections. A host
-   * chain can also start from a general skew factorization. */
-#ifdef __CUDACC__
-  const int narrow = chain != NULL;
-#else
-  const int narrow = 0;
-#endif
+    const ChainModel *chain, const int *cfg, double *field, int narrow) {
+  /* A paired correction preserves both exact zero blocks. A full
+   * reconstruction has to establish that invariant again. */
   const int columns = narrow ? n/2 : n;
   const int first = move.row < columns ? 0 : columns;
   int valid = 1;
@@ -217,7 +211,7 @@ typedef struct {
   ChainProposal proposals[ChainStarts];
   int start[ChainWindow];
   double pf, logWeight;
-  int length, used, sinceRefresh;
+  int length, used, sinceRefresh, paired;
 } ChainStep;
 
 static CHAIN_FN inline void chainDecode(const ChainModel *m, SFMTBlock *blocks,
@@ -338,6 +332,18 @@ static CHAIN_FN inline void chainColumn(const ChainModel *m, const int *occupied
 }
 
 #ifndef __CUDACC__
+static int chainBlockInverse(int n, const double *inverse) {
+  /* Narrow updates skip both same-spin blocks. Never discard
+   * residual entries of a general skew inverse to force that path. */
+  const int half = n/2;
+  for (int i = 0; i < n; ++i) {
+    const double *block = inverse + (size_t)i*n + (i < half ? 0 : half);
+    for (int j = 0; j < half; ++j)
+      if (block[j] != 0.0) return 0;
+  }
+  return 1;
+}
+
 static int chainFullRebuild(const ChainModel *m, const int *occupied, double *inverse,
     double *scratch, int *pivots, double *pf) {
   int *idx = chainSites(m, occupied);
@@ -352,7 +358,7 @@ static int chainFullRebuild(const ChainModel *m, const int *occupied, double *in
 
 static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const int *occupied,
     double *inverse, double *scratch, int *pivots, ChainResult *result, double initial) {
-  int validBlock;
+  int validBlock, paired = 1;
   if (initial != 0.0) {
     if (!CHAIN_LANE) s->pf = initial;
   } else if (!chainRefresh(m->n, 2*m->sites, occupied, m->slater, inverse,
@@ -367,9 +373,11 @@ static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const
     /* Retry a declined determinant using the original full skew
      * factorization, with private buffers for this OpenMP worker. */
     if (!chainFullRebuild(m, occupied, inverse, scratch, pivots, &s->pf)) return 0;
+    paired = chainBlockInverse(m->n, inverse);
 #endif
   }
   if (CHAIN_LANE == 0) {
+    s->paired = paired;
     s->logWeight = log(fabs(s->pf));
     s->sinceRefresh = 0;
     ++result->refreshes;
@@ -465,7 +473,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       CHAIN_SYNC();
       if (action != 1) chainFields(m, cfg, cached, 0);
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
-                                     move, product, scaled, NULL, m, cfg, cached)) {
+                                     move, product, scaled, NULL, m, cfg, cached, s->paired)) {
         if (CHAIN_LANE == 0) s->pf *= -product[move.row];
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
