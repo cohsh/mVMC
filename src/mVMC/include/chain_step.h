@@ -53,10 +53,24 @@ static CHAIN_FN inline int chainCharge(const int *cfg, int sites, int i) {
 /* Keep the original site order. The diagonal is zero and the table is
  * populated once per parameter set, including shared Jastrow indices. */
 static CHAIN_FN inline double chainField(const ChainModel *m, const int *cfg, int i) {
+#ifdef __CUDACC__
+  /* pairIndex fills both orientations identically. Adjacent lanes can
+   * read adjacent sites without changing the summation order. */
+  const double *v = m->coupling + i;
+  const size_t stride = m->sites;
+#else
   const double *v = m->coupling + (size_t)i*m->sites;
+  const size_t stride = 1;
+#endif
   double h = 0;
-  for (int k = 0; k < m->sites; ++k) h += chainCharge(cfg, m->sites, k) * v[k];
+  for (int k = 0; k < m->sites; ++k) h += chainCharge(cfg, m->sites, k) * v[k*stride];
   return h;
+}
+
+static CHAIN_FN inline void chainFields(const ChainModel *m, const int *cfg, double *field) {
+  for (int i = CHAIN_LANE; i < m->sites; i += CHAIN_WIDTH)
+    field[i] = chainField(m, cfg, i);
+  CHAIN_SYNC();
 }
 
 /* Contract only the affected fields. The input planner admits the same
@@ -173,14 +187,15 @@ static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
 }
 
 static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s,
-    const int *occupied, const int *cfg, const double *inverse, ChainProposal *p, const double *repaired) {
+    const int *occupied, const int *cfg, const double *inverse, const double *field,
+    ChainProposal *p, const double *repaired) {
   if (!p->valid) return 0;
   const int row = p->move.row, dest = p->move.dest;
   int direct = 1;
   const double next = repaired ? *repaired :
       chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct, NULL);
   if (!isfinite(next)) return -2;
-  const double exponent = chainExponent(m, cfg, occupied[row], dest, NULL);
+  const double exponent = chainExponent(m, cfg, occupied[row], dest, field);
   const double draw = p->draw;
   if (!isfinite(exponent)) return -1;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
@@ -283,13 +298,18 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   CHAIN_SYNC();
   for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) cfg[occupied[i]] = i;
   CHAIN_SYNC();
+  /* When one lane per site is available, build the ordered fields once
+   * per configuration. Rejections, direct ratio checks and observations
+   * preserve the charges. A scalar worker needs only two fields per hop. */
+  double *cached = m->sites <= CHAIN_WIDTH ? field : NULL;
+  if (cached) chainFields(m, cfg, cached);
   for (int sample = -m->warmup; sample < per; ++sample) {
     for (int k = 0; k < m->interval;) {
       if (CHAIN_LANE == 0) chainDraw(m, s, occupied, cfg, m->interval-k);
       CHAIN_SYNC();
       if (CHAIN_LANE < s->length) {
         ChainProposal *p = s->proposals + CHAIN_LANE;
-        p->action = chainDecision(m, s, occupied, cfg, inverse, p, NULL);
+        p->action = chainDecision(m, s, occupied, cfg, inverse, cached, p, NULL);
       }
       CHAIN_SYNC();
       if (CHAIN_LANE == 0) {
@@ -310,7 +330,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
           return 0;
         ChainProposal *p = s->proposals + used-1;
         if (!CHAIN_LANE)
-          p->action = chainDecision(m, s, occupied, cfg, inverse, p, &s->repair.pf);
+          p->action = chainDecision(m, s, occupied, cfg, inverse, cached, p, &s->repair.pf);
         CHAIN_SYNC();
         action = p->action;
         CHAIN_SYNC();
@@ -327,6 +347,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         ++result->accepted;
       }
       CHAIN_SYNC();
+      if (cached) chainFields(m, cfg, cached);
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
                                      move, product, scaled, NULL, 1)) {
         if (CHAIN_LANE == 0) s->pf *= -product[move.row];
@@ -337,6 +358,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     }
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
+    if (field && !cached) chainFields(m, cfg, field);
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
                       green, m->energy + index, &s->repair, scratch, pivots, tile)) return 0;
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);

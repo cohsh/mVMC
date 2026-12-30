@@ -34,7 +34,7 @@ static CHAIN_FN inline void chainRecord(const ChainModel *m, size_t i,
 /* One block owns a sample. Independent terms may run in any order,
  * but the energy is accumulated in the original serial order. */
 static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
-    int *occupied, const double *inverse, double pf, double *field, double *terms,
+    int *occupied, const double *inverse, double pf, const double *field, double *terms,
     double *green, double *energy, ChainRepair *repair, double *scratch, int *pivots, double *tile) {
   if (!isfinite(pf) || pf == 0.0) return 0;
   int valid = 1;
@@ -47,11 +47,6 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
       const size_t base = (size_t)row*m->n + (row < half ? half : 0);
       tile[t] = inverse[base+j];
     }
-    CHAIN_SYNC();
-  }
-  if (field) {
-    for (int i = CHAIN_LANE; i < m->sites; i += CHAIN_WIDTH)
-      field[i] = chainField(m, cfg, i);
     CHAIN_SYNC();
   }
 #ifdef __CUDACC__
