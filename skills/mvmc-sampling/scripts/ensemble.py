@@ -109,31 +109,19 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
                 diagnostic=diagnostic, per_chain=chains)
 
 
-def diagnose_ensemble(observables, seeds, series_tool, *, discard=0, lag_unit="sample",
-                      rhat_limit=1.01, ordered_results=None):
-    """Summarize real [chain, visit] arrays sharing independent seeds and visits.
-
-    Pass ordered_results only for trusted diagnose.ordered rows computed from
-    the same traces in this analysis, indexed by observable and then chain.
-    The consistency checks cannot establish the provenance of a saved record.
-    Each reported SE uses independent chain means. A resolved diagnostic alone
-    cannot establish equilibration, independence or variational convergence.
-    """
-    if not isinstance(observables, Mapping) or not observables:
-        raise ValueError("Provide at least one observable")
-    cached = {} if ordered_results is None else ordered_results
-    if not isinstance(cached, Mapping) or set(cached) - set(observables):
-        raise ValueError("Unexpected ordered results")
+def walker_seeds(seeds):
+    """Validate the ordered stream labels shared by all observables."""
     seeds = list(seeds)
     if (not seeds or any(isinstance(s, bool) or not isinstance(s, (int, np.integer))
                          for s in seeds) or len(set(seeds)) != len(seeds)):
         raise ValueError("Provide one distinct integer seed per chain")
-    seeds = list(map(int, seeds))
-    if (isinstance(discard, bool) or not isinstance(discard, (int, np.integer)) or discard < 0
-            or not isinstance(lag_unit, str) or not lag_unit.strip()
-            or not math.isfinite(rhat_limit) or rhat_limit < 1):
-        raise ValueError("Invalid discard, lag unit or split R-hat limit")
-    discard = int(discard)
+    return list(map(int, seeds))
+
+
+def walker_arrays(observables, seeds, *, discard=0):
+    """Check equal-length real traces before any per-walker analysis."""
+    if not isinstance(observables, Mapping) or not observables:
+        raise ValueError("Provide at least one observable")
     arrays = {}
     visits = None
     for name, data in observables.items():
@@ -146,6 +134,29 @@ def diagnose_ensemble(observables, seeds, series_tool, *, discard=0, lag_unit="s
         if not np.isfinite(arrays[name]).all():
             raise ValueError("Expected finite observations")
         visits = values.shape[1]
+    return arrays, visits
+
+
+def diagnose_ensemble(observables, seeds, series_tool, *, discard=0, lag_unit="sample",
+                      rhat_limit=1.01, ordered_results=None):
+    """Summarize real [chain, visit] arrays sharing independent seeds and visits.
+
+    Pass ordered_results only for trusted diagnose.ordered rows computed from
+    the same traces in this analysis, indexed by observable and then chain.
+    The consistency checks cannot establish the provenance of a saved record.
+    Each reported SE uses independent chain means. A resolved diagnostic alone
+    cannot establish equilibration, independence or variational convergence.
+    """
+    seeds = walker_seeds(seeds)
+    if (isinstance(discard, bool) or not isinstance(discard, (int, np.integer)) or discard < 0
+            or not isinstance(lag_unit, str) or not lag_unit.strip()
+            or not math.isfinite(rhat_limit) or rhat_limit < 1):
+        raise ValueError("Invalid discard, lag unit or split R-hat limit")
+    discard = int(discard)
+    arrays, visits = walker_arrays(observables, seeds, discard=discard)
+    cached = {} if ordered_results is None else ordered_results
+    if not isinstance(cached, Mapping) or set(cached) - set(arrays):
+        raise ValueError("Unexpected ordered results")
     results = {name: _observable(values, seeds, series_tool, discard, lag_unit,
                                  rhat_limit, cached.get(name))
                for name, values in arrays.items()}

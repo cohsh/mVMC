@@ -179,6 +179,72 @@ class Protocol(BenchmarkCase):
             with self.assertRaises(ValueError):
                 chain_reports(work, 144, trace=False)
 
+    def test_chain_controls(self):
+        from regression import chain_reports, require_cuda_unset
+
+        work = self.workspace()
+        (work / "modpara.def").write_text(
+            "NVMCCalMode 1\nNDataQtySmp 2\nNVMCSample 4\nNVMCWarmUp 1\n"
+            "RndSeed 31\nNVMCInterval 1\nNsite 4\n")
+        log = work / "run.log"
+        header = ("MVMC_CHAINS backend=cpu chains=2 samples=4 warmup=1 proposals=18 "
+                  "accepted=5 refreshes=2 green=12 sr_rows=0 h2d=0 d2h=0\n"
+                  "MVMC_CHAIN_MIX local_parts=9 attempts=3\n")
+        settings = dict(square=2, control=True, local_parts=9, attempts=3)
+        timed, traced = "", ""
+        for k in (1, -1):
+            means = f"MVMC_CONTROL_MEAN samples=4 kinetic={k} charge=5e-1 spin=-1\n"
+            timed += header + means
+            traced += header + means
+            for i in range(2):
+                label = f"chain={i} seed={31+i}"
+                traced += (f"MVMC_SERIES {label} accepted={2+i} energy=-4,-3\n"
+                           f"MVMC_SQUARE {label} side=2 electrons=4 doubles=0,1 staggered=4,-2\n"
+                           f"MVMC_CONTROL {label} kinetic={k-i},{k+i} charge=0,1 spin=-2,0\n")
+        log.write_text(traced)
+        replay = chain_reports(work, 2, **settings)
+        self.assertEqual(replay["controls"], dict(kinetic=[[1, 1, -1, -1], [0, 2, -2, 0]],
+                                                  charge=[[0, 1]*2]*2, spin=[[-2, 0]*2]*2))
+        log.write_text(timed)
+        counters = dict(settings, trace=False, counters_only=True)
+        recorded = chain_reports(work, 2, **counters)
+        self.assertEqual(set(recorded), {"seeds", "steps"})
+        for result in (replay, recorded):
+            self.assertEqual([s["control_means"] for s in result["steps"]],
+                             [dict(kinetic=k, charge=.5, spin=-1) for k in (1, -1)])
+        # An original-stream control has no mixed-proposal record.
+        plain = header.splitlines(True)[0].replace("proposals=18", "proposals=24")
+        log.write_text(traced.replace(header, plain))
+        self.assertEqual(chain_reports(work, 2, square=2, control=True)["controls"], replay["controls"])
+        log.write_text(timed)
+        for change in (dict(control=False, square=None), dict(square=None), dict(counters_only=False)):
+            with self.assertRaises(ValueError):
+                chain_reports(work, 2, **dict(counters, **change))
+        for old, new in (("samples=4 kinetic", "samples=3 kinetic"), ("spin=-1", "spin=1e999"),
+                         ("sr_rows=0", "sr_rows=2"), (means, ""), (means, means * 2)):
+            log.write_text(timed.replace(old, new, 1))
+            with self.assertRaises(ValueError):
+                chain_reports(work, 2, **counters)
+        log.write_text(traced)
+        with self.assertRaises(ValueError):
+            chain_reports(work, 2, **counters)
+        # Even an unrequested trace without its mean must not disappear.
+        log.write_text("".join(line for line in traced.splitlines(True)
+                               if not line.startswith("MVMC_CONTROL_MEAN")))
+        with self.assertRaises(ValueError):
+            chain_reports(work, 2, **dict(settings, control=False))
+        for old, new in (("CONTROL chain=0", "CONTROL chain=1"), ("seed=31 kinetic", "seed=32 kinetic"),
+                         ("charge=0,1", "charge=1"), ("spin=-2,0", "spin=nan,0"),
+                         ("charge=0,1", "charge=0,1e999"), ("kinetic=-2,0", "kinetic=-2,1"),
+                         ("charge=5e-1", "charge=0.5000000000000001"),
+                         ("MVMC_CONTROL chain=1", "unused"), (means, "")):
+            log.write_text(traced.replace(old, new, 1))
+            with self.assertRaises(ValueError):
+                chain_reports(work, 2, **settings)
+        with patch.dict("os.environ", MVMC_CHAIN_CONTROL="1", clear=True):
+            with self.assertRaisesRegex(ValueError, "MVMC_CHAIN_CONTROL"):
+                require_cuda_unset()
+
     def test_chain_reports(self):
         from chain_analysis import summarize_chains
         from device_cg import selection

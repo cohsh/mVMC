@@ -9,6 +9,7 @@ import numpy as np
 
 from campaign import (engine_files, environment, finish, match_conditions, require_solver_unset,
                       solver_command, timed)
+from control_variates import QUANTITIES
 from diagnose import chain_ensemble
 from environment import hardware, placement
 from metadata_schema import load_unique
@@ -19,8 +20,6 @@ from results import ARMS, budget, dispersion
 from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, exclusive
 from square_observables import prepare_square, read_square
 from workloads import copy_input, input_files, opportunities
-
-QUANTITIES = ("energy_per_site", "double_occupancy", "staggered_z2")
 
 
 def add_parser(actions):

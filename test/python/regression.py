@@ -261,7 +261,7 @@ def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
     for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
                 "MVMC_CHAINS", "MVMC_CHAIN_TRACE", "MVMC_CHAIN_BACKEND",
-                "MVMC_CHAIN_LOCAL", "MVMC_CHAIN_ATTEMPTS", "MVMC_CHAIN_SQUARE",
+                "MVMC_CHAIN_LOCAL", "MVMC_CHAIN_ATTEMPTS", "MVMC_CHAIN_SQUARE", "MVMC_CHAIN_CONTROL",
                 "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_TEST_CHAIN_SR_REPLAY", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
@@ -397,10 +397,28 @@ _CHAIN_MIX = re.compile(r"MVMC_CHAIN_MIX" + _counter_fields(("local_parts", "att
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
 _SQUARE = re.compile(r"MVMC_SQUARE" + _counter_fields(("chain", "seed", "side", "electrons")) +
                      r" doubles=(?P<doubles>[0-9,]+) staggered=(?P<staggered>[-0-9,]+)")
+CONTROLS = ("kinetic", "charge", "spin")
+_CONTROL_VALUES = "".join(rf" {key}=(?P<{key}>[-+0-9.,eE]+)" for key in CONTROLS)
+_CONTROL_MEAN = re.compile("MVMC_CONTROL_MEAN" + _counter_fields(("samples",)) + _CONTROL_VALUES)
+_CONTROL = re.compile("MVMC_CONTROL" + _counter_fields(("chain", "seed")) + _CONTROL_VALUES)
+
+
+def _walker_record(records, pattern, index, seed):
+    row = pattern.fullmatch(next(records, ""))
+    if not row or int(row["chain"]) != index or int(row["seed"]) != seed:
+        raise ValueError("Missing or reordered walker trace")
+    return row
+
+
+def _trace_values(text, count):
+    values = list(map(float, text.split(",")))
+    if len(values) != count or not all(map(math.isfinite, values)):
+        raise ValueError("Incomplete or nonfinite walker data")
+    return values
 
 
 def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
-                  local_parts=None, attempts=None, counters_only=False):
+                  local_parts=None, attempts=None, counters_only=False, control=False):
     """Verify step counters and, when requested, every individual walker trace."""
     fields = modpara_values(work / "modpara.def")
     if counters_only and (trace or series_tool is not None):
@@ -419,15 +437,20 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
     if attempts is not None and (local_parts is None or type(attempts) is not int or attempts < 1):
         raise ValueError("Invalid mixed proposal count")
     per_interval = interval * sites if attempts is None else attempts
-    prefixes = ("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR", "MVMC_CHAIN_MIX")
+    # Always recognize controls so unexpected diagnostics invalidate a timing.
+    prefixes = ("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR", "MVMC_CHAIN_MIX", "MVMC_CONTROL")
+    if type(control) is not bool or (control and square is None):
+        raise ValueError("Control variates require a square lattice")
     if square is not None:
-        if (not trace or int(fields["NVMCCalMode"]) != 1 or not isinstance(square, int)
+        if ((not trace and not control) or int(fields["NVMCCalMode"]) != 1 or not isinstance(square, int)
                 or square < 2 or square % 2 or square*square != sites):
-            raise ValueError("Expected fixed-state traces on an even square lattice")
+            raise ValueError("Expected fixed-state measurements on an even square lattice")
         prefixes += ("MVMC_SQUARE",)
         electrons = None
         occupancy = [[] for _ in seeds]
         staggered_z2 = [[] for _ in seeds]
+        if control and trace:
+            controls = {name: [[] for _ in seeds] for name in CONTROLS}
     reports = []
     with (work / "run.log").open() as log:
         records = (line.rstrip() for line in log if line.startswith(prefixes))
@@ -458,6 +481,11 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                         int(mix["attempts"]) != per_interval):
                     raise ValueError("Mismatched mixed proposal schedule")
                 row.update(local_parts=local_parts, attempts=per_interval)
+            if control:
+                means = _CONTROL_MEAN.fullmatch(next(records, ""))
+                if not means or int(means["samples"]) != samples or row["sr_rows"]:
+                    raise ValueError("Missing or inconsistent control means")
+                row["control_means"] = {key: _trace_values(means[key], 1)[0] for key in CONTROLS}
             proposals = (samples + count * warmup) * per_interval
             resident = (reports and reports[-1]["backend"] == "cuda" and
                         int(fields["NVMCCalMode"]) == 1 and row["sr_rows"] == 0)
@@ -474,21 +502,19 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                 warmup = 1
                 continue
             accepted = []
+            if control:
+                totals = dict.fromkeys(CONTROLS, 0.0)
             for i, expected in enumerate(seeds):
-                series = _SERIES.fullmatch(next(records, ""))
-                if not series or int(series["chain"]) != i or int(series["seed"]) != expected:
-                    raise ValueError("Missing or reordered chain trace")
-                values = list(map(float, series[4].split(",")))
+                series = _walker_record(records, _SERIES, i, expected)
+                values = _trace_values(series[4], samples // count)
                 accepted.append(int(series["accepted"]))
-                if (len(values) != samples // count or not all(map(math.isfinite, values)) or
-                        accepted[-1] > proposals // count):
-                    raise ValueError("Invalid chain energy or acceptance history")
+                if accepted[-1] > proposals // count:
+                    raise ValueError("Invalid chain acceptance history")
                 energy[i].extend(values)
                 if square is not None:
-                    visit = _SQUARE.fullmatch(next(records, ""))
-                    if (not visit or int(visit["chain"]) != i or int(visit["seed"]) != expected or
-                            int(visit["side"]) != square or row["sr_rows"]):
-                        raise ValueError("Missing or reordered square trace")
+                    visit = _walker_record(records, _SQUARE, i, expected)
+                    if int(visit["side"]) != square or row["sr_rows"]:
+                        raise ValueError("Unexpected square trace")
                     if electrons is None:
                         electrons = int(visit["electrons"])
                     if (int(visit["electrons"]) != electrons or electrons % 2 or
@@ -505,6 +531,21 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                             raise ValueError("Inconsistent double occupancy or staggered spin")
                         occupancy[i].append(d / sites)
                         staggered_z2[i].append(m*m / (4*sites*sites))
+                if control:
+                    record = _walker_record(records, _CONTROL, i, expected)
+                    for name in CONTROLS:
+                        samples_i = _trace_values(record[name], len(values))
+                        controls[name][i].extend(samples_i)
+                        # Match the solver's binary64 walker-major sum within
+                        # each bin. Both records use 17 significant digits.
+                        total = totals[name]
+                        for value in samples_i:
+                            total += value
+                        totals[name] = total
+            if control:
+                for name, total in totals.items():
+                    if total / samples != row["control_means"][name]:
+                        raise ValueError(f"Inconsistent {name} control mean")
             if sum(accepted) != row["accepted"]:
                 raise ValueError("Inconsistent chain acceptance total")
             reports.append(dict(row, backend=match[1], accepted_by_chain=accepted))
@@ -514,8 +555,10 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
     result = dict(seeds=seeds, steps=reports)
     if trace:
         result["energy"] = energy
-    if square is not None:
+    if square is not None and trace:
         result.update(double_occupancy=occupancy, staggered_z2=staggered_z2)
+        if control:
+            result["controls"] = controls
     if series_tool is not None and int(fields["NVMCCalMode"]) == 1:
         from diagnose import ordered
         result["ordered"] = [ordered(values, series_tool) for values in energy]

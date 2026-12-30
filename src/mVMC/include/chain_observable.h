@@ -12,6 +12,68 @@ static CHAIN_FN inline int chainAllowed(const int *cfg, ChainHop hop) {
   return cfg[hop.from] >= 0 && (hop.from == hop.dest || cfg[hop.dest] < 0);
 }
 
+static CHAIN_FN inline int chainSublattice(int site, int side) {
+  return ((site/side + site%side) & 1) ? -1 : 1;
+}
+
+/* Condition on an unordered pair of configurations connected by one
+ * transfer. For signed amplitude ratio r, b = r^2 / (1 + r^2) is the
+ * conditional probability of the other configuration. Unit hopping
+ * magnitude makes the square of the kinetic term equal to r^2. */
+static CHAIN_FN inline double chainOtherWeight(double term) {
+  const double t = fabs(term);
+  const double small = t > 1.0 ? 1.0/t : t;
+  const double square = small*small;
+  return (t > 1.0 ? 1.0 : square) / (1.0 + square);
+}
+
+/* Each component has zero expectation at a fixed state. Sum over a fixed
+ * list of reciprocal edges, including all multiplicities. Never divide by
+ * the configuration-dependent number of allowed transfers. */
+static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cfg,
+    const double *terms, double *scratch, size_t index, int changed) {
+  ChainControl *out = m->controls + index;
+  if (!changed) {
+    if (!CHAIN_LANE) *out = out[-1];
+    return;
+  }
+  /* The inverse scratch is idle between measurement and the next
+   * proposal. Use the same ordered groups on both backends. */
+  const int groups = m->n >= 16 ? 64 : m->n*m->n/4;
+  const int sites = m->sites;
+  for (int g = CHAIN_LANE; g < groups; g += CHAIN_WIDTH) {
+    double kinetic = 0, charge = 0, linear = 0, quadratic = 0;
+    for (size_t k = g; k < (size_t)m->nt; k += groups) {
+      const ChainHop hop = m->hop[k];
+      if (hop.from == hop.dest || !chainAllowed(cfg, hop)) continue;
+      const int spin = hop.from < sites ? 1 : -1;
+      const int i = hop.from % sites, j = hop.dest % sites;
+      const int dm = spin*(chainSublattice(j, m->squareSide) - chainSublattice(i, m->squareSide));
+      const int dd = (cfg[hop.dest + spin*sites] >= 0) - (cfg[hop.from + spin*sites] >= 0);
+      const double term = terms[k], b = chainOtherWeight(term);
+      kinetic += term*(2.0*b - 1.0);
+      charge += b*dd;
+      linear += b*dm;
+      quadratic += b*(dm*dm);
+    }
+    scratch[g] = kinetic;
+    scratch[groups+g] = charge;
+    scratch[2*groups+g] = linear;
+    scratch[3*groups+g] = quadratic;
+  }
+  CHAIN_SYNC();
+  if (!CHAIN_LANE) {
+    double sums[4] = {0};
+    for (int i = 0; i < 4; ++i)
+      for (int g = 0; g < groups; ++g) sums[i] += scratch[i*groups+g];
+    const double moment = m->squareTrace[index].staggered;
+    out->values[ChainKineticControl] = sums[0]/sites;
+    out->values[ChainChargeControl] = sums[1]/sites;
+    out->values[ChainSpinControl] = (2.0*moment*sums[2] + sums[3])/(4.0*sites*sites);
+  }
+  CHAIN_SYNC();
+}
+
 /* Expert rows (destination site, spin, source site, spin). Only use
  * this index after checking every requested label against its position. */
 static CHAIN_FN inline size_t chainGreenIndex(int sites, int from, int dest) {

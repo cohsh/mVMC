@@ -655,7 +655,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
     if (!cached) chainFields(m, cfg, field, 0);
-    if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
+    double *terms = m->terms + (size_t)id*m->nt;
+    if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, terms,
                       green, m->energy + index, &s->repair, scratch, pivots,
                       m->rows ? NULL : tile, changed))
       return chainDecline(result, ChainObservationDeclined);
@@ -664,16 +665,16 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
        * always recomputes both counts, including after a host replay. */
       if (changed) {
         ChainSquare value = {0, 0};
-        for (int y = 0; y < m->squareSide; ++y)
-          for (int x = 0; x < m->squareSide; ++x) {
-            const int up = x + m->squareSide*y, down = up + m->sites;
-            const int spin = (cfg[up] >= 0) - (cfg[down] >= 0);
-            value.doubles += chainDensity(cfg, up, down);
-            value.staggered += (x+y) % 2 ? -spin : spin;
-          }
+        for (int up = 0; up < m->sites; ++up) {
+          const int down = up + m->sites;
+          const int spin = (cfg[up] >= 0) - (cfg[down] >= 0);
+          value.doubles += chainDensity(cfg, up, down);
+          value.staggered += chainSublattice(up, m->squareSide)*spin;
+        }
         m->squareTrace[index] = value;
       } else m->squareTrace[index] = m->squareTrace[index-1];
     }
+    if (m->useControls) chainControlVisit(m, cfg, terms, scratch, index, changed);
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows, tile);
   }
 #ifdef __CUDACC__

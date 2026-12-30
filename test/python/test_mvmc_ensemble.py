@@ -8,9 +8,59 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
 from ensemble import diagnose_ensemble
+from control_variates import CONTROLS, QUANTITIES, adjust_observables, fit_controls
+
+
+def check_controls():
+    # Orthogonal walker contrasts with a known residual orthogonal to the
+    # three design columns. The large within-walker fluctuations cancel only
+    # when each walker contributes one mean to the regression.
+    seeds = np.arange(11, 19)
+    signs = 2 * ((np.arange(8)[:, None] >> np.arange(3)) & 1) - 1
+    means = signs * [.25, 4, 2] + [2, -3, 1]
+    residual = signs[:, 0] * signs[:, 1]
+    slopes = np.array([[2., .5, 0.], [-1., 0., 1.], [0., .25, -3.]])
+    noise = np.tile([8., -8.], 8)
+    controls = {k: x[:, None] + noise for k, x in zip(CONTROLS, means.T)}
+    pilot = {k: np.repeat((y + residual + 7)[:, None], len(noise), axis=1)
+             for k, y in zip(QUANTITIES, (means @ slopes).T)}
+    fit = json.loads(json.dumps(fit_controls(pilot, controls, seeds), allow_nan=False))
+    assert fit["pilot_seeds"] == seeds.tolist() and fit["residual_dof"] == 4
+    assert fit["rank"] == 3 and math.isclose(fit["condition_number"], 1)
+    for k, column in zip(QUANTITIES, slopes.T):
+        np.testing.assert_allclose([fit["coefficients"][k][c] for c in CONTROLS],
+                                   column, atol=1e-12)
+
+    # Independent production data have nonzero empirical control means.
+    fresh = [21, 22, 23, 24]
+    x = np.arange(4 * 16 * 3).reshape(4, 16, 3) / 16
+    baseline = np.arange(64).reshape(4, 16) / 32
+    new_controls = {k: x[:, :, j] for j, k in enumerate(CONTROLS)}
+    raw = {k: baseline + x @ slopes[:, j] for j, k in enumerate(QUANTITIES)}
+    adjusted = adjust_observables(raw, new_controls, fresh, fit)
+    for k in QUANTITIES:
+        np.testing.assert_allclose(adjusted[k], baseline, atol=1e-12)
+        assert not np.shares_memory(raw[k], adjusted[k])
+    for ids in ([11, 22, 23, 24], [21, 22, 23, 23]):
+        with np.testing.assert_raises(ValueError):
+            adjust_observables(raw, new_controls, ids, fit)
+    with np.testing.assert_raises(ValueError):
+        adjust_observables(raw, new_controls, fresh, dict(fit, rank=2))
+    for invalid in [controls["charge"], np.full((8, 16), np.nan),
+                    np.ones((8, 16)), np.ones((8, 15)), controls["spin"].astype(complex)]:
+        with np.testing.assert_raises(ValueError):
+            fit_controls(pilot, dict(controls, spin=invalid), seeds)
+    for walkers, visits in [(4, 16), (8, 8)]:
+        with np.testing.assert_raises(ValueError):
+            fit_controls({k: v[:walkers, :visits] for k, v in pilot.items()},
+                         {k: v[:walkers, :visits] for k, v in controls.items()}, seeds[:walkers])
+    fit["coefficients"]["energy_per_site"]["spin"] = float("inf")
+    with np.testing.assert_raises(ValueError):
+        adjust_observables(raw, new_controls, fresh, fit)
 
 
 def main(estimator):
+    check_controls()
     seeds = [11, 17, 23, 29]
     pattern = np.tile(np.repeat([1., -1.], 4), 8)
     offsets = np.array([-2., -1., 1., 2.]) / 32

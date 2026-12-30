@@ -1177,7 +1177,7 @@ int main(int argc, char* argv[])
   if ((chains && (NLanczosMode || (NVMCCalMode != 0 && NVMCCalMode != 1))) ||
       (!chains && (getenv("MVMC_CHAIN_BACKEND") || getenv("MVMC_CHAIN_TRACE") ||
                    getenv("MVMC_CHAIN_SQUARE") || getenv("MVMC_CHAIN_LOCAL") ||
-                   getenv("MVMC_CHAIN_ATTEMPTS")))) {
+                   getenv("MVMC_CHAIN_ATTEMPTS") || getenv("MVMC_CHAIN_CONTROL")))) {
     if (!rank0) fprintf(stderr, "Error: invalid chain sampling controls.\n");
     MPI_Abort(comm0, EXIT_FAILURE);
   }

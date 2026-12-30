@@ -258,6 +258,59 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
         raise AssertionError((stage, label, initial, visits["sample"]))
 
 
+def check_control_identities(solver, directory, no_device):
+    """Enumerate all two-electron states of a square with negative hoppings."""
+    from runtest_varbin import prepare_case
+    from regression import CONTROLS
+
+    # One up and one down electron. The raw observables identify three
+    # symmetry classes, so the oracle can check every recorded visit.
+    pair = np.ones((4, 4)) + np.eye(4)
+    signs = np.array([1, -1, -1, 1])
+
+    def diagonal(i, j):
+        return np.array([int(i == j)/4, (signs[i] - signs[j])**2/64])
+
+    lookup = {}
+    total = np.zeros(3)
+    for i, j in np.ndindex(pair.shape):
+        raw = diagonal(i, j)
+        diff = np.zeros(3)
+        energy = 4 * int(i == j)
+        for delta in (1, 2):
+            for a, b in ((i ^ delta, j), (i, j ^ delta)):
+                # Explicit two-state expectation minus the current term.
+                left, right = pair[i, j], pair[a, b]
+                weights = np.square([left, right])
+                old = np.r_[right/left/4, raw]
+                other = np.r_[left/right/4, diagonal(a, b)]
+                diff += np.average([old, other], weights=weights, axis=0) - old
+                energy += right/left
+        total += pair[i, j]**2 * diff
+        key = (energy, *raw)
+        np.testing.assert_allclose(lookup.setdefault(key, diff), diff, atol=1e-14, rtol=0)
+    np.testing.assert_allclose(total, 0.0, atol=1e-14, rtol=0)
+    edges = [f"{i} {s} {i ^ d} {s} -1 0" for i, s in np.ndindex(4, 2) for d in (1, 2)]
+    for backend in ("cpu", "cuda"):
+        work = directory / f"control-{backend}"
+        prepare_case(work, complex_type=0, gutz_count=1, mode=1)
+        dimer.update_modpara(work / "modpara.def", dict(Ncond=2, NVMCSample=128), require_existing=True)
+        write_initial(work, [0, *pair.ravel()])
+        dimer.write_def(work, "trans.def", "NTransfer", len(edges), edges)
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHAINS="4",
+                        MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_CONTROL="1",
+                        MVMC_CHAIN_SQUARE="2", MVMC_CHAIN_TRACE="1"):
+            dimer.run(solver, work)
+        r = chain_reports(work, 4, square=2, control=True)
+        expected = "fallback" if no_device and backend == "cuda" else backend
+        assert all(t["backend"] == expected for t in r["steps"])
+        states = list(zip(*(np.asarray(r[k]).ravel()
+                            for k in ("energy", "double_occupancy", "staggered_z2"))))
+        assert set(states) == set(lookup)
+        actual = np.column_stack([np.asarray(r["controls"][k]).ravel() for k in CONTROLS])
+        np.testing.assert_allclose(actual, [lookup[k] for k in states], atol=1e-14, rtol=0)
+
+
 def check_square_chains(solver, directory, no_device):
     """Compare visit traces with every density product in the same two bins."""
     from runtest_varbin import prepare_case
@@ -572,6 +625,7 @@ def exercise(build, directory, *, cuda=False, no_device=False):
         if cmake_enabled(settings.get("MVMC_CUDA_HOPS", "OFF")):
             blocked = cmake_enabled(settings.get("PFAFFIAN_BLOCKED", "OFF"))
             if not blocked:
+                check_control_identities(solver, directory, no_device)
                 check_square_chains(solver, directory, no_device)
                 check_chain_batch(solver, directory, local, no_device,
                                   cmake_enabled(settings.get("MVMC_CUDA_ORDERED", "OFF")))

@@ -62,6 +62,39 @@ static int chainOrbitalSchedule(const ChainModel *m) {
   return order;
 }
 
+static int chainCompareTransferKeys(const void *left, const void *right) {
+  const uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
+  return (a > b) - (a < b);
+}
+
+/* Each signed edge needs its own reverse, even when opposite signs
+ * cancel in the Hamiltonian. Borrow the first walker's term workspace
+ * before sampling so the physical operator order stays unchanged. */
+static void chainCheckControlTransfers(const ChainModel *m) {
+  uint64_t *keys = (uint64_t *)(void *)m->terms;
+  size_t count = 0;
+  for (int k = 0; k < m->nt; ++k) {
+    const ChainHop h = m->hop[k];
+    if (h.from == h.dest) continue;
+    if (fabs(m->hopping[k]) != 1.0)
+      chainError("controls require unit-magnitude off-diagonal transfers");
+    const int reverse = h.from > h.dest;
+    const int lo = reverse ? h.dest : h.from, hi = reverse ? h.from : h.dest;
+    /* chainBind already checked storage for the larger Slater table. */
+    const size_t pair = chainGreenIndex(m->sites, lo, hi);
+    keys[count++] = 4*pair + 2*(m->hopping[k] < 0) + reverse;
+  }
+  qsort(keys, count, sizeof(*keys), chainCompareTransferKeys);
+  for (size_t k = 0; k < count;) {
+    const uint64_t group = keys[k] >> 1;
+    int balance = 0;
+    do {
+      balance += (keys[k++] & 1u) ? -1 : 1;
+    } while (k < count && (keys[k] >> 1) == group);
+    if (balance) chainError("controls require matching reverse transfers for each sign");
+  }
+}
+
 static void chainOperators(ChainModel *m) {
   memcpy(m->slater, SlaterElm_real, orbitalEntries()*sizeof(double));
   memset(m->onsite, 0, (size_t)Nsite*sizeof(double));
@@ -76,6 +109,7 @@ static void chainOperators(ChainModel *m) {
     else if (m->fullGreen && chainGreenIndex(m->sites, m->hop[k].from, m->hop[k].dest)
                               != (size_t)(k - m->nt)) m->fullGreen = 0;
   }
+  if (m->useControls == 1) chainCheckControlTransfers(m);
   for (int k = 0; k < m->nd; ++k) {
     const int *a, *b;
     if (k < NCisAjsCktAltDC) {
@@ -232,6 +266,19 @@ static void commitChains(const ChainModel *m, const char *backend) {
   if (bounded) fprintf(stderr, "MVMC_CHAIN_BOUND rejections=%zu\n", bounded);
   if (m->localParts >= 0)
     fprintf(stderr, "MVMC_CHAIN_MIX local_parts=%d attempts=%d\n", m->localParts, m->interval);
+  static const char *const names[ChainControlCount] = {"kinetic", "charge", "spin"};
+  if (m->useControls) {
+    double means[ChainControlCount] = {0};
+    for (int i = 0; i < m->samples; ++i)
+      for (int k = 0; k < ChainControlCount; ++k)
+        means[k] += m->controls[i].values[k];
+    fprintf(stderr, "MVMC_CONTROL_MEAN samples=%d", m->samples);
+    for (int k = 0; k < ChainControlCount; ++k) {
+      if (!isfinite(means[k])) chainError("nonfinite control variate");
+      fprintf(stderr, " %s=%.17g", names[k], means[k]/m->samples);
+    }
+    fputc('\n', stderr);
+  }
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
       fprintf(stderr, "MVMC_SERIES chain=%d seed=%d accepted=%d energy=",
@@ -248,6 +295,16 @@ static void commitChains(const ChainModel *m, const char *backend) {
         fputs(" staggered=", stderr);
         for (int i = 0; i < series; ++i)
           fprintf(stderr, "%s%d", i ? "," : "", visits[i].staggered);
+        fputc('\n', stderr);
+      }
+      if (m->useControls) {
+        const ChainControl *visits = m->controls + (size_t)c*series;
+        fprintf(stderr, "MVMC_CONTROL chain=%d seed=%d", c, RndSeed+c);
+        for (int k = 0; k < ChainControlCount; ++k) {
+          fprintf(stderr, " %s=", names[k]);
+          for (int i = 0; i < series; ++i)
+            fprintf(stderr, "%s%.17g", i ? "," : "", visits[i].values[k]);
+        }
         fputc('\n', stderr);
       }
     }
@@ -428,11 +485,14 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
     m.interval = (int)interval;
     m.localParts = (int)local;
     const char *square = getenv("MVMC_CHAIN_SQUARE");
+    m.useControls = mvmcOptionEnabled("MVMC_CHAIN_CONTROL");
+    if (m.useControls && (!square || !m.nt))
+      chainError("MVMC_CHAIN_CONTROL requires transfers and MVMC_CHAIN_SQUARE");
     if (square) {
       const long side = strtol(square, &end, 10);
-      if (sr || !mvmcOptionEnabled("MVMC_CHAIN_TRACE") || *end || side < 2 ||
+      if (sr || !(m.useControls || mvmcOptionEnabled("MVMC_CHAIN_TRACE")) || *end || side < 2 ||
           side > Nsite || side % 2 || side*1LL*side != Nsite)
-        chainError("MVMC_CHAIN_SQUARE requires a fixed state, MVMC_CHAIN_TRACE=1 and an even square");
+        chainError("MVMC_CHAIN_SQUARE requires a fixed state, traces or controls and an even square");
       m.squareSide = (int)side;
     }
     if (!chainBind(&m, NULL)) chainError("workspace overflow");
