@@ -10,11 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* One lifetime per chain or measurement pass. Only the Slater table
- * survives across calls on the device. The inverse always belongs to the
- * current caller, including when streamed samples switch host buffers. */
+/* Each chain owns a mirror of its current inverse. Measurement work
+ * must remain separate even when streaming swaps host buffers. */
 typedef struct HopBatch {
   CudaHops *gpu;
+  HopTraffic traffic;
   HopTarget *target;
   int *occupied, *slot;
   double *result, *scaled;
@@ -56,10 +56,15 @@ static HopBatch beginHops(int update, int eligible) {
 
 static void endHops(HopBatch *b) {
   if (!b->phase) return;
+  const HopTraffic t = b->traffic;
   fprintf(stderr, "MVMC_CUDA_HOPS phase=%s calls=%zu device=%zu host=%zu "
-          "fallback=%zu skipped=%zu terms=%zu workspace_bytes=%zu\n",
+          "fallback=%zu skipped=%zu terms=%zu workspace_bytes=%zu "
+          "inverse_uploads=%zu inverse_bytes=%zu reuses=%zu h2d_calls=%zu h2d_bytes=%zu "
+          "d2h_calls=%zu d2h_bytes=%zu blocking_copies=%zu\n",
           b->phase, b->device + b->host + b->fallback, b->device, b->host,
-          b->fallback, b->skipped, b->terms, b->bytes);
+          b->fallback, b->skipped, b->terms, b->bytes,
+          t.inverse_uploads, t.inverse_bytes, t.reuses, t.h2d_calls, t.h2d_bytes,
+          t.d2h_calls, t.d2h_bytes, t.blocking_copies);
   cudaHopsDestroy(b->gpu);
   free(b->target);
   free(b->occupied);
@@ -91,8 +96,13 @@ static int applyHops(HopBatch *b, const int *idx, int count) {
     return 0;
   }
   if (b->gpu) {
-    if (cudaHopsRun(b->gpu, InvM_real, b->occupied, b->target, count, b->update,
-                    b->result) && validHopProducts(b, count)) {
+    const int complete = cudaHopsRun(b->gpu, InvM_real, b->occupied, b->target, count,
+                                     b->update, b->result, &b->traffic);
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+    if (complete && b->device == 1 && getenv("MVMC_TEST_HOP_FAILURE"))
+      b->result[0] = NAN;
+#endif
+    if (complete && validHopProducts(b, count)) {
       ++b->device;
       b->terms += count;
       return 1;

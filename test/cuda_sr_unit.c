@@ -36,6 +36,7 @@ static int checkHops(void) {
       cudaHopsCreate(INT_MAX, INT_MAX, INT_MAX, capacity, slater)) return 0;
   CudaHops *state = cudaHopsCreate(n, sites, projections, capacity, slater);
   if (!state) return 0;
+  HopTraffic traffic = {0};
   int ok = cudaHopsBytes(state) >= sizeof(slater) + sizeof(inverse);
   for (int pass = 0; ok && pass < 4; ++pass) {
     const int update = pass % 2;
@@ -51,14 +52,14 @@ static int checkHops(void) {
       inverse[1] = -(1.0 - 0x1p-30);
     }
     for (int i = 0; i <= length; ++i) host[i] = device[i] = NAN;
-    if (pass == 0 && (cudaHopsRun(state, inverse, occupied, hops, capacity + 1, 0, device) ||
-                      cudaHopsRun(state, inverse, occupied, hops, 1, 1, device))) {
+    if (pass == 0 && (cudaHopsRun(state, inverse, occupied, hops, capacity + 1, 0, device, &traffic) ||
+                      cudaHopsRun(state, inverse, occupied, hops, 1, 1, device, &traffic))) {
       ok = 0;
       break;
     }
     if (update) occupied[targets->row] = targets->dest;
     hostHopProducts(n, sites, projections, slater, inverse, occupied, targets, count, update, host);
-    ok = cudaHopsRun(state, inverse, occupied, targets, count, update, device);
+    ok = cudaHopsRun(state, inverse, occupied, targets, count, update, device, &traffic);
     for (int k = 0; ok && k < outputs; ++k) {
       const int q = update ? k/n : k%projections;
       const HopTarget hop = targets[update ? 0 : k/projections];
@@ -76,7 +77,67 @@ static int checkHops(void) {
     if (update) occupied[targets->row] = 2*targets->row;
   }
   cudaHopsDestroy(state);
-  return ok;
+  return ok && traffic.inverse_uploads == 4 && !traffic.reuses &&
+         traffic.d2h_calls == 4 && traffic.blocking_copies == 4;
+}
+
+/* Independent reference: each occupied spin pair forms a two-by-two
+ * skew block. Its inverse is known from the two orbital labels. Move
+ * both ends, including columns beyond the first CUDA thread group. */
+static int checkResidentHops(void) {
+  enum { n = 132, sites = 2*n, projections = 3, pairs = n/2 };
+  static double slater[projections * sites * sites], inverse[projections * n * n];
+  double result[projections * n];
+  int occupied[n];
+  for (int i = 0; i < n; ++i) occupied[i] = 2*i;
+  for (int q = 0; q < projections; ++q) {
+    double *s = slater + q*sites*sites;
+    for (int i = 0; i < pairs; ++i) {
+      for (int k = 0; k < 4; ++k) {
+        const int a = 2*i + k%2, b = 2*(pairs+i) + k/2;
+        s[a*sites+b] = 1 << (q+k);
+        s[b*sites+a] = -s[a*sites+b];
+      }
+    }
+  }
+  CudaHops *state = cudaHopsCreate(n, sites, projections, 1, slater);
+  if (!state) return 0;
+  HopTraffic traffic = {0};
+  const int rows[] = {0, pairs, 0, pairs, n-1, pairs-1, n-1, pairs-1};
+  int ok = 1;
+  for (int step = 0; ok && step < 8; ++step) {
+    if (step == 4) {
+      /* A host rebuild can replace the matrix at the very same address. */
+      occupied[n-1] ^= 1;
+      occupied[pairs-1] ^= 1;
+      cudaHopsInvalidate(state);
+    }
+    for (int q = 0; q < projections; ++q) {
+      double *x = inverse + q*n*n;
+      for (int i = 0; i < pairs; ++i) {
+        const int j = i + pairs;
+        x[j*n+i] = 1.0 / slater[(q*sites + occupied[i])*sites + occupied[j]];
+        x[i*n+j] = -x[j*n+i];
+      }
+    }
+    const int row = rows[step];
+    const int old = occupied[row], partner = occupied[(row + pairs)%n];
+    const HopTarget hop = {row, old ^ 1};
+    occupied[row] = hop.dest;
+    ok = cudaHopsRun(state, inverse, occupied, &hop, 1, 1, result, &traffic);
+    for (int q = 0; ok && q < projections; ++q) {
+      const double *s = slater + q*sites*sites;
+      const double pivot = -s[hop.dest*sites+partner] / s[old*sites+partner];
+      for (int j = 0; ok && j < n; ++j)
+        ok = result[q*n+j] == (j == row ? pivot : 0.0);
+    }
+  }
+  cudaHopsDestroy(state);
+  return ok && traffic.reuses == 6 && traffic.inverse_uploads == 2 &&
+         traffic.inverse_bytes == 2*sizeof(inverse) && traffic.h2d_calls == 2 &&
+         traffic.h2d_bytes == 2*(sizeof(inverse)+sizeof(occupied)) &&
+         traffic.d2h_calls == 8 && traffic.d2h_bytes == 8*sizeof(result) &&
+         traffic.blocking_copies == 8;
 }
 #endif
 
@@ -195,7 +256,7 @@ int main(void) {
   CudaSR state = {0};
   double dummy = 0;
 #ifdef MVMC_CUDA_HOPS
-  if (!checkHops()) {
+  if (!checkHops() || !checkResidentHops()) {
     fprintf(stderr, "CUDA hop product check failed\n");
     return 1;
   }

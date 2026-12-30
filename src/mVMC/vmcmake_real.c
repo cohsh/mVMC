@@ -95,6 +95,9 @@ static void FreeCanonicalBlocks(CanonicalProposal *p) {
 /* This operation is local, even when a rank owns only zero components.
  * Never pass a singular inverse to the delayed update backend. */
 static int RebuildCanonicalMatrices(CanonicalProposal *p) {
+#ifdef MVMC_CUDA_HOPS
+  cudaHopsInvalidate(p->hops.gpu);
+#endif
   FreeCanonicalBlocks(p);
   const int info = RebuildFixedSz(TmpEleIdx, p->start, p->end, p->real_mode);
   if (info) return info;
@@ -233,6 +236,8 @@ static void CommitCanonicalMove(CanonicalProposal *p, const CanonicalMove *move,
       return;
     }
   }
+  /* Two-row changes and unsuccessful offloads use the host update. */
+  cudaHopsInvalidate(p->hops.gpu);
 #endif
   if (move->count == 1)
     (p->real_mode ? UpdateMAll_real : UpdateMAll)(

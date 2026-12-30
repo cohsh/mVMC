@@ -194,9 +194,14 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
     stage = "fixed" if cg is None else "sr"
     outputs = []
     visits = {}
-    for mode in ("cpu", "both"):
+    modes = ["cpu", "both"]
+    if label == "regular" and not (blocked or no_device) and cg is None:
+        modes.append("recovery")
+    for mode in modes:
         work = directory / f"hops-{stage}-{label}-{mode}"
-        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CUDA_HOPS=mode):
+        settings = (dict(MVMC_CUDA_HOPS="both", MVMC_TEST_HOP_FAILURE="1")
+                    if mode == "recovery" else dict(MVMC_CUDA_HOPS=mode))
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", **settings):
             run_case(solver, work, pair, procs, cg)
         if cg is None:
             verified_measurement(work, local, SEED)
@@ -209,7 +214,10 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
             counts = (step["calls"], step["terms"], step["skipped"])
             if visits.setdefault(phase, counts) != counts:
                 raise AssertionError(f"{work.name}: changed {phase} work")
-            if mode == "cpu":
+            if mode == "recovery":
+                expected = "fallback"
+                valid = step["device"] == 1 and step["d2h_calls"] == 2
+            elif mode == "cpu":
                 expected = "host"
                 valid = not step["device"] and not step["fallback"]
             else:
@@ -220,6 +228,12 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
                 valid = valid and not step["calls"] and step["skipped"] > 0
             elif label == "regular":
                 valid = valid and step[expected] > 0 and step["terms"] > 0
+                if expected == "device":
+                    valid = valid and step["blocking_copies"] == step["device"]
+                    if phase == "sample":
+                        valid = valid and step["reuses"] > 0 and step["inverse_uploads"] > 1
+                    else:
+                        valid = valid and step["inverse_uploads"] == step["device"]
             elif phase == "measure":
                 # A zero component has no inverse. The other component
                 # can still make the projected configuration observable.

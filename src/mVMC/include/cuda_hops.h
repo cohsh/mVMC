@@ -7,6 +7,10 @@
 
 typedef struct CudaHops CudaHops;
 typedef struct { int row, dest; } HopTarget;
+typedef struct {
+  size_t inverse_uploads, inverse_bytes, reuses;
+  size_t h2d_calls, h2d_bytes, d2h_calls, d2h_bytes, blocking_copies;
+} HopTraffic;
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,19 +22,24 @@ CudaHops *cudaHopsCreate(int n, int sites2, int projections, int capacity,
 void cudaHopsDestroy(CudaHops *hops);
 size_t cudaHopsBytes(const CudaHops *hops);
 
+/* Call after any host-only change to the chain inverse. A rejected
+ * proposal does not change the inverse. Measurements always reload. */
+void cudaHopsInvalidate(CudaHops *hops);
+
 /* Supply absolute occupied orbital indices. For an accepted hop, count
  * is one and the configuration already includes the new destination.
  * Output is [projection][column] for updates and [hop][projection] for
- * measurements. Discard the scratch output on failure. */
+ * measurements. Successful updates advance a speculative device copy.
+ * Discard it if the host declines the result. Traffic excludes setup. */
 int cudaHopsRun(CudaHops *hops, const double *inverse, const int *occupied,
-                const HopTarget *targets, int count, int update, double *output);
+                const HopTarget *targets, int count, int update, double *output, HopTraffic *traffic);
 
 #ifdef __cplusplus
 }
 #endif
 
-/* Account for the Slater table, the current inverse, the larger output
- * shape and both index arrays without overflowing any intermediate. */
+/* Account for the Slater table, the current inverse, the scaled pivot,
+ * the larger output shape and both index arrays without overflowing any intermediate. */
 static inline size_t hopStorageBytes(int n, int sites2, int projections, int capacity) {
   if (n <= 0 || sites2 < n || projections <= 0 || capacity <= 0 ||
       (size_t)capacity > SIZE_MAX / sizeof(HopTarget)) return 0;
@@ -42,6 +51,8 @@ static inline size_t hopStorageBytes(int n, int sites2, int projections, int cap
   size_t entries = (size_t)sites2 * sites2;
   if ((size_t)n > (limit - entries) / n) return 0;
   entries += (size_t)n * n;
+  if ((size_t)n > limit - entries) return 0;
+  entries += n;
   const size_t width = n > capacity ? n : capacity;
   if (width > limit - entries) return 0;
   return indices + (entries + width) * projections * sizeof(double);
