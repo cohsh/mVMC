@@ -8,6 +8,46 @@ static CHAIN_FN inline int chainDensity(const int *cfg, int first, int second) {
   return cfg[first] >= 0 && cfg[second] >= 0;
 }
 
+static CHAIN_FN inline int chainAllowed(const int *cfg, ChainHop hop) {
+  return cfg[hop.from] >= 0 && (hop.from == hop.dest || cfg[hop.dest] < 0);
+}
+
+#ifdef __CUDACC__
+/* Preserve the transfer list order, including duplicate labels. One bit
+ * per label records which matrix elements survive the occupation test.
+ * A warp owns each consecutive group of 32 entries. */
+enum { ChainTransferLimit = 2048 };
+static CHAIN_FN inline int chainTransfers(const ChainModel *m, const int *cfg,
+                                         unsigned short *labels) {
+  __shared__ unsigned int masks[ChainTransferLimit / 32];
+  __shared__ int offsets[ChainTransferLimit / 32 + 1];
+  const int lane = CHAIN_LANE % warpSize;
+  const int groups = (m->nt + warpSize - 1) / warpSize;
+  for (int g = CHAIN_LANE / warpSize; g < groups; g += CHAIN_WIDTH / warpSize) {
+    const int i = g * warpSize + lane;
+    const unsigned int live = __ballot_sync(0xffffffffu, i < m->nt && chainAllowed(cfg, m->hop[i]));
+    if (lane == 0) masks[g] = live;
+  }
+  CHAIN_SYNC();
+  if (CHAIN_LANE == 0) {
+    int total = 0;
+    for (int g = 0; g < groups; ++g) {
+      offsets[g] = total;
+      total += __popc(masks[g]);
+    }
+    offsets[groups] = total;
+  }
+  CHAIN_SYNC();
+  for (int i = CHAIN_LANE; i < m->nt; i += CHAIN_WIDTH) {
+    const int group = i / warpSize;
+    const unsigned int mask = masks[group], bit = 1u << lane;
+    if (mask & bit) labels[offsets[group] + __popc(mask & (bit-1))] = (unsigned short)i;
+  }
+  CHAIN_SYNC();
+  return offsets[groups];
+}
+#endif
+
 /* The same matrix element enters kinetic energy and one-body output.
  * A small proposed Pfaffian needs direct evaluation, even
  * when the corresponding move would never be accepted by the sampler. */
@@ -15,8 +55,8 @@ static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
     const int *occupied, const double *inverse, double pf, const double *field, ChainHop hop,
     const double *repaired, const double *tile) {
   const int row = cfg[hop.from];
-  if (hop.from == hop.dest) return row >= 0;
-  if (row < 0 || cfg[hop.dest] >= 0) return 0.0;
+  if (!chainAllowed(cfg, hop)) return 0.0;
+  if (hop.from == hop.dest) return 1.0;
   if (row >= m->n || occupied[row] != hop.from) return NAN;
   const double next = repaired ? *repaired :
       chainProposedPf(m, occupied, inverse, pf, row, hop.dest, NULL, tile);
@@ -35,7 +75,8 @@ static CHAIN_FN inline void chainRecord(const ChainModel *m, size_t i,
  * but the energy is accumulated in the original serial order. */
 static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
     int *occupied, const double *inverse, double pf, const double *field, double *terms,
-    double *green, double *energy, ChainRepair *repair, double *scratch, int *pivots, double *tile) {
+    double *green, double *energy, ChainRepair *repair, double *scratch, int *pivots, double *tile,
+    int changed) {
   if (!isfinite(pf) || pf == 0.0) return 0;
   int valid = 1;
   if (tile) {
@@ -49,14 +90,21 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
     }
     CHAIN_SYNC();
   }
+  size_t transfers = changed ? (size_t)m->nt : 0;
+  const unsigned short *labels = NULL;
 #ifdef __CUDACC__
+  __shared__ unsigned short active[ChainTransferLimit];
+  if (transfers && transfers <= ChainTransferLimit) {
+    transfers = chainTransfers(m, cfg, active);
+    labels = active;
+  }
   if (!CHAIN_LANE) repair->pending = 0;
   CHAIN_SYNC();
 #else
   (void)repair; (void)scratch; (void)pivots;
 #endif
-  const size_t transfers = m->nt;
-  for (size_t i = CHAIN_LANE; i < transfers + m->ng; i += CHAIN_WIDTH) {
+  for (size_t t = CHAIN_LANE; t < transfers + m->ng; t += CHAIN_WIDTH) {
+    const size_t i = t < transfers ? (labels ? labels[t] : t) : (size_t)m->nt + (t - transfers);
     const double value = chainOneBody(m, cfg, occupied, inverse, pf, field, m->hop[i], NULL, tile);
 #ifdef __CUDACC__
     if (!isfinite(value)) {
@@ -91,13 +139,17 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
     CHAIN_SYNC();
   }
 #endif
-  if (CHAIN_LANE == 0) {
+  if (CHAIN_LANE == 0 && changed) {
     double sum = 0.0;
     for (int i = 0; i < m->nu; ++i)
       sum += m->onsite[i] * chainDensity(cfg, i, i + m->sites);
-    for (size_t i = 0; i < transfers; ++i) sum -= terms[i];
+    for (size_t t = 0; t < transfers; ++t) sum -= terms[labels ? labels[t] : t];
     *energy = sum;
     valid = valid && isfinite(sum);
+  } else if (CHAIN_LANE == 0) {
+    /* Same bin, same accepted state and inverse. Green functions still
+     * contribute once for every retained visit. */
+    *energy = energy[-1];
   }
   return CHAIN_ALL(valid);
 }

@@ -79,7 +79,8 @@ def check_observables(work, local, ratio=dimer.PAIR):
 
 
 def run_case(solver, work, pair, procs, cg=None, path=0, *,
-             samples=SAMPLES, seed=SEED, optimize=ONE_ENTRY, store=None, bins=1, translations=2):
+             samples=SAMPLES, seed=SEED, optimize=ONE_ENTRY, store=None, bins=1, translations=2,
+             transfers=None):
     # SR-CG supports independent chains only. Split a single
     # chain over all ranks for fixed-state and direct SR runs.
     settings = dict(NDataQtySmp=bins, NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
@@ -90,6 +91,8 @@ def run_case(solver, work, pair, procs, cg=None, path=0, *,
         settings["NStore"] = store
     dimer.prepare(work, samples, seed, pair_matrix=pair, n_mp_trans=translations,
                   optimize=optimize, settings=settings)
+    if transfers is not None:
+        dimer.write_def(work, "trans.def", "NTransfer", len(transfers), transfers)
     try:
         dimer.run(solver, work, procs)
         if procs:
@@ -257,14 +260,15 @@ def check_chain_batch(solver, directory, local, no_device):
     # four independent runs with the combined estimator on identical draws.
     histories = {}
 
-    def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu"):
+    def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu",
+              transfers=None, shift=0.0):
         work = directory / ("chains-" + label)
         options = dict(OMP_NUM_THREADS="1")
         if count:
             options.update(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1")
         with patch.dict(os.environ, **options):
             run_case(solver, work, dimer.PAIR_MATRIX, None, 0 if sr else None, samples=samples,
-                     seed=seed, optimize=ALL_ENTRIES, store=0, translations=1)
+                     seed=seed, optimize=ALL_ENTRIES, store=0, translations=1, transfers=transfers)
         if count:
             report = chain_reports(work, count)
             expected = "fallback" if backend == "cuda" and no_device else backend
@@ -273,11 +277,12 @@ def check_chain_batch(solver, directory, local, no_device):
                 raise AssertionError((work.name, step))
             # A cursor error after a rejection or SFMT refill can preserve
             # the averaged observables while changing the visit order.
-            history = (step["accepted_by_chain"], report["energy"])
+            energies = np.asarray(report["energy"]) - shift
+            history = (step["accepted_by_chain"], energies.tolist())
             if histories.setdefault((count, sr), history) != history:
                 raise AssertionError((work.name, "Different walker trajectories"))
-            if not sr:
-                if not np.isin(report["energy"], local).all():
+            if not sr and transfers is None:
+                if not np.isin(energies, local).all():
                     raise AssertionError("Invalid dimer local energy")
                 np.testing.assert_allclose(np.mean(report["energy"]),
                                            check_observables(work, local)[0], rtol=0,
@@ -322,6 +327,18 @@ def check_chain_batch(solver, directory, local, no_device):
                     np.testing.assert_allclose(check_observables(w, local), mean, rtol=0,
                                                atol=dimer.IDENTITY_TOLERANCE)
             check_records(outputs, files)
+
+    if not no_device:
+        # Split each bond into equal dyadic terms. A uniform diagonal
+        # transfer of 1/4 shifts every two-electron energy by -1/2.
+        # Exercise a partial warp, the packed limit and the longer list.
+        for copies, diagonal in ((8, True), (512, False), (512, True)):
+            rows = [f"{i} {s} {j} {t} {dimer.T / copies} 0"
+                    for i, s, j, t in dimer.HOPS] * copies
+            if diagonal:
+                rows.extend(f"{i} {s} {i} {s} 0.25 0" for i in dimer.SITES for s in (0, 1))
+            solve(f"transfers-{len(rows)}", count=4, backend="cuda",
+                  transfers=rows, shift=-0.5 if diagonal else 0.0)
 
 
 def check_cuda_sr(solver, directory, pair, local, procs, cg, *, no_device, ordered):

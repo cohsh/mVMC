@@ -355,6 +355,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   double *cached = m->sites <= CHAIN_WIDTH ? field : NULL;
   chainFields(m, cfg, cached, 0);
   for (int sample = -m->warmup; sample < per; ++sample) {
+    int changed = sample <= 0;
     for (int k = 0; k < m->interval;) {
       chainDraw(m, s, occupied, cfg, m->interval-k);
       if (CHAIN_LANE < s->length) {
@@ -388,6 +389,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
 #endif
       if (action < 0) return 0;
       if (!action) continue;
+      changed = 1;
       if (CHAIN_LANE == 0) {
         s->logWeight = chosen->logNext;
         ++s->sinceRefresh;
@@ -410,7 +412,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     const size_t index = (size_t)id*per + sample;
     if (!cached) chainFields(m, cfg, field, 0);
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
-                      green, m->energy + index, &s->repair, scratch, pivots, tile)) return 0;
+                      green, m->energy + index, &s->repair, scratch, pivots, tile, changed)) return 0;
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);
   }
 #ifdef __CUDACC__
