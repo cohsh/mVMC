@@ -44,6 +44,11 @@ declare `--energy-se` and the budgets first. Use `chain-pilot` with
 competitive thread counts through the full host, then `cuda-chains`
 and `chain-score`. Keep `--all-one-body` identical across the comparison.
 Retain matched slow runs and each inconclusive checkpoint.
+For a [fixed-state sampler comparison](../../benchmarks/CHAINS.md#joint-precision-at-fixed-budgets),
+use `bench.py chain-precision` with a pinned GPU control. Choose visits,
+thermalization and all three SE targets before the validation runs.
+Report fixed-work timing separately from qualified budget ratios.
+Preserve every inconclusive trial and exclude diagnostic replays from timing.
 For Metropolis changes, start with the two selected correlations.
 Compare accepted hops per walker, rebuilds and ordered local energies
 before reporting speed. Separate timings with and without trace output.

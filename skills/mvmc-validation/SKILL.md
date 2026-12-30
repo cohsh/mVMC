@@ -25,6 +25,13 @@ check, preserve all walkers and the earlier report, then use a new
 output directory with a specified `--warmup` and `--samples`. A split
 warning on either arm leaves that comparison inconclusive.
 
+For [mixed proposals](../../benchmarks/CHAINS.md#reversible-mixtures-of-local-and-global-hops),
+run `InitialSample_Unit` for transition symmetry, then the projected
+dimer suite with `--cuda` for the independent plaquette density check.
+Check `SamplingDiagnostics_CLI` for constant, drifting and trapped
+walkers. For `chain-precision`, preserve the ordered diagnostics,
+including every split warning. A CPU replay invalidates GPU timing.
+
 ## Identify the calculation
 
 Read the effective Expert definitions, including initial parameter overrides.

@@ -64,6 +64,156 @@ proposals. Equal retained counts across chain counts therefore have
 different warmup costs. Shorter chains also have less information about
 slow autocorrelation.
 
+## Reversible mixtures of local and global hops
+
+For the supported batched chains, set `MVMC_CHAIN_LOCAL=k` with an
+integer from 0 through 15. Leave it unset to reproduce the original
+proposal stream. The new sampler spends four SFMT words per attempt,
+including a rejected or null attempt. This gives the GPU a known offset
+for each proposal in a window. Only attempts through the first accepted
+move or numerical exception advance the cursor.
+
+With probability $k/16$, choose a transfer entry uniformly and exchange
+the occupations of its endpoints. The list excludes requested Green
+functions. Otherwise choose a spin and two independent uniform sites
+and exchange their occupations. Equal occupations give a self-transition.
+Surplus words beyond a whole number of residue cycles also produce
+self-transitions. Each selected transposition reverses itself. The
+draw probabilities are independent of the occupations, even with
+duplicate or directed entries. Consequently $q(x,y)=q(y,x)$ and the
+usual Metropolis acceptance probability preserves the fixed-state
+distribution proportional to $|\\Psi|^2$. The global part retains every
+single-hop proposal. Nodes of the wave function can still disconnect
+the support. Detailed balance alone does not establish mixing.
+
+An optional positive `MVMC_CHAIN_ATTEMPTS` overrides the number of
+proposals in **every** interval of a mixed run, including warmup.
+Record that change in both the trial budget and the thermalization
+check. Keep the default interval for matched-work studies. Compare
+the two backends with identical schedules and seeds. Changing the
+schedule changes the trajectory, so compare independent estimates
+across schedules.
+
+## Joint precision at fixed budgets
+
+Prepare one frozen Expert directory as in the
+[checkpoint procedure](#independent-energy-check). Keep the initial
+parameters, geometry and spin sector unchanged. Set the three SE
+targets before collecting validation data. For example,
+
+~~~sh
+CUDA_VISIBLE_DEVICES=0 python3 benchmarks/bench.py chain-precision frozen \\
+  --control-build control --build candidate --out paired-precision \\
+  --size 12 --chains 144 --threads 48 --warmup 512 --seed 7300000 \\
+  --local-parts 12 --visits 14336 4096 --targets 0.000055 0.000100 0.000125
+~~~
+
+Use `--control-pin` and `--pin` for archive builds. Add `--resume`
+to verify and reuse the completed pairs. Both builds need batched
+CUDA measurements. The control uses its original proposal stream.
+The candidate must support the original stream and mixed proposals.
+Use equal visit counts for fixed work. Different counts specify two
+budgets, in visits per walker, at which to test the targets. A single
+pair of budgets cannot locate the first crossing or establish that a
+given control is the fastest available.
+
+Both timed arms request the same observables. The targets refer to
+the energy per site in hopping units, double occupancy per site and
+$S^{zz}(\\pi,\\pi)/N$ in that order. The last quantity is the mean of
+the squared longitudinal staggered magnetization per site. With
+$2S_z=0$ the staggered sum of spin differences is twice the sum on one
+sublattice. Thus the upper triangle of the density products on that
+sublattice and the remaining on-site doubles suffice. The
+[reader](square_observables.py) checks the square lattice, site order
+and ordered output labels. This identity gives no transverse spin
+components.
+
+Each solver process includes startup, equilibration and output. The
+driver alternates the order after a warmup pair. A separate candidate
+replay of each schedule checks both density contractions against the
+per-visit counts. It also checks the energy, total acceptance and
+rebuild count against the timed runs. Timing repetitions add no
+independent statistical evidence. Compare the elapsed medians and host
+peak RSS separately. The raw time ratio remains diagnostic whenever
+a target or mixing check fails. The larger of the between-walker SE
+and the autocorrelation-based SE must meet each target. Projected
+times assume independent repetition. A three-SE shift in paired means
+vetoes the comparison. The absence of a detected shift does not prove
+physical equivalence. These checks concern one frozen wave function
+and cannot estimate its variational bias or establish SR convergence.
+
+### Paired sampler trials
+
+These GPU experiments compare two implementations in this fork.
+They do not enter the upstream CPU table. The
+[control](https://github.com/cohsh/mVMC/tree/7d9125e250c08c81a14a98dc536ca00931366d12)
+uses the original batched single-hop stream. The candidate uses
+12 local parts out of 16, the same interval of one attempt per
+site on average and 512 initial intervals. The inputs are the frozen
+states after update 120 in the [training runs](#measured-training-runs).
+Use the same single GPU and toolchain, 48 host threads, one BLAS thread
+and 144 walkers. Use the three targets from the example above.
+Each run starts with a warmup pair. The times are medians of the subsequent
+alternating pairs and memory is median peak host RSS. All runs below
+were measured on 2026-12-30 UTC. The training group is the offset in
+thousands from the first training seed, 123456789.
+
+| Side | Group | First observation seed | Visits per walker | Pairs | Control s | Mixed s | Control → mixed MiB | Joint assessment |
+|---:|---:|---:|---:|---:|---:|---:|---:|:---|
+| 12 | 2 | 7300000 | 14336 → 4096 | 6 | 5.617 | 2.849 | 1902 → 1372 | Split warnings in both arms |
+| 16 | 2 | 7400000 | 4096 → 4096 | 2 | 8.423 | 11.233 | 1895 → 1886 | Control mixing unresolved |
+| 16 | 0 | 7500000 | 16384 → 4096 | 6 | 16.899 | 11.521 | 1922 → 1886 | Mixed energy split warning |
+| 16 | 1 | 7600000 | 16384 → 4096 | 6 | 16.864 | 11.537 | 2411 → 1878 | Mixed energy split warning |
+| 16 | 0 | 7500000 | 16384 → 2048 | 6 | 17.048 | 6.841 | 1922 → 1374 | Exploratory targets reached |
+| 16 | 0 | 8100000 | 16384 → 2048 | 6 | 40.813 | 6.714 | 1922 → 1374 | Split warnings in both arms |
+| 16 | 1 | 8200000 | 16384 → 2048 | 6 | 52.617 | 6.748 | 1922 → 1127 | Split warnings in both arms |
+
+The [12 × 12 build](https://github.com/cohsh/mVMC/tree/c6c9711d590a824c8e2ad7863b3ca34254896c38)
+predates the [charge-field retry](https://github.com/cohsh/mVMC/tree/783f6f76c84bdd6c33bf289c61482b4496991e20)
+used in the 16 × 16 equal-work comparison. The longer group 2
+control at 16,384 visits returned to the CPU. It has no valid GPU time.
+At equal work the mixed run was slower. Its between-walker SE for
+the squared staggered magnetization fell from 0.000224 to 0.000078.
+The control split R-hat for this quantity was 1.0266, so those two
+errors alone do not establish a time to precision.
+
+Groups 0 and 1 at 16 × 16 used the
+[rejection-bound solver](https://github.com/cohsh/mVMC/tree/7960fbbc8d96be14e32ae75fcc1fb004244e2c44).
+At 4,096 mixed visits the largest individual half-chain shifts for
+energy were 3.14 and 3.03 SE respectively. The spin and charge
+diagnostics met their targets. The unresolved energy check prevents
+an equal-precision claim for either 4,096-visit run.
+
+In group 0 we inspected prefixes in increments of 2,048 visits. The
+first passing budgets on that grid were 16,384 and 2,048 visits.
+Rerunning those budgets gave a median time ratio of **2.49×**.
+The mixed solver used 40.09–40.21% of the control time in each pair.
+These are exploratory results. The timing repetitions use the same
+streams as the prefix search. They provide no new evidence of mixing.
+In particular, the longer energy warning still stands.
+
+| Quantity | Target SE | Control → mixed SE | Median integrated autocorrelation time in visits | Paired difference in SE |
+|:---|---:|---:|---:|---:|
+| Energy per site | 0.000055 | 0.0000220 → 0.0000418 | 2.75 → 1.49 | +0.85 |
+| Double occupancy | 0.000100 | 0.0000841 → 0.0000888 | 28.70 → 3.95 | −0.96 |
+| Squared longitudinal order | 0.000125 | 0.0001116 → 0.0001063 | 51.67 → 5.62 | +0.09 |
+
+The reported SE is the larger of the two estimates. The last column
+uses the SE across paired walker differences (mixed minus control).
+For this state the slowest observable is the magnetic order. Its
+effective sample count rose from about 21,465 to 25,117 despite the
+smaller budget. The energy had a larger error at the mixed budget.
+
+The two independent repeats at these budgets **did not confirm** the
+exploratory result. The diagnostic flagged 6 and 2 half-chain shifts
+respectively among 864 comparisons per pair of ensembles. Both arms
+needed host preparation for two starting states in group 0 and three
+in group 1. The control launched these walkers serially after the other
+walkers finished. The mixed build launched the ensemble together.
+The exploratory pair needed no host preparation. The larger differences
+in raw time therefore include recovery costs. None of these runs
+establishes a general twofold improvement at equal statistical precision.
+
 ## What runs on the device
 
 The host reads input, initializes valid configurations and captures
@@ -74,7 +224,7 @@ parameter tables at each step. Each block owns one chain. It generates proposals
 Pfaffian ratios and Metropolis decisions, updates the inverse and
 periodically rebuilds it.
 
-A hop may draw several destinations before finding an empty site.
+In the default sampler a hop may draw several destinations before finding an empty site.
 The GPU [decodes possible starting positions](../src/mVMC/include/chain_step.h)
 in the current SFMT block with a private cursor per lane. Starting at the
 actual cursor, it follows the next unused word after each draw to select
@@ -103,7 +253,9 @@ $K u/(1-Ku)$ for unit roundoff $u$. To cover two fields, both histories
 and the squared amplitude, the decision guard adds
 $16\,\epsilon K^2(1+P)$ to the log-ratio margin, with
 $\epsilon$ the binary64 machine epsilon. A borderline comparison
-requests host replay. The [implementation](../src/mVMC/include/chain_host.h)
+first recomputes the two fields in site order using the same draw.
+An unresolved comparison still requests host replay.
+The [implementation](../src/mVMC/include/chain_host.h)
 retains the charge-field and inverse checks.
 
 Regular accepted hops use the shared
@@ -199,7 +351,30 @@ When one is needed during measurement, the block can reevaluate up to
 eight affected labels per visit without changing the chain inverse or
 the order of the Hamiltonian terms. `MVMC_CHAIN_DIRECT` counts these
 evaluations together with candidate repairs on completed GPU batches.
+A failed direct evaluation of a proposed hop has one further test on
+blocks with a lane per electron. For the current skew matrix $A$, a
+replacement row $b$ at index $j$ gives the signed Pfaffian ratio
+$(b A^{-1})_j$ by expansion along that row. Let $X$ be the negative
+transpose of the stored inverse, $R=I-AX$ and $\\rho=\\|R\\|_1$.
+When $\\rho<1$, the Neumann series for $(I-R)^{-1}$ gives
+
+$$
+|(b A^{-1})_j| \\le |(bX)_j| +
+\\max_k |(bX)_k|\\,\\rho/(1-\\rho).
+$$
+
+The GPU encloses the dot products with directed rounding and uses
+an upper bound on the squared projection factor. A rejection requires
+an upper bound below half the original uniform draw. The solver records
+these cases in `MVMC_CHAIN_BOUND`. The bound cannot authorize acceptance
+or stand in for a measured matrix element. Other unresolved ratios
+still require replay. For numerical failures, `MVMC_CHAIN_REPLAY`
+reports the walker, accepted count and stage of failure.
+
 A queue overflow or unresolved value requests host recovery.
+The first multi-walker batch checks the starting inverses together.
+This keeps recovered walkers in the same GPU launch as the rest of the
+ensemble. Later batches check for recovery at the usual bin boundary.
 The solver checks each chain before using any of the ensemble. A walker
 whose initial block passes structural checks but fails its numerical
 test can use a full skew factorization on the host. The GPU resumes
@@ -435,6 +610,28 @@ covers the earlier window of 256 initial intervals, two bins of 16,384
 visits per walker and one inter-bin interval. Two of the 48 final-state
 walkers still triggered the split-chain warning. We retain the timings
 but withhold the ratio and statistical conclusion for that seed.
+The split warning concerned an individual walker. In the third training
+group, the following checks used 48 walkers at each of three checkpoints.
+The maximum split R-hat is over the three energy ensembles. Walker indices
+start at zero. The second observation window overlaps the first.
+
+| Visits per walker | Initial warmup | SR step and flagged walker | Late minus early in SE | Max split R-hat |
+|---:|---:|:---|---:|---:|
+| 16,384 | 256 | 72, walker 26 | +3.18 | 1.00119 |
+| 32,768 | 256 | 0, walker 19 | −3.08 | 1.00060 |
+| 65,536 | 33,025 | 120, walkers 22 and 39 | −3.23 and +3.62 | 1.00022 |
+
+The CPU and GPU agreed on every walker acceptance count in these windows.
+The maximum absolute difference in local energy was below $2.3\\times10^{-13}$.
+For each checkpoint, the signed shift averaged over walkers was within
+1.43 SE of zero using the scatter of the 48 paired differences.
+The warnings moved between walkers and changed sign. Screening 144
+independent standard normal values at three SE would produce at least
+one warning with probability about 0.32. This reference calculation
+ignores uncertainty in the estimated SE and dependence between tests.
+The data support a contribution from multiple screening. They cannot
+exclude slow relaxation or clear a flagged run.
+
 Earlier trials with different exponential rounding also failed isolated
 local-energy comparisons. Those attempts have no accepted speedup.
 

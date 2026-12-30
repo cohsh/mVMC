@@ -62,7 +62,10 @@ walker interval, including warmup. The default is `Nsite * NVMCInterval`.
 Specify `--discard` in visits per walker before inspecting the data.
 
 Check each observable's `reasons` and `per_chain` by seed. Compare the
-SE across independent means with the within-chain prediction. Classical
+SE across independent means with the within-chain prediction. Inspect
+the signed half shifts across walkers as well. A common trend can be
+too small to detect in any single walker. A shared shift above three
+SE or identical nonzero shifts across walkers require follow-up. Classical
 split R-hat above 1.01, unresolved autocorrelation or a three-SE drift
 warning leaves the combined SE and effective count inconclusive. The
 Gaussian Bonferroni reference describes the largest absolute half-chain
