@@ -28,6 +28,9 @@ declare `--energy-se` and the budgets first. Use `chain-pilot` with
 competitive thread counts through the full host, then `cuda-chains`
 and `chain-score`. Keep `--all-one-body` identical across the comparison.
 Retain matched slow runs and each inconclusive checkpoint.
+For Metropolis changes, start with the two selected correlations.
+Compare accepted hops per walker, rebuilds and ordered local energies
+before reporting speed. Separate timings with and without trace output.
 
 For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
 start with `cuda-hops-bench --control native --phase both` and use the

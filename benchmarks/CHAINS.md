@@ -70,12 +70,22 @@ one SFMT state per chain. The device receives the current orbital table,
 operators, coefficients, occupations and random states once per bin or
 step. Each block owns one chain. It generates proposals, evaluates signed
 Pfaffian ratios and Metropolis decisions, updates the inverse and
-periodically rebuilds it. Each block evaluates up to 16 candidates
-against one configuration. Rejected moves leave it unchanged. The
-first accepted move or unresolved ratio ends the prefix. Later candidates
-are discarded and the SFMT cursor returns to the first unused word.
-Only the leading candidate can advance to another SFMT block. Regular
-accepted hops use the shared
+periodically rebuilds it.
+
+A hop may draw several destinations before finding an empty site.
+The GPU [decodes possible starting positions](../src/mVMC/include/chain_step.h)
+in the current SFMT block with a private cursor per lane. Starting at the
+actual cursor, it follows the next unused word after each draw to select
+up to 32 consecutive proposals. Only the first proposal can refill SFMT.
+The search window limits parallel work without capping destination retries.
+
+Rejected moves leave the configuration unchanged. The first acceptance
+or unresolved ratio ends the sequence. Later candidates are discarded,
+and the cursor advances only past the consumed proposals. When the
+block has at least one lane per site, it computes all Jastrow charge
+fields once per configuration. Each accepted hop invalidates those
+fields. Recomputing them in site order preserves the scalar sum.
+Regular accepted hops use the shared
 [skew correction](../src/mVMC/include/single_row_correction.h).
 The single-component rebuild uses the exact opposite-spin determinant
 reduction with pivoting, a condition check and an inverse residual check.
@@ -164,6 +174,15 @@ Choose a physical observable, an absolute standard error target and the
 sample budgets **before timing**. The following example uses a half-filled
 12×12 Hubbard lattice with $U/t=4$, 144 walkers and a target of 0.15 for
 the standard error of the **total** energy in hopping units.
+
+For a sampling comparison, first keep the two selected correlations.
+Match the interval, observation list, accepted moves per walker and
+rebuild count. The ratio of accepted to proposed hops helps explain
+how much work the GPU can share across rejections. Timer 3 also includes
+measurements in this mode. Label whole-process timings accordingly.
+For a separate run with ordinary output, omit `MVMC_CHAIN_TRACE` on both
+sides and compare the counters and output files with the traced run.
+Use the traced run for autocorrelation and uncertainty estimates.
 
 `--all-one-body` requests both spin-conserving one-body density matrices
 and the selected density product. This yields 41,472 one-body entries
