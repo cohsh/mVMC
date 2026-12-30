@@ -59,6 +59,16 @@ class Protocol(BenchmarkCase):
             pair.update(seed=seed, input_id=digest(seed))
         return case, pairs
 
+    def test_training_plateau(self):
+        from hubbard_sr import progress
+        points = [dict(reached=True, mean=144*energy, se=.01) for energy in (-.78, -.85, -.851)]
+        self.assertEqual(progress(points)["status"], "plateau")
+        for i, change in [(0, dict(mean=-122)), (1, dict(mean=-120)), (2, dict(mean=-119)),
+                          (2, dict(se=None, reached=False)), (1, dict(se=.14))]:
+            trial = deepcopy(points)
+            trial[i].update(change)
+            self.assertEqual(progress(trial)["status"], "inconclusive")
+
     def test_training_protocol(self):
         from campaign import host_chain_settings
         from device_cg import selection

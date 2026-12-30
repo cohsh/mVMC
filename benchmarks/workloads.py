@@ -127,6 +127,16 @@ def green_requests(case):
     return requests
 
 
+def select_operators(case, directory):
+    from runtest_greenr2k import read_index_file, write_index_file
+    requests = green_requests(case)
+    for field, name in (("green", "greenone.def"), ("density", "greentwo.def")):
+        path = directory / name
+        header, rows = read_index_file(path)
+        require(case[field] in rows, f"Missing {field} operator")
+        write_index_file(path, header, requests[field], header[1].split()[0])
+
+
 def prepare(case, seed, directory, template, checker):
     initial = directory / "initial.def"
     fields = dict(case["fields"], RndSeed=seed)
@@ -160,13 +170,7 @@ def prepare(case, seed, directory, template, checker):
         from spin_correlations import write_operators
         write_operators(directory)
     elif case.get("selected_green"):
-        from runtest_greenr2k import read_index_file, write_index_file
-        requests = green_requests(case)
-        for field, name in (("green", "greenone.def"), ("density", "greentwo.def")):
-            path = directory / name
-            header, rows = read_index_file(path)
-            require(case[field] in rows, f"Missing {field} operator")
-            write_index_file(path, header, requests[field], header[1].split()[0])
+        select_operators(case, directory)
     params = directory / "modpara.def"
     update_modpara(params, fields)
     values = modpara_values(params)
