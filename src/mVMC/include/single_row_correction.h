@@ -22,8 +22,12 @@ static ROW_DEVICE inline void PF_PATH(CorrectSingleRow)(
     PF_VALUE *scaled, int paired) {
 #ifdef __CUDACC__
   const size_t lane = threadIdx.x, stride = blockDim.x;
+  /* Assign a warp to each row, including the shorter paired block. */
+  const size_t first = lane / warpSize, rows = stride / warpSize;
+  const size_t column = lane % warpSize, columns = warpSize;
 #else
   const size_t lane = 0, stride = 1;
+  const size_t first = 0, rows = 1, column = 0, columns = 1;
 #endif
   PF_VALUE *pivot = inverse + row*n;
   const PF_VALUE reciprocal = 1.0 / -product[row];
@@ -42,21 +46,21 @@ static ROW_DEVICE inline void PF_PATH(CorrectSingleRow)(
   paired = __syncthreads_and(paired);
 #endif
   if (paired) {
-    for (size_t i = same; i < same + half; ++i) {
+    for (size_t i = same + first; i < same + half; i += rows) {
       PF_VALUE *line = inverse + i*n;
 #pragma omp simd
-      for (size_t j = opposite + lane; j < opposite + half; j += stride) {
+      for (size_t j = opposite + column; j < opposite + half; j += columns) {
         const PF_VALUE delta = ROW_MULTIPLY(product[i], scaled[j]);
         line[j] += delta;
         inverse[j*n+i] -= delta;
       }
     }
   } else {
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = first; i < n; i += rows) {
       PF_VALUE *line = inverse + i*n;
       const PF_VALUE a = product[i], b = scaled[i];
 #pragma omp simd
-      for (size_t j = lane; j < n; j += stride)
+      for (size_t j = column; j < n; j += columns)
         line[j] += ROW_MULTIPLY(a, scaled[j]) - ROW_MULTIPLY(product[j], b);
     }
   }

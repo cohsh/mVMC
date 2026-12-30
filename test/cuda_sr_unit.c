@@ -85,7 +85,7 @@ static int checkHops(void) {
  * skew block. Its inverse is known from the two orbital labels. Move
  * both ends, including columns beyond the first CUDA thread group. */
 static int checkResidentHops(void) {
-  enum { n = 132, sites = 2*n, projections = 3, pairs = n/2 };
+  enum { n = 260, sites = 2*n, projections = 3, pairs = n/2 };
   static double slater[projections * sites * sites], inverse[projections * n * n];
   double result[projections * n];
   int occupied[n];

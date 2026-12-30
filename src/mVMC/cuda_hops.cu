@@ -76,19 +76,29 @@ static __global__ void transferProducts(CudaHops h, size_t length) {
                              h.occupied, h.targets, i, 0);
 }
 
+enum { hopThreads = 256 };
+
 /* A block owns an entire projection. All columns must have read the old
  * inverse before the correction starts. The host decides whether the
  * resulting device state can be used again. */
 static __global__ void acceptedHop(CudaHops h, HopTarget target) {
   const size_t n = h.n;
+  /* Reuse the vectors across all rows of the correction. The global
+   * workspace handles vectors larger than the shared tile. */
+  __shared__ double vectors[2 * hopThreads];
   for (size_t q = blockIdx.x; q < (size_t)h.projections; q += gridDim.x) {
-    double *product = h.output + q*n;
-    for (size_t j = threadIdx.x; j < n; j += blockDim.x)
-      product[j] = hopProduct(h.n, h.sites2, h.projections, h.slater, h.inverse,
-                              h.occupied, &target, q*n+j, 1);
+    double *product = n <= hopThreads ? vectors : h.output + q*n;
+    double *scaled = n <= hopThreads ? vectors + hopThreads : h.scaled + q*n;
+    for (size_t j = threadIdx.x; j < n; j += blockDim.x) {
+      const double value = hopProduct(h.n, h.sites2, h.projections, h.slater, h.inverse,
+                                      h.occupied, &target, q*n+j, 1);
+      h.output[q*n+j] = value;
+      if (n <= hopThreads) product[j] = value;
+    }
     __syncthreads();
     if (product[target.row] != 0.0)
-      CorrectSingleRow(n, target.row, h.inverse + q*n*n, product, h.scaled + q*n, n%2 == 0);
+      CorrectSingleRow(n, target.row, h.inverse + q*n*n, product, scaled, n%2 == 0);
+    __syncthreads();
   }
   /* All blocks substitute target.dest without reading this slot. */
   if (!blockIdx.x && !threadIdx.x) h.occupied[target.row] = target.dest;
@@ -117,7 +127,7 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
     traffic->h2d_bytes += size + extra;
   }
   const size_t length = (size_t)h->projections * (update ? h->n : count);
-  const unsigned threads = 128;
+  const unsigned threads = update ? hopThreads : 128;
   const size_t needed = update ? (size_t)h->projections : 1 + (length - 1) / threads;
   const unsigned blocks = needed > 65535 ? 65535 : (unsigned)needed;
   if (update) acceptedHop<<<blocks, threads>>>(*h, *targets);
