@@ -112,24 +112,52 @@ static CHAIN_FN inline int chainUpdate(int n, int sites2, const double *slater,
   return 1;
 }
 
+/* Rejections preserve the state. On a device, evaluate a short prefix
+ * of the proposal stream against that one state in parallel. Only the
+ * first transition or numerical exception can terminate the prefix.
+ * A serial host worker never needs to read ahead. */
+#ifdef __CUDACC__
+enum { ChainWindow = 16 };
+#else
+enum { ChainWindow = 1 };
+#endif
+
+typedef struct {
+  HopTarget move;
+  int valid, after, action;
+  double draw, logNext;
+} ChainProposal;
+
 typedef struct {
   SFMTStream random;
-  HopTarget move;
+  ChainProposal proposals[ChainWindow];
   double pf, logWeight;
-  int action, sinceRefresh;
+  int length, used, sinceRefresh;
 } ChainStep;
 
-/* A cooperative block (one worker on the CPU) completes a whole chain.
- * The sole writer draws, decides and commits labels in Markov order. */
-static CHAIN_FN inline int chainDecision(const ChainModel *m, ChainStep *s,
-    const int *occupied, const int *cfg, const double *inverse) {
-  if (!drawSingleHop(&s->random, m->sites, m->n/2, occupied, cfg, NULL,
-                     &s->move.row, &s->move.dest)) return 0;
-  const int row = s->move.row, dest = s->move.dest;
+static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
+    const int *occupied, const int *cfg, int remaining) {
+  s->length = 0;
+  while (s->length < ChainWindow && s->length < remaining) {
+    ChainProposal *p = s->proposals + s->length;
+    const int bounded = s->length != 0;
+    p->valid = drawSingleHop(&s->random, m->sites, m->n/2, occupied, cfg, NULL,
+                             &p->move.row, &p->move.dest, bounded);
+    if (p->valid < 0 || (bounded && p->valid && s->random.idx == SFMT_WORDS)) break;
+    if (p->valid) p->draw = sfmtReal(sfmtNext(&s->random));
+    p->after = s->random.idx;
+    ++s->length;
+  }
+}
+
+static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s,
+    const int *occupied, const int *cfg, const double *inverse, ChainProposal *p) {
+  if (!p->valid) return 0;
+  const int row = p->move.row, dest = p->move.dest;
   int direct;
   const double next = chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct);
   const double exponent = chainExponent(m, cfg, occupied[row], dest, NULL);
-  const double draw = sfmtReal(sfmtNext(&s->random));
+  const double draw = p->draw;
   if (!isfinite(next) || !isfinite(exponent)) return -1;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
   const MVMCMetropolisDecision decision =
@@ -145,11 +173,10 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, ChainStep *s,
   }
 #endif
   if (!decision.accepted) return 0;
-  s->logWeight = logNext;
-  ++s->sinceRefresh;
+  p->logNext = logNext;
   /* Once the fast ratio needed repair, never reuse that update even
    * when the direct value itself is well separated from zero. */
-  return s->sinceRefresh > m->sites || direct ? 2 : 1;
+  return s->sinceRefresh >= m->sites || direct ? 2 : 1;
 }
 
 /* A repeated orbital label can map to the same derivative slot. */
@@ -219,15 +246,31 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
   for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) cfg[occupied[i]] = i;
   CHAIN_SYNC();
   for (int sample = -m->warmup; sample < per; ++sample) {
-    for (int k = 0; k < m->interval; ++k) {
-      if (CHAIN_LANE == 0) s->action = chainDecision(m, s, occupied, cfg, inverse);
+    for (int k = 0; k < m->interval;) {
+      if (CHAIN_LANE == 0) chainDraw(m, s, occupied, cfg, m->interval-k);
       CHAIN_SYNC();
-      const int action = s->action;
+      if (CHAIN_LANE < s->length) {
+        ChainProposal *p = s->proposals + CHAIN_LANE;
+        p->action = chainDecision(m, s, occupied, cfg, inverse, p);
+      }
+      CHAIN_SYNC();
+      if (CHAIN_LANE == 0) {
+        int last = 0;
+        while (last+1 < s->length && !s->proposals[last].action) ++last;
+        s->used = last + 1;
+        s->random.idx = s->proposals[last].after;
+      }
+      CHAIN_SYNC();
+      const int used = s->used;
+      const int action = s->proposals[used-1].action;
+      const HopTarget move = s->proposals[used-1].move;
+      k += used;
       CHAIN_SYNC();
       if (action < 0) return 0;
       if (!action) continue;
-      const HopTarget move = s->move;
       if (CHAIN_LANE == 0) {
+        s->logWeight = s->proposals[used-1].logNext;
+        ++s->sinceRefresh;
         cfg[occupied[move.row]] = -1;
         cfg[move.dest] = move.row;
         occupied[move.row] = move.dest;
