@@ -29,6 +29,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 #include "metropolis.h"
 #include "vmcmake.h"
 #include "initial_sample.h"
+#include "hopping_draw.h"
 #include "slater.h"
 #ifndef _SRC_VMCMAKE
 #define _SRC_VMCMAKE
@@ -414,34 +415,12 @@ void ReduceBFProfileCounter(MPI_Comm comm) {
 /* The mi-th electron with spin s hops to site rj */
 void makeCandidate_hopping(int *mi_, int *ri_, int *rj_, int *s_, int *rejectFlag_,
                            const int *eleIdx, const int *eleCfg) {
-  const int icnt_max = Nsite*Nsite;
-  int icnt;
-  int mi, ri, rj, s, flag;
-
-  flag = 0; // FALSE
-  do {
-    mi = gen_rand32()%Ne;
-    s = (genrand_real2()<0.5) ? 0 : 1;
-    ri = eleIdx[mi+s*Ne];
-  } while (LocSpn[ri] == 1);
-
-  icnt = 0;
-  do {
-    rj = gen_rand32()%Nsite;
-    if(icnt> icnt_max){
-      flag = 1; // TRUE
-      break;
-    }
-    icnt+=1;
-  } while (eleCfg[rj+s*Nsite] != -1 || LocSpn[rj]==1);
-
-  *mi_ = mi;
-  *ri_ = ri;
-  *rj_ = rj;
-  *s_ = s;
-  *rejectFlag_ = flag;
-
-  return;
+  int row, dest;
+  *rejectFlag_ = !drawSingleHop(NULL, Nsite, Ne, eleIdx, eleCfg, LocSpn, &row, &dest);
+  *s_ = row >= Ne;
+  *mi_ = row - *s_ * Ne;
+  *ri_ = eleIdx[row];
+  *rj_ = dest - *s_ * Nsite;
 }
 
 /* The mi-th localized spin with spin s hops to hole at site rj */
