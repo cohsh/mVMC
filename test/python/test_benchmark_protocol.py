@@ -174,6 +174,22 @@ class Protocol(BenchmarkCase):
         with patch.dict(pairs[0]["candidate"]["hops"]["sample"][0], old, clear=True):
             with self.assertRaisesRegex(ValueError, "mixed CUDA hop transfer"):
                 summarize(plan, pairs)
+        # A previous build can lack telemetry. Both solver processes
+        # must still offload exactly the requested work in every bin.
+        plan["previous"] = dict(revision="b"*40)
+        plan["hops"]["control"] = "previous"
+        for pair in pairs:
+            control = record("both")["hops"]
+            for phase in ("sample", "measure"):
+                control[phase] *= case["fields"]["NDataQtySmp"]
+            pair["base"]["hops"] = control
+        earlier = summarize(plan, pairs)
+        self.assertEqual(earlier["previous_revision"], "b"*40)
+        self.assertEqual(earlier["arms"]["base"]["placement"]["gpu_count"], 1)
+        self.assertNotIn("reuses", earlier["arms"]["base"]["hops"]["sample"])
+        self.assertEqual(earlier["wall_ratio"], 2)
+        with patch.dict(pairs[0]["base"]["hops"]["sample"][0], device=2, fallback=1):
+            self.assertIsNone(summarize(plan, pairs)["wall_ratio"])
         pairs[0]["candidate"]["counters_id"] = "changed"
         self.assertIsNone(summarize(plan, pairs)["wall_ratio"])
 

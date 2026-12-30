@@ -214,9 +214,11 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     if plan.get("cuda_gram"):
         env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
     if plan.get("hops"):
-        if plan["hops"]["control"] == "ordered":
-            env["MVMC_CUDA_HOPS"] = "cpu"
-        settings["MVMC_CUDA_HOPS"] = plan["hops"]["phase"]
+        control = plan["hops"]["control"]
+        phase = plan["hops"]["phase"]
+        if control in ("ordered", "previous"):
+            env["MVMC_CUDA_HOPS"] = phase if control == "previous" else "cpu"
+        settings["MVMC_CUDA_HOPS"] = phase
     elif plan.get("cuda_gram"):
         settings["MVMC_CUDA_GRAM"] = "1"
     elif device:
@@ -329,6 +331,21 @@ def engine_files():
             for path in ROOT.glob(pattern)}
 
 
+def match_conditions(descriptions, environments, out, resume):
+    """Compare the actual environments, linked libraries and dependency pins."""
+    left, right = descriptions["base"], descriptions["candidate"]
+    a, b = [environments[x["environment_id"]] for x in (left, right)]
+    differences = sorted(k for k in a if a[k] != b[k])
+    for field in ("linkage", "submodules"):
+        if left[field] != right[field]:
+            differences.append(field)
+    if differences:
+        if not resume:
+            save(out / "mismatch.json", dict(builds=descriptions, environments=environments,
+                                            differences=differences, status="invalid"))
+        raise ValueError("Conditions differ: " + ", ".join(differences))
+
+
 def run(args, out, resume):
     candidate_settings(args.candidate_option)
     plan = recipe(args.version, args.suite)
@@ -357,17 +374,7 @@ def run(args, out, resume):
         descriptions["base"] = stored.build
     require(descriptions["base"]["revision"] == expected, "Wrong reference revision")
     require(descriptions["candidate"]["revision"] == target, "Wrong candidate revision")
-    left, right = descriptions["base"], descriptions["candidate"]
-    a, b = [environments[x["environment_id"]] for x in (left, right)]
-    differences = sorted(k for k in a if a[k] != b[k])
-    for field in ("linkage", "submodules"):
-        if left[field] != right[field]:
-            differences.append(field)
-    if differences:
-        if not resume:
-            save(out / "mismatch.json", dict(builds=descriptions, environments=environments,
-                                            differences=differences, status="invalid"))
-        raise ValueError("Conditions differ: " + ", ".join(differences))
+    match_conditions(descriptions, environments, out, resume)
     engine = engine_files()
     plan.update(reference=args.reference, expected=expected, target=target, builds=descriptions,
                 started=datetime.now(timezone.utc).isoformat(), environments=environments,

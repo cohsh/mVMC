@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from campaign import (configured, engine_files, environment, finish, simulations, solver_command,
-                      stage_solver_input, timed)
+from campaign import (configured, engine_files, environment, finish, match_conditions, simulations,
+                      solver_command, stage_solver_input, timed)
 from history import archived, verify_streams
 from observables import trajectory
 from regression import (HOP_COUNTS, cmake_enabled, cmake_fields, cuda_sr, hop_transfer_fields,
@@ -47,7 +47,8 @@ def selection(size, diagonal, *, gram=None):
         if not fixed:
             plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
         if hasattr(gram, "phase"):
-            plan["hops"] = dict(phase=gram.phase, control=gram.control)
+            previous = getattr(gram, "previous_build", None)
+            plan["hops"] = dict(phase=gram.phase, control="previous" if previous else gram.control)
             suffix = "fixed-hops" if fixed else "hops"
     if size >= 12 or gram:
         case["name"] = case["workload"] = f"hubbard-{size}x{size}-{suffix}"
@@ -61,8 +62,21 @@ def selection(size, diagonal, *, gram=None):
     return plan
 
 
+def hop_build(build):
+    # Compare path-bearing flags locally without embedding them in the report.
+    options = cmake_fields(build, {"MVMC_CUDA_HOPS", "PFAFFIAN_BLOCKED", "MVMC_CUDA_ORDERED",
+                                   "CMAKE_CUDA_COMPILER", "CMAKE_CUDA_ARCHITECTURES",
+                                   "CMAKE_CUDA_FLAGS", "CMAKE_CUDA_FLAGS_RELEASE"})
+    require(cmake_enabled(options.get("MVMC_CUDA_HOPS", "OFF")),
+            "Hop comparison requires MVMC_CUDA_HOPS=ON")
+    require(not cmake_enabled(options.get("PFAFFIAN_BLOCKED", "OFF")),
+            "Use immediate updates for the paired hop comparison")
+    return options
+
+
 def measure(args, out):
     build = args.build.resolve()
+    builds = dict.fromkeys(ARMS, build)
     plan = selection(args.size, args.diagonal,
                      gram=args if hasattr(args, "samples") else None)
     case, = plan["cases"]
@@ -77,11 +91,17 @@ def measure(args, out):
                 ordinal=int(visible) if visible is not None else 0)
     validation = args.action == "cuda-sr-validate"
     if plan.get("hops"):
-        options = cmake_fields(build, {"MVMC_CUDA_HOPS", "PFAFFIAN_BLOCKED"})
-        require(cmake_enabled(options.get("MVMC_CUDA_HOPS", "OFF")),
-                "Hop comparison requires MVMC_CUDA_HOPS=ON")
-        require(not cmake_enabled(options.get("PFAFFIAN_BLOCKED", "OFF")),
-                "Use immediate updates for the paired hop comparison")
+        options = hop_build(build)
+        if args.previous_build:
+            previous = builds["base"] = args.previous_build.resolve()
+            require(previous != build, "Expected two different builds")
+            require(hop_build(previous) == options, "Different CUDA build settings")
+            plan["previous"] = describe_build(previous, environments, system, args.previous_pin,
+                                              cuda=True)
+            match_conditions(dict(base=plan["previous"], candidate=description),
+                             environments, out, args.resume)
+        else:
+            require(not args.previous_pin, "Use --previous-pin with --previous-build")
     if validation:
         options = cmake_fields(build, {"MVMC_CUDA_ORDERED"})
         require(cmake_enabled(options.get("MVMC_CUDA_ORDERED", "OFF")),
@@ -101,11 +121,15 @@ def measure(args, out):
         if validation:
             result = validate_products(build, out, plan, template)
         else:
-            simulations(out, case, template, dict.fromkeys(ARMS, build), plan, journal, {}, None)
+            simulations(out, case, template, builds, plan, journal, {}, None)
             journal.finish()
     require(system == hardware() and
             description == describe_build(build, environments, system, args.pin, cuda=True),
             "Device benchmark conditions changed")
+    if "previous" in plan:
+        require(options == hop_build(build) == hop_build(previous) and
+                plan["previous"] == describe_build(previous, environments, system, args.previous_pin,
+                                                   cuda=True), "Previous GPU control changed")
     if validation:
         checkpoint(out / "plan.json", plan)
         checkpoint(out / "validation.json", result)
@@ -241,7 +265,8 @@ def hop_steps(pair, run, steps):
                 ok[i] = False
             if not native:
                 control = left[phase][i]
-                if control["host"] != control["calls"] or any(
+                expected = backend if run["control"] == "previous" else "host"
+                if control[expected] != control["calls"] or any(
                         row[k] != control[k] for k in ("calls", "terms", "skipped")):
                     ok[i] = False
     return sum(ok)
@@ -307,23 +332,34 @@ def summarize(plan, pairs):
         complete = sum(t.get("device_steps", 0) for t in trials)
         attempts = [step for trial in trials for step in trial.get("steps", [])]
         key = "result"
+    previous = hops and hops["control"] == "previous"
+    gpu_arms = ARMS if previous else ("candidate",)
     if hops:
         complete = completed
-        counters = HOP_COUNTS + hop_transfer_fields(pair[arm]["hops"] for pair in pairs for arm in ARMS)
-        for phase in ("sample", "measure"):
-            rows = [s for pair in scored for s in pair["candidate"]["hops"].get(phase, [])]
-            if rows:
-                totals = {k: sum(r[k] for r in rows) for k in counters}
-                totals["max_workspace_bytes"] = max(r["workspace_bytes"] for r in rows)
-                candidate.setdefault("hops", {})[phase] = totals
+        for arm in gpu_arms:
+            # Older controls may predate transfer counters. Never infer
+            # their traffic or mix schemas within a single build.
+            reports = [p[arm]["hops"] for p in pairs]
+            if not previous:
+                reports.extend(p["base"]["hops"] for p in pairs)
+            counters = HOP_COUNTS + hop_transfer_fields(reports)
+            for phase in ("sample", "measure"):
+                rows = [s for p in scored for s in p[arm]["hops"].get(phase, [])]
+                if rows:
+                    totals = {k: sum(r[k] for r in rows) for k in counters}
+                    totals["max_workspace_bytes"] = max(r["workspace_bytes"] for r in rows)
+                    arms[arm].setdefault("hops", {})[phase] = totals
     base["placement"] = case["placement"]
-    candidate["placement"] = dict(case["placement"], gpu_count=1 if complete else "unknown",
-                                  gpu_assignment=[0] if complete else [])
+    for arm in gpu_arms:
+        arms[arm]["placement"] = dict(case["placement"], gpu_count=1 if complete else "unknown",
+                                      gpu_assignment=[0] if complete else [])
     result = dict(name=case["name"], arms=arms, status="inconclusive", wall_ratio=None,
                   device_steps=complete, expected_steps=len(scored) * steps,
                   reasons=sorted(set(reasons)), convergence="undetermined",
                   input_id=case["inputs"][0]["input_id"], revision=plan["build"]["revision"])
     if hops:
+        if previous:
+            result["previous_revision"] = plan["previous"]["revision"]
         result.update(hops=hops, outcomes=dict(completed=completed, incomplete=len(scored)*steps-completed))
     else:
         residuals = [s["residual"] for s in attempts if s.get(key) == "device"]

@@ -71,7 +71,7 @@ def main():
         device.set_defaults(resume=False, device_trial=True)
         if name in ("cuda-sr-gram", "cuda-hops-bench"):
             device.add_argument("--size", type=int, required=True, choices=(8, 12, 16))
-            device.add_argument("--samples", type=int, required=True, help="Samples per SR step")
+            device.add_argument("--samples", type=int, required=True, help="Samples per SR step or measurement bin")
             device.add_argument("--threads", type=int, required=True, help="OpenMP threads per process")
             device.add_argument("--blas-threads", type=int, required=True, help="Requested BLAS workers")
             device.set_defaults(diagonal=True)
@@ -79,7 +79,12 @@ def main():
                 device.add_argument("--fixed", action="store_true",
                                     help="Measure two bins at fixed parameters with four spin points")
                 device.add_argument("--phase", choices=("sample", "measure", "both"), default="both")
-                device.add_argument("--control", choices=("native", "ordered"), default="native")
+                control = device.add_mutually_exclusive_group()
+                control.add_argument("--control", choices=("native", "ordered"), default="native")
+                control.add_argument("--previous-build", type=Path,
+                                     help="Compare the same GPU phase in an earlier CUDA build")
+                device.add_argument("--previous-pin", type=Path,
+                                    help="Source pin for an archived previous build")
         else:
             device.add_argument("--size", type=int, required=True, choices=(6, 8, 12))
             device.add_argument("--diagonal", action="store_true", help="Use NSRCG=2 on both arms")
