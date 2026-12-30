@@ -31,7 +31,8 @@ typedef struct {
   size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded, downloaded;
 } ChainModel;
 
-enum { ChainStartDeclined = -1, ChainStartReady = 2 };
+enum { ChainStartReady = 2, ChainStartDeclined = -1, ChainRatioDeclined = -2,
+       ChainDecisionDeclined = -3, ChainRefreshDeclined = -4, ChainObservationDeclined = -5 };
 
 enum { ChainSerial = 1, ChainRowUnique, ChainUnique };
 

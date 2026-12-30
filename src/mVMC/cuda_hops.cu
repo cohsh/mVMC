@@ -228,6 +228,19 @@ int cudaChainRelease(ChainDevice *workspace) {
   return ok;
 }
 
+static int replayWalker(int id, const ChainResult *result) {
+  const char *reason = "initial-state";
+  switch (result->complete) {
+    case ChainStartDeclined: reason = "initial-inverse"; break;
+    case ChainRatioDeclined: reason = "proposal-ratio"; break;
+    case ChainDecisionDeclined: reason = "acceptance"; break;
+    case ChainRefreshDeclined: reason = "inverse-refresh"; break;
+    case ChainObservationDeclined: reason = "observation"; break;
+  }
+  fprintf(stderr, "MVMC_CHAIN_REPLAY chain=%d accepted=%d reason=%s\n", id, result->accepted, reason);
+  return 0;
+}
+
 int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspace,
                    ChainStart prepare) {
   host->recovered = 0;
@@ -299,12 +312,12 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
      * a full replay from the host snapshot. */
     for (int i = 0; i < host->count; ++i) {
       if (status[i].complete == (starting ? ChainStartReady : 1)) continue;
-      if (prepared || status[i].complete != ChainStartDeclined) return 0;
+      if (prepared || status[i].complete != ChainStartDeclined) return replayWalker(i, status+i);
       const size_t elements = (size_t)host->n * host->n;
       const size_t bytes = elements * sizeof(double);
       double pf;
-      if (!prepare(host, i, &pf) ||
-          cudaMemcpy(device.inverse + i*elements, host->inverse + i*elements,
+      if (!prepare(host, i, &pf)) return replayWalker(i, status+i);
+      if (cudaMemcpy(device.inverse + i*elements, host->inverse + i*elements,
                      bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
           cudaMemcpy(device.energy + i*(host->samples/host->count), &pf,
                      sizeof(pf), cudaMemcpyHostToDevice) != cudaSuccess) return 0;

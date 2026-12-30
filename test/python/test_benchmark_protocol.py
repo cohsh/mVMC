@@ -268,6 +268,24 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["convergence"], "undetermined")
         self.assertEqual(result["wall_ratio"], 2)
 
+    def test_joint_precision(self):
+        from chain_precision import assess, QUANTITIES
+        targets = dict.fromkeys(QUANTITIES, .1)
+        items = {k: dict(se=.06, within_chain_se=.08) for k in targets}
+        stats = dict(reasons=[], observables=items)
+        measured = assess(stats, targets, 5)
+        self.assertEqual(measured["measured_seconds"], 5)
+        self.assertAlmostEqual(measured["quantities"]["staggered_z2"]["projected_seconds"], 3.2)
+        for key in targets:
+            for source in ("se", "within_chain_se"):
+                for error in (None, .11):
+                    changed = dict(items)
+                    changed[key] = dict(items[key], **{source: error})
+                    held = assess(dict(stats, observables=changed), targets, 5)
+                    self.assertIsNone(held["measured_seconds"])
+                    self.assertEqual(held["status"], "inconclusive")
+        self.assertIsNone(assess(dict(stats, reasons=["drift"]), targets, 5)["measured_seconds"])
+
     def test_chain_energy_target(self):
         from chain_analysis import energy_precision
         policy = recipe("v2", "large")["policy"]

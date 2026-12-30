@@ -70,6 +70,8 @@ def main():
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
     import chain_pilot
+    import chain_precision
+    device_build(chain_precision.add_parser(actions))
     observe = actions.add_parser("chain-checkpoints", help="Test the energy plateau of paired training runs")
     device_build(observe)
     observe.add_argument("cpu", type=Path)
@@ -167,6 +169,10 @@ def main():
     args = parser.parse_args()
     if args.action in ("run", "auto", "chain-pilot") or getattr(args, "device_trial", False):
         toolkit()
+    if args.action == "chain-precision":
+        result = chain_precision.run(args)
+        print(encoded(result))
+        return 0 if result["status"] == "reached" else EXIT["inconclusive"]
     if args.action == "chain-checkpoints":
         from hubbard_sr import validate
         result = validate(args)

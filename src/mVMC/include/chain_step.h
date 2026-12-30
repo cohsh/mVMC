@@ -291,23 +291,31 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
   const double next = repaired ? *repaired :
       chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct, NULL, products);
   if (!isfinite(next)) return -2;
-  const double exponent = chainExponent(m, cfg, occupied[row], dest, field);
   const double draw = p->draw;
-  if (!isfinite(exponent)) return -1;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
-  const MVMCMetropolisDecision decision =
-      realMetropolisDecision(s->logWeight, logNext, exponent, 1.0, draw);
-  if (!decision.valid) return -1;
+  for (;;) {
+    const double exponent = chainExponent(m, cfg, occupied[row], dest, field);
+    if (!isfinite(exponent)) return -1;
+    const MVMCMetropolisDecision decision =
+        realMetropolisDecision(s->logWeight, logNext, exponent, 1.0, draw);
+    if (!decision.valid) return -1;
 #ifdef __CUDACC__
-  /* A device has no extended-precision logl. Defer close decisions to
-   * the host, including cancellation between the two amplitude logs. */
-  if (draw > 0 && isfinite(logNext)) {
-    const double scale = 1 + fabs(s->logWeight) + fabs(logNext) + fabs(exponent);
-    if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale + m->fieldMargin)
-      return -1;
-  }
+    if (draw > 0 && isfinite(logNext)) {
+      const double scale = 1 + fabs(s->logWeight) + fabs(logNext) + fabs(exponent);
+      const double margin = field ? m->fieldMargin : 0.0;
+      if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale + margin) {
+        /* Rebuild only the two affected fields in the original order
+         * and retry the same draw. A close log comparison with the
+         * rebuilt values still requires extended precision on the host. */
+        if (!margin) return -1;
+        field = NULL;
+        continue;
+      }
+    }
 #endif
-  if (!decision.accepted) return 0;
+    if (!decision.accepted) return 0;
+    break;
+  }
   p->logNext = logNext;
   /* Once the fast ratio needed repair, never reuse that update even
    * when the direct value itself is well separated from zero. */
@@ -428,6 +436,11 @@ static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const
   return 1;
 }
 
+static CHAIN_FN inline int chainDecline(ChainResult *result, int reason) {
+  if (!CHAIN_LANE) result->complete = reason;
+  return 0;
+}
+
 static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, double *tile,
                                     double initial) {
   const int n = m->n, per = m->samples / m->count;
@@ -526,7 +539,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
 #ifdef __CUDACC__
       if (action == -2) {
         if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair))
-          return 0;
+          return chainDecline(result, ChainRatioDeclined);
         if (!CHAIN_LANE)
           chosen->action = chainDecision(m, s, occupied, cfg, inverse, cached, chosen, &s->repair.pf, NULL);
         CHAIN_SYNC();
@@ -534,7 +547,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         CHAIN_SYNC();
       }
 #endif
-      if (action < 0) return 0;
+      if (action < 0) return chainDecline(result, ChainDecisionDeclined);
       if (!action) continue;
       changed = 1;
       if (CHAIN_LANE == 0) {
@@ -565,7 +578,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
-      if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result, 0.0)) return 0;
+      if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result, 0.0))
+        return chainDecline(result, ChainRefreshDeclined);
     }
     /* Restore the original summation order before every measurement
      * and keep the same error bound during discarded warmup intervals. */
@@ -575,7 +589,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     if (!cached) chainFields(m, cfg, field, 0);
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
                       green, m->energy + index, &s->repair, scratch, pivots,
-                      m->rows ? NULL : tile, changed)) return 0;
+                      m->rows ? NULL : tile, changed))
+      return chainDecline(result, ChainObservationDeclined);
     if (m->squareSide && !CHAIN_LANE) {
       /* Preserve the weight of every visit. The first visit of each bin
        * always recomputes both counts, including after a host replay. */
