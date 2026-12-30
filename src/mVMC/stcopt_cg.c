@@ -22,6 +22,7 @@ along with this program. If not, see http://www.gnu.org/licenses/.
 
 #include "work_loop.h"
 #include "compensated_sum.h"
+#include "sr_ordered.h"
 
 typedef struct {
   int pooled;
@@ -86,6 +87,13 @@ static void SRInitMoments(const SRActiveSet *set, const SRCGWorkspace *work) {
 #endif
 }
 
+#if defined(MVMC_CUDA_HOPS) && defined(MVMC_CUDA_ORDERED)
+static void chainEnsureColumns(void);
+static int chainParameterGram(const SRActiveSet *set, const double *mean,
+                           double invNorm, const double *scale, double *packed);
+static int chainActiveProduct(const SRActiveSet *set, double *x, double *z);
+#endif
+
 /* Gather either the original columns or the centered, scaled real matrix
  * directly from the stored derivatives. Keep the sample order unchanged. */
 static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
@@ -94,6 +102,9 @@ static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
   const int rows = SRRows();
   const double invNorm = scale ? 1.0 / sqrt(creal(Wc)) : 0.0;
   const int local = scale ? SRGramColumns(1) : NVMCSample;
+#if defined(MVMC_CUDA_HOPS) && defined(MVMC_CUDA_ORDERED)
+  chainEnsureColumns();
+#endif
 #pragma omp parallel for
   for (int j = 0; j < NVMCSample; ++j) {
     const size_t source = (size_t)j * rows;
@@ -106,7 +117,7 @@ static void SRPackColumns(const SRActiveSet *set, const SRCGWorkspace *work,
       const size_t at = block == n ? (size_t)j * n + i :
           ((size_t)(i / block) * local + j) * block + i % block;
       const double value = work->imag ? creal(SROptO_Store[index]) : SROptO_Store_real[index];
-      packed[at] = scale ? (value - sqrtw * work->mean[i]) * invNorm * scale[i] : value;
+      packed[at] = scale ? srCenteredValue(value, sqrtw, work->mean[i], invNorm, scale[i]) : value;
       if (work->imag) {
         const double imag = cimag(SROptO_Store[index]);
         packed[at + (size_t)NVMCSample * block] = scale ? imag * invNorm * scale[i] : imag;
@@ -276,14 +287,18 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
     start = rank * block;
     rows = start >= n ? 0 : (n - start < block ? n - start : block);
   }
-  SRPackColumns(set, work, scale, b, block);
+  int computed = 0;
+#if defined(MVMC_CUDA_HOPS) && defined(MVMC_CUDA_ORDERED)
+  if (!sample && size == 1 && !work->imag)
+    computed = chainParameterGram(set, work->mean, 1.0/sqrt(creal(Wc)), scale, gram);
+#endif
+  if (!computed) SRPackColumns(set, work, scale, b, block);
 #ifdef _mpi_use
   if (exchange)
     MPI_Alltoall(MPI_IN_PLACE, 0, MPI_DOUBLE, b, block * SRGramColumns(1), MPI_DOUBLE, comm);
 #endif
   const int inner = sample ? rows : SRGramColumns(1);
   if (rows) {
-    int computed = 0;
 #ifdef MVMC_CUDA
     const char *mode = sample && size == 1 ? getenv("MVMC_CUDA_GRAM") : NULL;
     const double begin = mode ? timerSeconds() : 0.0;
@@ -359,9 +374,8 @@ static const char *SRSolveGram(const SRActiveSet *set, int sample,
 /* Test the original, uncentered matrix-free operator, including its
  * subtraction of the mean and its actual diagonal shift. Also enforce
  * the requested preconditioned criterion when diagonal scaling is on. */
-static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
-                              double *residual, int unit, int scaled) {
-  SRCGFullProduct(n, work->x, work->r, work, comm);
+static int SRCheckAppliedProduct(int n, const SRCGWorkspace *work,
+                                 double *residual, int unit, int scaled) {
   SRCGSubtractProduct(n, work, 1.0);
   const double threshold = SRCGThreshold(unit ? 1 : n);
   const double norm2 = xdot(n, work->r, work->r);
@@ -385,8 +399,14 @@ static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
   return isfinite(delta) && fabs(delta) < threshold;
 }
 
-/* Always restore the original columns for the residual and any CG retry.
- * A rejected solution never leaves the workspace. */
+static int SRCheckStoredSolve(int n, const SRCGWorkspace *work, MPI_Comm comm,
+                              double *residual, int unit, int scaled) {
+  SRCGFullProduct(n, work->x, work->r, work, comm);
+  return SRCheckAppliedProduct(n, work, residual, unit, scaled);
+}
+
+/* A rejected solution never leaves the workspace. On a failed device
+ * check, restore the original columns for the full host test and retry. */
 static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *work,
                                  MPI_Comm comm, int sample) {
   int size, rank;
@@ -396,11 +416,18 @@ static const char *SRAttemptGram(const SRActiveSet *set, const SRCGWorkspace *wo
   StartTimer(53);
   SRGramReport report = {0};
   const char *reason = SRSolveGram(set, sample, work, comm, size, &report);
-  SRPackColumns(set, work, NULL, work->real, set->count);
+  double residual;
+  int accepted = 0;
+#if defined(MVMC_CUDA_HOPS) && defined(MVMC_CUDA_ORDERED)
+  if (!reason && chainActiveProduct(set, work->x, work->r)) {
+    SRCGFinishProduct(n, work, work->x, work->r);
+    accepted = SRCheckAppliedProduct(n, work, &residual, 0, useDiagScale);
+  }
+#endif
+  if (!accepted) SRPackColumns(set, work, NULL, work->real, set->count);
   StopTimer(53);
   if (reason) return reason;
-  double residual;
-  int accepted = SRCheckStoredSolve(n, work, comm, &residual, 0, useDiagScale);
+  if (!accepted) accepted = SRCheckStoredSolve(n, work, comm, &residual, 0, useDiagScale);
   if (size > 1) MPI_Allreduce(MPI_IN_PLACE, &accepted, 1, MPI_INT, MPI_MIN, comm);
   if (!accepted) return "residual";
   if (rank == 0) {

@@ -147,7 +147,14 @@ class Protocol(BenchmarkCase):
             chain_reports(work, 144)
         log.write_text(row.rstrip() + " host_starts=1 ordered=1\n")
         self.assertEqual(chain_reports(work, 144, trace=False)["steps"][0]["host_starts"], 1)
-        for bad in (row.rstrip() + " host_starts=145 ordered=1\n",
+        extra = "MVMC_CHAIN_SR resident=1 h2d=32 d2h=64\n"
+        pending = row.rstrip() + " host_starts=0 ordered=1 deferred=1\n"
+        log.write_text(pending + extra)
+        step, = chain_reports(work, 144, trace=False)["steps"]
+        self.assertEqual((step["resident"], step["h2d"], step["d2h"]), (1, 132, 114))
+        for bad in (extra + row, row + extra, pending, pending + extra * 2,
+                    pending + extra.replace("h2d=32", "h2d=0"), pending + extra.replace("resident=1", "resident=2"),
+                    row.rstrip() + " host_starts=145 ordered=1\n",
                     row.rstrip() + " host_starts=0 ordered=2\n",
                     row + row, row.replace("accepted=34", "accepted=1990657"),
                     row + "MVMC_SERIES chain=0 seed=101 accepted=1 energy=0\n"):

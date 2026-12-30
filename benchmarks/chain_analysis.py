@@ -66,6 +66,8 @@ def summarize_chains(plan, pairs):
             ordering = case.get("training", {}).get("ordered")
             if ordering and any(step.get("ordered") != int(ordered[arm]) for step in report["steps"]):
                 reasons.append("Incorrect SR summation mode")
+            if arm == "candidate" and any(step.get("resident") == 0 for step in report["steps"]):
+                reasons.append("Incomplete resident SR")
             if ordering == "parameter":
                 solver = pair[arm]["solver"]
                 if solver.get("counts") != {"direct": steps}:
@@ -105,6 +107,8 @@ def summarize_chains(plan, pairs):
                              for key in ("samples", "proposals", "accepted", "refreshes", "h2d", "d2h")}
         if case.get("training"):
             summary["chains"]["host_starts"] = sum(s.get("host_starts", 0) for s in rows)
+        if any("resident" in step for step in rows):
+            summary["chains"]["resident_steps"] = sum(s.get("resident", 0) for s in rows)
         if fixed:
             result.setdefault("precision", {})[arm] = energy_precision(
                 scored[0][arm]["chains"], summary["wall_seconds"], plan["policy"], not result["reasons"], target)

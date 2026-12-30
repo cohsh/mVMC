@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <cuda_runtime.h>
 #include <math.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -239,5 +240,111 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   if (ok && columns)
     ok = cudaMemcpy(host->columns, device.columns, columns,
                     cudaMemcpyDeviceToHost) == cudaSuccess;
+  if (ok && host->deferred) {
+    /* Inverse and proposal scratch have retired. The next step rebuilds
+     * from the labels and stream, so only the final columns remain live. */
+    workspace->columns = device.columns;
+    workspace->scratch = device.inverse;
+    workspace->available = (unsigned char *)device.columns - (unsigned char *)device.inverse;
+    workspace->sent = workspace->returned = 0;
+    workspace->checked = workspace->invalid = 0;
+  }
   return ok;
 }
+
+#ifdef MVMC_CUDA_ORDERED
+#include "include/sr_ordered.h"
+
+int cudaChainRestore(ChainDevice *d, double *columns, size_t bytes) {
+  if (cudaMemcpy(columns, d->columns, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) return 0;
+  d->returned += bytes;
+  return 1;
+}
+
+static __global__ void centerChains(const double *columns, size_t rows, int active,
+    const int *slots, const double *mean, double invNorm, const double *scale, double *packed) {
+  const size_t offset = (size_t)blockIdx.x * rows;
+  for (int k = threadIdx.x; k < active; k += blockDim.x) {
+    const double value = columns[offset + slots[k]];
+    packed[(size_t)blockIdx.x*active+k] =
+        srCenteredValue(value, columns[offset], mean[k], invNorm, scale[k]);
+  }
+}
+
+/* One block forms a 32 by 32 upper-triangular tile. Each thread
+ * accumulates four entries, visiting samples in order within each
+ * 128-column panel. The explicit fused operations and ordered additions
+ * keep the reduction independent of the device block schedule. */
+static __global__ void parameterGram(int n, int samples, const double *b, double *g) {
+  if (blockIdx.x > blockIdx.y) return;
+  __shared__ double left[8][32], right[8][32];
+  const int lane = threadIdx.x, part = threadIdx.y;
+  const int i = 32*blockIdx.x + lane, j = 32*blockIdx.y + lane;
+  double total[4] = {0};
+  for (int start = 0; start < samples; start += SR_ORDERED_LANES) {
+    double panel[4] = {0};
+    for (int base = start; base < samples && base-start < SR_ORDERED_LANES; base += 8) {
+      const int col = base + part;
+      const size_t offset = (size_t)col*n;
+      left[part][lane] = col < samples && i < n ? b[offset+i] : 0.0;
+      right[part][lane] = col < samples && j < n ? b[offset+j] : 0.0;
+      __syncthreads();
+#pragma unroll
+      for (int k = 0; k < 8; ++k) {
+#pragma unroll
+        for (int t = 0; t < 4; ++t)
+          panel[t] = fma(left[k][lane], right[k][part+8*t], panel[t]);
+      }
+      __syncthreads();
+    }
+#pragma unroll
+    for (int t = 0; t < 4; ++t) total[t] += panel[t];
+  }
+  for (int t = 0; t < 4; ++t) {
+    const int col = 32*blockIdx.y + part + 8*t;
+    if (i < n && col < n && i <= col) g[(size_t)col*n+i] = total[t];
+  }
+}
+
+static int chainUpload(ChainDevice *d, void *to, const void *from, size_t bytes) {
+  if (cudaMemcpy(to, from, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return 0;
+  d->sent += bytes;
+  return 1;
+}
+
+int cudaChainGram(ChainDevice *d, int rows, int samples, int active, const int *slots,
+                    const double *mean, double invNorm, const double *scale, double *gram) {
+  const size_t width = (size_t)active*sizeof(double);
+  const size_t indices = (size_t)active*sizeof(int);
+  if (active < 1 || active >= rows || samples > INT_MAX-SR_ORDERED_LANES) return 0;
+  const size_t bytes = width*samples, square = width*active;
+  if (bytes > d->available || square > d->available-bytes) return 0;
+  if (2*width+indices > d->available-bytes) return 0;
+  double *b = d->scratch, *mu = b + (size_t)active*samples, *weight = mu + active;
+  int *index = (int *)(weight + active);
+  if (!chainUpload(d, index, slots, indices) || !chainUpload(d, mu, mean, width) ||
+      !chainUpload(d, weight, scale, width)) return 0;
+  centerChains<<<samples,hopThreads>>>(d->columns, rows, active, index, mu, invNorm, weight, b);
+  if (cudaGetLastError() != cudaSuccess) return 0;
+  /* After centering, the row metadata can be reused for the Gram matrix. */
+  double *g = mu;
+  const unsigned tiles = 1 + (active-1)/32;
+  if (tiles > 65535 || cudaMemsetAsync(g, 0, square) != cudaSuccess) return 0;
+  parameterGram<<<dim3(tiles,tiles),dim3(32,8)>>>(active, samples, b, g);
+  if (cudaGetLastError() != cudaSuccess ||
+      cudaMemcpy(gram, g, square, cudaMemcpyDeviceToHost) != cudaSuccess) return 0;
+  d->returned += square;
+  return 1;
+}
+
+int cudaChainProduct(ChainDevice *d, int rows, int samples, double *x, double *z) {
+  const size_t width = (size_t)rows*sizeof(double);
+  if (2*width + (size_t)samples*sizeof(double) > d->available) return 0;
+  double *in = d->scratch, *out = in + rows, *tmp = out + rows;
+  if (!chainUpload(d, in, x, width)) return 0;
+  if (!cudaSRResidualProduct(rows, samples, d->columns, in, tmp, out) ||
+      cudaMemcpy(z, out, width, cudaMemcpyDeviceToHost) != cudaSuccess) return 0;
+  d->returned += width;
+  return 1;
+}
+#endif

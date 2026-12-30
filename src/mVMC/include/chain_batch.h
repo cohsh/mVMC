@@ -11,7 +11,7 @@ typedef struct { int accepted, refreshes, complete; size_t direct; } ChainResult
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen;
-  int stored, compact, momentCount;
+  int stored, compact, momentCount, deferred;
   int orbitalSchedule, recovered, ordered;
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
@@ -33,6 +33,9 @@ enum { ChainSerial = 1, ChainRowUnique, ChainUnique };
 typedef struct {
   unsigned char *data, *out;
   size_t shared;
+  double *columns, *scratch;
+  size_t available, sent, returned;
+  int checked, invalid;
 } ChainDevice;
 
 /* Inverses are private scratch. Stored SR columns occupy the tail so the
@@ -85,7 +88,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
 }
 
 static inline size_t chainColumnTransfer(const ChainModel *m) {
-  return m->stored ? m->columnBytes : 0;
+  return m->stored && !m->deferred ? m->columnBytes : 0;
 }
 
 static inline size_t chainReductionSize(const ChainModel *m) {
@@ -100,6 +103,12 @@ typedef int (*ChainStart)(const ChainModel *, int, double *);
 int cudaChainBatch(ChainModel *model, unsigned char *buffer, ChainDevice *workspace,
                    ChainStart prepare);
 int cudaChainRelease(ChainDevice *workspace);
+#ifdef MVMC_CUDA_ORDERED
+int cudaChainRestore(ChainDevice *d, double *columns, size_t bytes);
+int cudaChainGram(ChainDevice *d, int rows, int samples, int active, const int *slots,
+                    const double *mean, double invNorm, const double *scale, double *gram);
+int cudaChainProduct(ChainDevice *d, int rows, int samples, double *x, double *z);
+#endif
 #ifdef __cplusplus
 }
 #endif

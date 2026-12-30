@@ -258,7 +258,7 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
         raise AssertionError((stage, label, initial, visits["sample"]))
 
 
-def check_chain_batch(solver, directory, local, no_device):
+def check_chain_batch(solver, directory, local, no_device, ordered):
     # The single-component state has the same analytic energy. Compare
     # four independent runs with the combined estimator on identical draws.
     histories = {}
@@ -349,6 +349,24 @@ def check_chain_batch(solver, directory, local, no_device):
                     np.testing.assert_allclose(check_observables(w, local), mean, rtol=0,
                                                atol=dimer.IDENTITY_TOLERANCE)
             check_records(outputs, files)
+
+    if ordered and not no_device:
+        # The residual uses the raw columns after the centered product.
+        # Force a lost column transfer to exercise full same-stream replay.
+        outputs = []
+        for label, backend, resident in (("host", "cpu", None), ("gram", "cuda", 1),
+                                         ("replay", "cuda", 0)):
+            options = dict(MVMC_SR_SOLVER="direct")
+            if label == "replay":
+                options["MVMC_TEST_CHAIN_SR_REPLAY"] = "1"
+            with patch.dict(os.environ, **options):
+                work = solve("parameter-" + label, count=8, samples=16, sr=True,
+                             cg=2, store=1, backend=backend)
+            step, = chain_reports(work, 8)["steps"]
+            if step.get("resident") != resident:
+                raise AssertionError((label, step))
+            outputs.append(work / "output")
+        check_records(outputs, ["zvo_out_001.dat", "zvo_var_001.dat", "zqp_opt.dat"])
 
     # The cardinality alone cannot identify a complete ordered matrix.
     # A duplicate label also has to retain its own output slot.
@@ -468,7 +486,8 @@ def exercise(build, directory, *, cuda=False, no_device=False):
         if cmake_enabled(settings.get("MVMC_CUDA_HOPS", "OFF")):
             blocked = cmake_enabled(settings.get("PFAFFIAN_BLOCKED", "OFF"))
             if not blocked:
-                check_chain_batch(solver, directory, local, no_device)
+                check_chain_batch(solver, directory, local, no_device,
+                                  cmake_enabled(settings.get("MVMC_CUDA_ORDERED", "OFF")))
             for label, pair in cases.items():
                 check_cuda_hops(solver, directory, label, pair, local, procs,
                                 no_device=no_device, blocked=blocked)

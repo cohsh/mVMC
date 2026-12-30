@@ -261,7 +261,7 @@ def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
     for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
                 "MVMC_CHAINS", "MVMC_CHAIN_TRACE", "MVMC_CHAIN_BACKEND",
-                "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
+                "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_TEST_CHAIN_SR_REPLAY", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 
@@ -389,7 +389,9 @@ def _counters(match):
 
 _CHAIN_RECORD = re.compile(r"MVMC_CHAINS backend=(cpu|cuda|fallback)" + _counter_fields(
     ("chains", "samples", "warmup", "proposals", "accepted", "refreshes", "green", "sr_rows",
-     "h2d", "d2h")) + "(?:" + _counter_fields(("host_starts", "ordered")) + ")?")
+     "h2d", "d2h")) + "(?:" + _counter_fields(("host_starts", "ordered")) +
+    "(?:" + _counter_fields(("deferred",)) + ")?)?")
+_CHAIN_SR = re.compile(r"MVMC_CHAIN_SR" + _counter_fields(("resident", "h2d", "d2h")))
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
 
 
@@ -407,14 +409,27 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
     energy = [[] for _ in seeds]
     reports = []
     with (work / "run.log").open() as log:
-        records = (line.rstrip() for line in log if line.startswith(("MVMC_CHAINS", "MVMC_SERIES")))
+        records = (line.rstrip() for line in log if line.startswith(("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR")))
         for line in records:
+            transfer = _CHAIN_SR.fullmatch(line)
+            if transfer:
+                sr = _counters(transfer)
+                if (not reports or reports[-1]["backend"] != "cuda" or
+                        not reports[-1].get("deferred") or "resident" in reports[-1] or
+                        sr["resident"] not in (0, 1) or
+                        (sr["resident"] and not min(sr["h2d"], sr["d2h"]))):
+                    raise ValueError("Invalid resident SR report")
+                reports[-1]["resident"] = sr["resident"]
+                for direction in ("h2d", "d2h"):
+                    reports[-1][direction] += sr[direction]
+                continue
             match = _CHAIN_RECORD.fullmatch(line)
             if not match or len(reports) >= steps:
                 raise ValueError("Malformed or unexpected chain report")
             row = _counters(match)
             if (row.get("host_starts", 0) > (count if match[1] == "cuda" else 0) or
-                    row.get("ordered", 0) > int(bool(row["sr_rows"]))):
+                    row.get("ordered", 0) > int(bool(row["sr_rows"])) or
+                    row.get("deferred", 0) > int(match[1] == "cuda" and bool(row["sr_rows"]))):
                 raise ValueError("Invalid walker initialization or summation mode")
             proposals = (samples + count * warmup) * interval * sites
             resident = (reports and reports[-1]["backend"] == "cuda" and
@@ -446,7 +461,7 @@ def chain_reports(work, count, *, series_tool=None, trace=True):
                 raise ValueError("Inconsistent chain acceptance total")
             reports.append(dict(row, backend=match[1], accepted_by_chain=accepted))
             warmup = 1
-    if len(reports) != steps:
+    if len(reports) != steps or any(s.get("deferred") and "resident" not in s for s in reports):
         raise ValueError("Incomplete chain history")
     result = dict(seeds=seeds, steps=reports)
     if trace:

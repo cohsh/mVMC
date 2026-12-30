@@ -213,11 +213,11 @@ static void commitChains(const ChainModel *m, const char *backend) {
   const int gpu = strcmp(backend, "cuda") == 0;
   fprintf(stderr, "MVMC_CHAINS backend=%s chains=%d samples=%d warmup=%d proposals=%d "
           "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu "
-          "host_starts=%d ordered=%d\n",
+          "host_starts=%d ordered=%d deferred=%d\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
           m->ng+m->nd, m->rows, gpu ? m->uploaded : 0,
           gpu ? (1 + (size_t)(m->recovered != 0)) * (m->outputEnd - m->outputStart)
-                + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0, m->ordered);
+                + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0, m->ordered, gpu && m->deferred);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
@@ -232,12 +232,102 @@ static void commitChains(const ChainModel *m, const char *backend) {
 
 static unsigned char *chainBuffer;
 static ChainDevice chainDevice;
+static ChainModel *chainPending;
+
+#if defined(MVMC_CUDA_ORDERED)
+/* During a direct parameter-space solve the output mirror owns the
+ * new walker cursors. Keep the previous host snapshot until the active
+ * matrix and the uncentered residual have both been consumed. */
+static int chainParameterGram(const SRActiveSet *set, const double *mean,
+                           double invNorm, const double *scale, double *gram) {
+  ChainModel *m = chainPending;
+  if (!m || !m->deferred) return 0;
+  const int n = set->count;
+  if (scale && n > 0 && n < m->rows) {
+    int *slots = m->pivots;
+    if (n <= (size_t)m->count * m->n) {
+      int i = 0;
+      for (; i < n; ++i) {
+        slots[i] = SRDirectRow(set->slots[i]*set->stride);
+        if (slots[i] < 1 || slots[i] >= m->rows) break;
+      }
+      if (i == n && cudaChainGram(&chainDevice, m->rows, m->samples, n, slots,
+                                    mean, invNorm, scale, gram)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Only accept a replay that restores the committed stream, labels
+ * and every unnormalized moment. Padding and backend-specific work
+ * counters are not part of the physical checkpoint. */
+static int chainReplayMatches(const ChainModel *m) {
+  const unsigned char *begin = chainBuffer + m->outputStart;
+  const unsigned char *snapshot = chainDevice.out;
+  const ChainResult *saved = (const ChainResult *)(snapshot +
+      ((unsigned char *)m->result - begin));
+  for (int c = 0; c < m->count; ++c) {
+    if (saved[c].accepted != m->result[c].accepted ||
+        saved[c].refreshes != m->result[c].refreshes) return 0;
+  }
+  const size_t start = (unsigned char *)m->energy - begin;
+  return !memcmp(begin, snapshot, m->inputs - m->outputStart) &&
+         !memcmp(begin + start, snapshot + start, m->outputEnd - m->outputStart - start);
+}
+
+static void chainEnsureColumns(void) {
+  ChainModel *m = chainPending;
+  if (!m || !m->deferred) return;
+  int replay = 0;
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  replay = getenv("MVMC_TEST_CHAIN_SR_REPLAY") != NULL;
+#endif
+  if (replay || !cudaChainRestore(&chainDevice, m->columns, m->columnBytes)) {
+    if (!hostChainBatch(m) || !chainReplayMatches(m))
+      chainError("inconsistent SR column recovery");
+    chainDevice.invalid = 1;
+  }
+  m->deferred = 0;
+}
+
+static int chainActiveProduct(const SRActiveSet *set, double *x, double *z) {
+  ChainModel *m = chainPending;
+  if (!m || !m->deferred) return 0;
+  /* Inactive coordinates are zero. Apply the original full matrix,
+   * independent of both the centered matrix and the Gram factor. */
+  const size_t rows = m->rows;
+  if (rows > (size_t)m->n*m->n*m->count/2) return 0;
+  double *in = m->scratch, *out = in + rows;
+  memset(in, 0, rows*sizeof(double));
+  for (int i = 0; i < set->count; ++i) in[m->pivots[i]] = x[i];
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  if (getenv("MVMC_TEST_CHAIN_SR_REPLAY")) return 0;
+#endif
+  if (!cudaChainProduct(&chainDevice, m->rows, m->samples, in, out)) return 0;
+  chainDevice.checked = 1;
+  for (int i = 0; i < set->count; ++i) z[i] = out[m->pivots[i]];
+  return 1;
+}
+#endif
 
 static void releaseChainBuffers(void) {
   if (!chainBuffer) return;
+  chainPending = NULL;
   free(chainBuffer);
   chainBuffer = NULL;
   if (!cudaChainRelease(&chainDevice)) chainError("device workspace release failed");
+}
+
+static void finishChainSR(int last) {
+  ChainModel *m = chainPending;
+  if (!m) return;
+  memcpy(chainBuffer + m->outputStart, chainDevice.out, m->inputs - m->outputStart);
+  fprintf(stderr, "MVMC_CHAIN_SR resident=%d h2d=%zu d2h=%zu\n",
+          m->deferred && chainDevice.checked, chainDevice.sent, chainDevice.returned);
+  if (chainDevice.invalid && !cudaChainRelease(&chainDevice))
+    chainError("device release after SR recovery failed");
+  chainPending = NULL;
+  if (last) releaseChainBuffers();
 }
 
 /* Bins and SR iterations retain particle labels and the complete SFMT
@@ -310,13 +400,18 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
   m.warmup = warmup;
   if (!step || sr) chainOperators(&m);
   if (!step) initializeChains(&m, comm);
+#if defined(MVMC_CUDA_ORDERED) && !defined(_DEBUG_DUMP_SROPTO_STORE) && !defined(_DEBUG_STCOPT_CG_PRINT_SMAT)
+  m.deferred = gpu && m.compact && NSRCG && !RescaleSmat && srChoice == SR_DIRECT;
+#endif
   int device = gpu && cudaChainBatch(&m, chainBuffer, &chainDevice, chainPrepareStart);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   /* Exercise rollback after the device has advanced every stream. */
   if (step == 1 && getenv("MVMC_TEST_HOP_FAILURE")) device = 0;
 #endif
   if (device) {
-    memcpy(chainBuffer + m.outputStart, chainDevice.out, m.outputEnd - m.outputStart);
+    const size_t begin = m.deferred ? m.inputs : m.outputStart;
+    memcpy(chainBuffer + begin, chainDevice.out + (begin-m.outputStart), m.outputEnd-begin);
+    if (m.deferred) chainPending = &m;
   } else {
     /* A failed batch invalidates the device copy, including its cursors.
      * Replay every chain from the last committed host snapshot. */
@@ -326,7 +421,7 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
   StopTimer(3);
   StartTimer(4);
   commitChains(&m, device ? "cuda" : gpu ? "fallback" : "cpu");
-  if (step+1 == (sr ? NSROptItrStep : NDataQtySmp)) releaseChainBuffers();
+  if (!chainPending && step+1 == (sr ? NSROptItrStep : NDataQtySmp)) releaseChainBuffers();
   StopTimer(4);
 }
 #endif

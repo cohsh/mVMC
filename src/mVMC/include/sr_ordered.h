@@ -12,6 +12,11 @@
 #define SR_ORDERED_HD
 #endif
 
+static inline SR_ORDERED_HD double srCenteredValue(double value, double sqrtw, double mean,
+                                                   double invNorm, double scale) {
+  return (value - sqrtw * mean) * invNorm * scale;
+}
+
 /* The lane count is part of the arithmetic order. Each column has one
  * partial sum per row residue class, followed by a fixed binary tree.
  * One CPU worker visits every lane. A CUDA block assigns one per thread. */
@@ -21,14 +26,14 @@ static inline SR_ORDERED_HD size_t srOrderedCount(size_t left) {
   return left < SR_ORDERED_LANES ? left : SR_ORDERED_LANES;
 }
 
-static inline SR_ORDERED_HD void srOrderedColumn(size_t n, const double *column,
+static inline SR_ORDERED_HD void srOrderedDot(size_t n, const double *column, size_t stride,
                                                 const double *x, double *y,
                                                 double *sums, size_t lane, size_t step) {
   for (size_t k = lane; k < SR_ORDERED_LANES; k += step) sums[k] = 0.0;
   for (size_t start = 0; start < n; start += SR_ORDERED_LANES) {
     const size_t count = srOrderedCount(n - start);
     for (size_t k = lane; k < count; k += step)
-      sums[k] = fma(column[start + k], x[start + k], sums[k]);
+      sums[k] = fma(column[(start + k)*stride], x[start + k], sums[k]);
   }
   for (size_t width = SR_ORDERED_LANES / 2; width; width /= 2) {
 #ifdef __CUDA_ARCH__
@@ -37,6 +42,12 @@ static inline SR_ORDERED_HD void srOrderedColumn(size_t n, const double *column,
     for (size_t k = lane; k < width; k += step) sums[k] += sums[k + width];
   }
   if (!lane) *y = sums[0];
+}
+
+static inline SR_ORDERED_HD void srOrderedColumn(size_t n, const double *column,
+                                               const double *x, double *y,
+                                               double *sums, size_t lane, size_t step) {
+  srOrderedDot(n, column, 1, x, y, sums, lane, step);
 }
 
 /* Adjacent output rows are independent. Visit columns in ascending order
@@ -68,6 +79,12 @@ static inline void srOrderedProduct(int n, int m, const double *a, const double 
   for (size_t i = 0; i < (size_t)n; i += SR_ORDERED_LANES)
     srOrderedRows(n, m, a + i, y, z + i, accumulate, srOrderedCount(n - i), sums);
 }
+
+#ifdef __cplusplus
+extern "C"
+#endif
+int cudaSRResidualProduct(int n, int m, const double *a, const double *x,
+                          double *y, double *z);
 
 #ifdef __cplusplus
 extern "C"

@@ -82,10 +82,19 @@ static double SRCGMaxDelta(int n, const double *a, const double *b) {
 }
 #endif
 
+static void SRCGFinishProduct(int n, const SRCGWorkspace *work, double *x, double *z) {
+  const double invW = 1.0 / Wc;
+  const double coef = xdot(n, work->mean, x);
+  MVMC_WORK_LOOP(NThread > 1, i, n, "omp parallel for",
+    z[i] = invW*z[i] - coef*work->mean[i];
+    z[i] += SRDiagonalShift(work->diagonal[i]) * x[i];
+  );
+}
+
 static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *work,
                             SRCGProduct plan) {
   const int inc = 1;
-  const double one = 1.0, zero = 0.0, invW = 1.0 / Wc;
+  const double one = 1.0, zero = 0.0;
   double *local = plan.distributed ? work->partialSum : z;
   if (plan.distributed) MPI_Bcast(x, n, MPI_DOUBLE, 0, plan.comm);
 
@@ -126,11 +135,7 @@ static int SRCGApplyProduct(int n, double *x, double *z, const SRCGWorkspace *wo
     SafeMpiAllReduce(local, z, n, plan.comm);
   }
 
-  const double coef = xdot(n, work->mean, x);
-  MVMC_WORK_LOOP(NThread > 1, i, n, "omp parallel for",
-    z[i] = invW*z[i] - coef*work->mean[i];
-    z[i] += SRDiagonalShift(work->diagonal[i]) * x[i];
-  );
+  SRCGFinishProduct(n, work, x, z);
   StopTimer(53);
 #ifdef MVMC_CUDA
   /* Probe the same first search direction before either CG trajectory

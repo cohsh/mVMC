@@ -1410,7 +1410,9 @@ int VMCParaOpt(MPI_Comm comm_parent, MPI_Comm comm_child1, MPI_Comm comm_child2)
     }else{
       info = StochasticOpt(comm_parent);
     }
-    //info = StochasticOptDiag(comm_parent);
+#ifdef MVMC_CUDA_HOPS
+    finishChainSR(step+1 == NSROptItrStep);
+#endif
     StopTimer(5);
 
 #ifdef _DEBUG_DUMP_PARA
