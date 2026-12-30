@@ -373,6 +373,49 @@ def cuda_sr(work):
                               if entry["result"] not in ("stored", "inactive")]), steps=records)
 
 
+HOP_COUNTS = ("calls", "device", "host", "fallback", "skipped", "terms")
+_HOP_TRANSFERS = ("inverse_uploads", "inverse_bytes", "reuses", "h2d_calls", "h2d_bytes",
+                  "d2h_calls", "d2h_bytes", "blocking_copies")
+
+
+def _hop_fields(names):
+    return "".join(rf" {name}=(?P<{name}>\d+)" for name in names)
+
+
+_HOP_RECORD = re.compile(r"MVMC_CUDA_HOPS phase=(sample|measure)" +
+                         _hop_fields(HOP_COUNTS + ("workspace_bytes",)) +
+                         "(?:" + _hop_fields(_HOP_TRANSFERS) + ")?")
+
+
+def hop_transfer_fields(reports):
+    """Allow legacy reports, but never silently sum partial transfer data."""
+    fields = None
+    for report in reports:
+        for phase in ("sample", "measure"):
+            for row in report.get(phase, ()):
+                present = tuple(k for k in _HOP_TRANSFERS if k in row)
+                if (present and present != _HOP_TRANSFERS) or (fields is not None and fields != present):
+                    raise ValueError("Incomplete or mixed CUDA hop transfer records")
+                fields = present
+                if not fields:
+                    continue
+                uploads, size, reuse, sent, outgoing, received, incoming, blocking = (
+                    row[k] for k in fields)
+                # A failed call may have enqueued an upload or returned a
+                # product that the host rejected before committing the move.
+                attempts = uploads + reuse
+                if (sent != uploads or blocking != received or
+                        not row["device"] <= received <= attempts <= row["calls"] + row["skipped"] or
+                        (reuse and (reuse >= received or not uploads or phase != "sample")) or
+                        (row["host"] and attempts) or
+                        not uploads * 8 <= size <= uploads * row["workspace_bytes"] or
+                        (uploads and size % (8 * uploads)) or outgoing < size or
+                        (not sent and outgoing) or incoming < received * 8 or
+                        (not received and incoming) or incoming % 8):
+                    raise ValueError("Inconsistent CUDA hop transfers")
+    return fields or ()
+
+
 def cuda_hops(work):
     """Match completed single-hop products to the requested bins or updates."""
     phases = {"sample": [], "measure": []}
@@ -380,19 +423,18 @@ def cuda_hops(work):
         for line in log:
             if not line.startswith("MVMC_CUDA_HOPS"):
                 continue
-            match = re.fullmatch(
-                r"MVMC_CUDA_HOPS phase=(sample|measure) calls=(\d+) device=(\d+) host=(\d+) "
-                r"fallback=(\d+) skipped=(\d+) terms=(\d+) workspace_bytes=(\d+)", line.strip())
+            match = _HOP_RECORD.fullmatch(line.strip())
             if not match:
                 raise ValueError("Malformed CUDA hop record")
             phase = match[1]
-            calls, device, host, fallback, skipped, terms, memory = map(int, match.groups()[1:])
+            row = {k: int(v) for k, v in match.groupdict().items() if v is not None}
+            calls, device, host, fallback, _, terms = (row[k] for k in HOP_COUNTS)
+            memory = row["workspace_bytes"]
             if (calls != device + host + fallback or terms < calls or
                     (not calls and terms) or (phase == "sample" and calls != terms) or
                     (device and not memory) or (host and (memory or fallback or device))):
                 raise ValueError("Inconsistent CUDA hop counts")
-            phases[phase].append(dict(calls=calls, device=device, host=host, fallback=fallback,
-                                      skipped=skipped, terms=terms, workspace_bytes=memory))
+            phases[phase].append(row)
     if not any(phases.values()):
         return dict(mode="unreported")
     params = modpara_values(work / "modpara.def")
@@ -400,6 +442,7 @@ def cuda_hops(work):
     if any(len(rows) != steps for rows in phases.values()) or any(
             r["calls"] + r["skipped"] != int(params["NVMCSample"]) for r in phases["measure"]):
         raise ValueError("Incomplete or excessive CUDA hop history")
+    hop_transfer_fields([phases])
     return dict(mode="MVMC_CUDA_HOPS", **phases)
 
 

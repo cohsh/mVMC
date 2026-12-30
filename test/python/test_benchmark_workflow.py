@@ -106,7 +106,25 @@ class Workflow(BenchmarkCase):
         measure = update.replace("sample", "measure").replace("skipped=3 terms=7", "skipped=1 terms=21")
         log.write_text(measure + update)
         self.assertEqual(cuda_hops(work)["measure"][0]["terms"], 21)
+        sample = (update.rstrip() + " inverse_uploads=2 inverse_bytes=256 reuses=5 h2d_calls=2 "
+                  "h2d_bytes=288 d2h_calls=7 d2h_bytes=224 blocking_copies=7\n")
+        batch = (measure.rstrip() + " inverse_uploads=7 inverse_bytes=896 reuses=0 h2d_calls=7 "
+                 "h2d_bytes=1176 d2h_calls=7 d2h_bytes=168 blocking_copies=7\n")
+        log.write_text(sample + batch)
+        self.assertEqual(cuda_hops(work)["sample"][0]["reuses"], 5)
+        failed = sample.replace("device=7", "device=6").replace("fallback=0", "fallback=1")
+        failed = failed.replace("calls=7 d2h_bytes=224 blocking_copies=7",
+                                "calls=6 d2h_bytes=192 blocking_copies=6")
+        log.write_text(failed + batch)
+        self.assertEqual(cuda_hops(work)["sample"][0]["d2h_calls"], 6)
         for invalid in (update, update + update, update + measure * 2,
+                        sample + measure, update + batch,
+                        sample.replace(" blocking_copies=7", "") + batch,
+                        sample.replace("reuses=5", "reuses=4") + batch,
+                        sample.replace("h2d_calls=2", "h2d_calls=1") + batch,
+                        sample.replace("h2d_bytes=288", "h2d_bytes=8") + batch,
+                        sample.replace("blocking_copies=7", "blocking_copies=1") + batch,
+                        sample + sample.replace("sample", "measure").replace("skipped=3", "skipped=1"),
                         (update + measure).replace("calls=7", "calls=6"),
                         (update + measure).replace("terms=7", "terms=8"),
                         (update + measure).replace("skipped=1", "skipped=2"),

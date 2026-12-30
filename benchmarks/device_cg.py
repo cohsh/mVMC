@@ -9,7 +9,8 @@ from campaign import (configured, engine_files, environment, finish, simulations
                       stage_solver_input, timed)
 from history import archived, verify_streams
 from observables import trajectory
-from regression import cmake_enabled, cmake_fields, cuda_sr, measurement_steps_key, sha256_file, sr_solvers
+from regression import (HOP_COUNTS, cmake_enabled, cmake_fields, cuda_sr, hop_transfer_fields,
+                        measurement_steps_key, sha256_file, sr_solvers)
 from check_input import check
 from environment import hardware, placement
 from provenance import describe_build, digest, require
@@ -308,11 +309,11 @@ def summarize(plan, pairs):
         key = "result"
     if hops:
         complete = completed
+        counters = HOP_COUNTS + hop_transfer_fields(pair[arm]["hops"] for pair in pairs for arm in ARMS)
         for phase in ("sample", "measure"):
             rows = [s for pair in scored for s in pair["candidate"]["hops"].get(phase, [])]
             if rows:
-                totals = {k: sum(r[k] for r in rows)
-                          for k in ("calls", "device", "host", "fallback", "skipped", "terms")}
+                totals = {k: sum(r[k] for r in rows) for k in counters}
                 totals["max_workspace_bytes"] = max(r["workspace_bytes"] for r in rows)
                 candidate.setdefault("hops", {})[phase] = totals
     base["placement"] = case["placement"]

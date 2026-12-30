@@ -160,6 +160,20 @@ class Protocol(BenchmarkCase):
             pair["candidate"].update(hops=gpu, counters_id="same")
         result = summarize(plan, pairs)
         self.assertEqual((result["wall_ratio"], result["device_steps"]), (2, 12))
+        self.assertNotIn("reuses", result["arms"]["candidate"]["hops"]["sample"])
+        for pair in pairs:
+            for phase, uploads in (("sample", 1), ("measure", 3)):
+                for row in pair["candidate"]["hops"][phase]:
+                    row.update(inverse_uploads=uploads, inverse_bytes=32 * uploads,
+                               reuses=3 - uploads, h2d_calls=uploads, h2d_bytes=48 * uploads,
+                               d2h_calls=3, d2h_bytes=48, blocking_copies=3)
+        totals = summarize(plan, pairs)["arms"]["candidate"]["hops"]
+        self.assertEqual(totals["sample"]["reuses"], 24)
+        self.assertEqual(totals["measure"]["inverse_bytes"], 12 * 3 * 32)
+        old = record("both")["hops"]["sample"][0]
+        with patch.dict(pairs[0]["candidate"]["hops"]["sample"][0], old, clear=True):
+            with self.assertRaisesRegex(ValueError, "mixed CUDA hop transfer"):
+                summarize(plan, pairs)
         pairs[0]["candidate"]["counters_id"] = "changed"
         self.assertIsNone(summarize(plan, pairs)["wall_ratio"])
 
