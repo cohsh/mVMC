@@ -23,7 +23,7 @@ def _split_rhat(values):
 
 
 def _drift(chains):
-    """Describe multiplicity without overriding any individual warning."""
+    """Screen for shared drift while retaining every individual warning."""
     flagged = [c["seed"] for c in chains if c["equilibration"] == "possible drift"]
     shifts = [abs(c["half_shift_in_se"]) for c in chains if "half_shift_in_se" in c]
     largest = max(shifts, default=None)
@@ -32,7 +32,22 @@ def _drift(chains):
     reference = None
     if len(shifts) == len(chains):
         reference = min(1.0, len(shifts) * math.erfc(largest / math.sqrt(2)))
+
+    # Pair the halves of each walker before estimating scatter across seeds.
+    # An identical nonzero shift has no estimable standardized displacement.
+    average = se = standardized = common = None
+    if all("late_minus_early" in c for c in chains):
+        paired = replica_statistics([c["late_minus_early"] for c in chains],
+                                    [c["seed"] for c in chains])
+        average, se = paired["mean"], paired["se"]
+        if se:
+            standardized = average / se
+            common = abs(average) > 3 * se
+        elif paired["n"] > 1 and paired["minimum"] == paired["maximum"]:
+            common = average != 0
     return dict(drift_seeds=flagged, tested_chains=len(shifts),
+                mean_half_shift=average, half_shift_se=se,
+                mean_half_shift_in_se=standardized, common_drift=common,
                 largest_abs_half_shift_in_se=largest,
                 gaussian_bonferroni_reference=reference)
 
@@ -75,6 +90,11 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
         reasons.append("Split R-hat unavailable")
     elif rhat > limit:
         reasons.append("Split R-hat exceeds the specified limit")
+    diagnostic = _drift(chains)
+    if diagnostic["common_drift"]:
+        reasons.append("Identical nonzero half-to-half shifts across chains"
+                       if diagnostic["half_shift_se"] is None else
+                       "Mean half-to-half shift exceeds three SE across chains")
 
     tau = ess = None
     if not reasons:
@@ -86,7 +106,7 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
                 mean=stats["mean"], se=None if reasons else between,
                 between_chain_se=between, within_chain_se=stats.get("within_chain_se"),
                 tau_int_median=tau, effective_samples=ess, split_rhat=rhat,
-                diagnostic=_drift(chains), per_chain=chains)
+                diagnostic=diagnostic, per_chain=chains)
 
 
 def diagnose_ensemble(observables, seeds, series_tool, *, discard=0, lag_unit="sample",

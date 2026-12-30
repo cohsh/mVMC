@@ -27,6 +27,8 @@ def main(estimator):
     assert report["status"] == "estimated" and report["visits_per_chain"] == 64
     energy = report["observables"]["energy"]
     assert energy["mean"] == 0 and energy["diagnostic"]["drift_seeds"] == []
+    assert energy["diagnostic"]["mean_half_shift"] == 0
+    assert energy["diagnostic"]["common_drift"] is False
     assert math.isclose(energy["se"], offsets.std(ddof=1) / 2)
     assert math.isclose(energy["within_chain_se"]**2, (65 / 32) / 63 / 4)
     assert math.isclose(energy["tau_int_median"], 65 / 64)
@@ -75,6 +77,29 @@ def main(estimator):
     warning = suspect["per_chain"][1]
     assert warning["seed"] == seeds[1] and warning["half_shift_in_se"] < -3
     assert warning["equilibration"] == "possible drift" and warning["reasons"]
+
+    # Each shift is small compared with the uncertainty of one walker.
+    def weak_shifts(steps):
+        traces = stationary.copy()
+        traces[:, 32:] += np.array(steps)[:, None] / 32
+        item = inspect(traces)
+        assert all(c["status"] == "estimated" for c in item["per_chain"])
+        assert item["diagnostic"]["drift_seeds"] == [] and item["split_rhat"] <= 1.01
+        return item
+
+    shared = weak_shifts([-2, -3, -3, -4])
+    diagnostic = shared["diagnostic"]
+    assert shared["status"] == "inconclusive" and shared["se"] is None
+    assert len(shared["reasons"]) == 1 and diagnostic["common_drift"]
+    assert diagnostic["mean_half_shift"] == -3 / 32
+    assert math.isclose(diagnostic["half_shift_se"], math.sqrt(2 / 3) / 64)
+    assert math.isclose(diagnostic["mean_half_shift_in_se"], -3 * math.sqrt(6))
+    identical = weak_shifts([1, 1, 1, 1])
+    assert identical["status"] == "inconclusive" and identical["diagnostic"]["common_drift"]
+    assert identical["diagnostic"]["mean_half_shift_in_se"] is None
+    boundary = weak_shifts([1, 1, 1, 3])
+    assert boundary["diagnostic"]["mean_half_shift_in_se"] == 3
+    assert boundary["status"] == "estimated"
 
     trapped = stationary.copy()
     trapped[0] += 10

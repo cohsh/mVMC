@@ -139,6 +139,68 @@ typedef struct {
 } ChainRepair;
 
 #ifdef __CUDACC__
+/* For a replacement row b of the occupied skew matrix A, the signed
+ * Pfaffian ratio is (b A^-1)[row]. For any approximate inverse X let
+ * R = I - A X. If rho = ||R||_1 < 1, then
+ * |ratio| <= |(b X)[row]| + max |b X| rho / (1 - rho).
+ * Directed rounding encloses every dot product. This rare check can
+ * certify a rejection after a declined determinant, never an acceptance.
+ * It cannot stand in for an observable or modify the sampled inverse. */
+static __device__ __noinline__ int chainCertainRejection(const ChainModel *m,
+    const int *occupied, const int *cfg, const double *inverse, HopTarget move,
+    double draw, double *scratch) {
+  const int n = m->n, j = CHAIN_LANE;
+  if (draw <= 0 || n > CHAIN_WIDTH) return 0;
+  const size_t stride = 2*m->sites;
+  if (m->slater[(size_t)move.dest*stride+move.dest] != 0 ||
+      (m->nj && !m->fieldMargin)) return 0;
+  int valid = 1;
+  if (j < n) {
+    const double *x = inverse + (size_t)j*n;
+    double norm = 0;
+    /* Use column j of X = -transpose(inverse). The certificate does
+     * not assume that the stored inverse is exactly skew. */
+    for (int i = 0; i <= n; ++i) {
+      const int u = i == n ? move.dest : occupied[i];
+      const double *a = m->slater + (size_t)u*stride;
+      double lo = -(double)(i == j), hi = lo;
+      for (int k = 0; k < n; ++k) {
+        const int v = occupied[k];
+        const double value = a[v];
+        valid &= isfinite(value) && value == -m->slater[(size_t)v*stride+u];
+        lo = __fma_rd(value, -x[k], lo);
+        hi = __fma_ru(value, -x[k], hi);
+      }
+      valid &= isfinite(lo) && isfinite(hi);
+      const double magnitude = fmax(fabs(lo), fabs(hi));
+      if (i == n) scratch[n+j] = magnitude;
+      else norm = __dadd_ru(norm, magnitude);
+    }
+    scratch[j] = norm;
+  }
+  if (!CHAIN_ALL(valid)) return 0;
+  int reject = 1;
+  if (!j) {
+    double rho = 0, peak = 0;
+    for (int k = 0; k < n; ++k) {
+      rho = fmax(rho, scratch[k]);
+      peak = fmax(peak, scratch[n+k]);
+    }
+    const double exponent = __dadd_ru(chainExponent(m, cfg, occupied[move.row], move.dest, NULL),
+                                      m->fieldMargin);
+    reject = 0;
+    if (rho < 1.0 && isfinite(exponent) && exponent < 128.0) {
+      const double error = __ddiv_ru(__dmul_ru(peak, rho), __dsub_rd(1.0, rho));
+      const double upper = __dadd_ru(scratch[n+move.row], error);
+      /* exp(2x) <= 8^ceil(max(x,0)). Leave another factor of two
+       * between the outward bound and the actual acceptance draw. */
+      const int shift = 3*(int)ceil(fmax(0.0, exponent));
+      reject = __dmul_ru(upper, __dmul_ru(upper, scalbn(1.0, shift))) < 0.5*draw;
+    }
+  }
+  return CHAIN_ALL(reject);
+}
+
 static CHAIN_FN inline int chainDirectValue(const ChainModel *m, int *occupied,
     int row, int dest, double *scratch, int *pivots, ChainRepair *repair) {
   const int old = occupied[row];
@@ -470,6 +532,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     s->random = m->streams[id];
     s->repair.count = 0;
     result->accepted = result->refreshes = result->complete = 0;
+    result->bounded = 0;
   }
   if (!chainRebuild(m, s, occupied, inverse, scratch, pivots, result, initial)) return 0;
   for (int i = CHAIN_LANE; i < 2*m->sites; i += CHAIN_WIDTH) cfg[i] = -1;
@@ -538,8 +601,13 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       CHAIN_SYNC();
 #ifdef __CUDACC__
       if (action == -2) {
-        if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair))
+        if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair)) {
+          if (chainCertainRejection(m, occupied, cfg, inverse, move, chosen->draw, scratch)) {
+            if (!CHAIN_LANE) ++result->bounded;
+            continue;
+          }
           return chainDecline(result, ChainRatioDeclined);
+        }
         if (!CHAIN_LANE)
           chosen->action = chainDecision(m, s, occupied, cfg, inverse, cached, chosen, &s->repair.pf, NULL);
         CHAIN_SYNC();

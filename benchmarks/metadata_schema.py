@@ -60,6 +60,7 @@ CPU = known_or_unknown(matches(
     r"(?: v[0-9])?(?: CPU)?(?: @ [0-9]\.[0-9]{2}GHz)?|"
     r"Apple M[1-9](?: (?:Pro|Max|Ultra))?|(?:Fujitsu )?A64FX"))
 GPU = known_or_unknown(matches(
+    r"NVIDIA GH200 120GB|"
     r"NVIDIA (?:Tesla )?(?:[ABHVLT][0-9]{1,3}[A-Z]?)(?:[- ](?:SXM[0-9]?|PCIE|PCIe|NVL|[0-9]{1,3}GB)){0,3}|"
     r"AMD Instinct MI[0-9]{2,3}[A-Z]?"))
 FLAG = matches(

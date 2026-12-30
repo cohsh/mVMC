@@ -8,7 +8,7 @@
 typedef struct { int from, dest; } ChainHop;
 typedef struct { int first, second; } ChainDensity;
 typedef struct { int doubles, staggered; } ChainSquare;
-typedef struct { int accepted, refreshes, complete; size_t direct; } ChainResult;
+typedef struct { int accepted, refreshes, complete, bounded; size_t direct; } ChainResult;
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen, squareSide;

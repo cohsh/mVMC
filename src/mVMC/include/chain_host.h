@@ -182,7 +182,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
   clearPhysQuantity();
   const int series = m->samples/m->count;
   int accepted = 0;
-  size_t refreshes = 0, direct = 0;
+  size_t refreshes = 0, direct = 0, bounded = 0;
   for (int c = 0; c < m->count; ++c) {
     const ChainResult r = m->result[c];
     if (r.complete != 1 || r.accepted < 0 || r.accepted > (series + m->warmup)*m->interval)
@@ -190,6 +190,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
     accepted += r.accepted;
     refreshes += r.refreshes;
     direct += r.direct;
+    bounded += r.bounded;
   }
   for (int i = 0; i < Counter_max; ++i) Counter[i] = 0;
   Counter[0] = (series + m->warmup)*m->interval*m->count;
@@ -228,6 +229,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
           gpu ? m->downloaded + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0,
           m->ordered, gpu && m->deferred);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
+  if (bounded) fprintf(stderr, "MVMC_CHAIN_BOUND rejections=%zu\n", bounded);
   if (m->localParts >= 0)
     fprintf(stderr, "MVMC_CHAIN_MIX local_parts=%d attempts=%d\n", m->localParts, m->interval);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {

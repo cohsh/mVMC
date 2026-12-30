@@ -323,6 +323,36 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
     histories = {}
     dense_downloads = {}
 
+    def direct_values(work):
+        record, = [r for r in (work / "run.log").read_text().splitlines()
+                   if r.startswith("MVMC_CHAIN_DIRECT values=")]
+        value = int(record.split("=")[1])
+        if value <= 0:
+            raise AssertionError("No direct values computed")
+        return value
+
+    # Only doublons have support. The diagonal measurement needs no
+    # ratios. A null draw after exhausting the destination retries
+    # consumes an attempt without ever evaluating a proposed state.
+    trapped = []
+    for backend in ("cpu", "cuda"):
+        work = directory / f"bounded-{backend}"
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHAINS="2",
+                        MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1"):
+            run_case(solver, work, np.eye(2), None, translations=1, samples=16,
+                     transfers=["0 0 0 0 1 0"], greens=[(0, 0, 0, 0)])
+        report = chain_reports(work, 2)
+        step, = report["steps"]
+        expected = "fallback" if backend == "cuda" and no_device else backend
+        if step["accepted"] or step["backend"] != expected:
+            raise AssertionError((work.name, step))
+        if expected == "cuda":
+            count = f"MVMC_CHAIN_BOUND rejections={direct_values(work)}"
+            if count not in (work / "run.log").read_text().splitlines():
+                raise AssertionError("Uncertified rejection of a zero-amplitude hop")
+        trapped.append(report["energy"])
+    np.testing.assert_array_equal(*trapped)
+
     def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu", cg=0, store=0,
               transfers=None, shift=0.0, greens=None, bins=1, retry=False):
         work = directory / ("chains-" + label)
@@ -383,10 +413,7 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
                 if chain_reports(w, 1)["steps"][0]["backend"] != expected:
                     raise AssertionError("Unexpected direct-value backend")
                 if expected == "cuda":
-                    record, = [r for r in (w / "run.log").read_text().splitlines()
-                               if r.startswith("MVMC_CHAIN_DIRECT values=")]
-                    if int(record.split("=")[1]) <= 0:
-                        raise AssertionError("No direct values computed")
+                    direct_values(w)
             outputs.append(w / "output")
         check_records(outputs, fixed_records(1))
 
