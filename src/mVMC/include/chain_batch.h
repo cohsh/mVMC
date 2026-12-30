@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MVMC_CHAIN_BATCH_H
+#define MVMC_CHAIN_BATCH_H
+#include <stdint.h>
+#include <stddef.h>
+#include "../../sfmt/SFMT-stream.h"
+
+typedef struct { int from, dest; } ChainHop;
+typedef struct { int first, second; } ChainDensity;
+typedef struct { int accepted, refreshes, complete; } ChainResult;
+typedef struct {
+  int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
+  int count, samples, interval, warmup;
+  double *slater, *correlation, *hopping, *onsite;
+  ChainHop *hop;
+  ChainDensity *density;
+  int *gutz, *jastrow, *orbital;
+  int *occupied;
+  SFMTStream *streams;
+  ChainResult *result;
+  double *energy, *green, *moments;
+  double *columns, *inverse, *scratch, *terms;
+  int *cfg, *pivots;
+  size_t inputs, outputStart, outputEnd, bytes;
+} ChainModel;
+
+/* Use the same checked layout for host and device. Copy only the input
+ * and output ranges. Neither contains inverse matrices or SR columns. */
+static inline int chainBind(ChainModel *m, unsigned char *buffer) {
+  size_t bytes = 0;
+  const size_t n = m->n, sites = m->sites, count = m->count, total = m->samples;
+  const size_t observations = (size_t)m->ng + m->nd, rows = m->rows;
+  if (sizeof(size_t) < 8 || n < 2 || sites < 2 || sites > SIZE_MAX/4/sites || !count || !total ||
+      total % count || n > SIZE_MAX/n/count || n > 2*sites) return 0;
+#define CHAIN_ARRAY(field, type, length) do {                                \
+  const size_t entries = (length);                                          \
+  if (entries > (SIZE_MAX - bytes - 7) / sizeof(type)) return 0;             \
+  m->field = buffer ? (type *)(buffer + bytes) : NULL;                       \
+  bytes = (bytes + entries * sizeof(type) + 7) & ~(size_t)7;                 \
+} while (0)
+  CHAIN_ARRAY(slater, double, 4*sites*sites);
+  CHAIN_ARRAY(correlation, double, (size_t)m->ngutz + m->nj);
+  CHAIN_ARRAY(hopping, double, m->nt);
+  CHAIN_ARRAY(onsite, double, sites);
+  CHAIN_ARRAY(hop, ChainHop, (size_t)m->nt + m->ng);
+  CHAIN_ARRAY(density, ChainDensity, m->nd);
+  CHAIN_ARRAY(gutz, int, m->ngutz ? sites : 0);
+  CHAIN_ARRAY(jastrow, int, m->nj ? sites*sites : 0);
+  CHAIN_ARRAY(orbital, int, rows ? sites*sites : 0);
+  m->outputStart = bytes;
+  CHAIN_ARRAY(occupied, int, n*count);
+  CHAIN_ARRAY(streams, SFMTStream, count);
+  m->inputs = bytes;
+  CHAIN_ARRAY(result, ChainResult, count);
+  CHAIN_ARRAY(energy, double, total);
+  CHAIN_ARRAY(green, double, observations*total);
+  CHAIN_ARRAY(moments, double, rows*(rows+1));
+  m->outputEnd = bytes;
+  CHAIN_ARRAY(columns, double, rows*total);
+  CHAIN_ARRAY(inverse, double, count*n*n);
+  CHAIN_ARRAY(scratch, double, count*n*n);
+  CHAIN_ARRAY(terms, double, count*m->nt);
+  CHAIN_ARRAY(cfg, int, 2*sites*count);
+  CHAIN_ARRAY(pivots, int, n*count);
+#undef CHAIN_ARRAY
+  m->bytes = bytes;
+  return 1;
+}
+
+#ifdef __cplusplus
+extern "C"
+#endif
+int cudaChainBatch(ChainModel *model, unsigned char *buffer);
+
+#endif
