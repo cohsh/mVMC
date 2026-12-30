@@ -20,19 +20,20 @@ static CHAIN_FN inline size_t chainGreenIndex(int sites, int from, int dest) {
 }
 
 #ifdef __CUDACC__
-/* Pack allowed transfers or empty spin orbitals in ascending index
+/* Pack transfer, hole or charged-site labels in ascending index
  * order. Distinct transfer labels can refer to the same matrix element. */
-enum { ChainTransferLimit = 2048 };
+enum { ChainTransfers, ChainHoles, ChainCharges, ChainTransferLimit = 2048 };
 static CHAIN_FN inline int chainPack(const ChainModel *m, const int *cfg,
-                                     unsigned short *labels, int holes) {
+                                     unsigned short *labels, int kind) {
   __shared__ unsigned int masks[ChainTransferLimit / 32];
   __shared__ int offsets[ChainTransferLimit / 32 + 1];
   const int lane = CHAIN_LANE % warpSize;
-  const int length = holes ? 2*m->sites : m->nt;
+  const int length = kind == ChainHoles ? 2*m->sites : kind == ChainCharges ? m->sites : m->nt;
   const int groups = (length + warpSize - 1) / warpSize;
   for (int g = CHAIN_LANE / warpSize; g < groups; g += CHAIN_WIDTH / warpSize) {
     const int i = g * warpSize + lane;
-    const int keep = i < length && (holes ? cfg[i] < 0 : chainAllowed(cfg, m->hop[i]));
+    const int keep = i < length && (kind == ChainHoles ? cfg[i] < 0 :
+        kind == ChainCharges ? chainCharge(cfg, m->sites, i) != 0 : chainAllowed(cfg, m->hop[i]));
     const unsigned int live = __ballot_sync(0xffffffffu, keep);
     if (lane == 0) masks[g] = live;
   }
@@ -122,12 +123,12 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
 #ifdef __CUDACC__
   __shared__ unsigned short active[ChainTransferLimit], vacant[ChainTransferLimit];
   if (transfers && transfers <= ChainTransferLimit) {
-    transfers = chainPack(m, cfg, active, 0);
+    transfers = chainPack(m, cfg, active, ChainTransfers);
     labels = active;
   }
   const int packed = m->fullGreen && m->sites <= ChainTransferLimit/2;
   if (packed) {
-    const int holes = chainPack(m, cfg, vacant, 1);
+    const int holes = chainPack(m, cfg, vacant, ChainHoles);
     if (holes != 2*m->sites - m->n) return 0;
     entries = m->n + (size_t)holes*(m->n/2);
   }

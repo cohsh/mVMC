@@ -293,7 +293,7 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
 static CHAIN_FN inline void chainCount(double *slot, int value, int parallel) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
   if (parallel) {
-    atomicAdd(slot, (double)value);
+    if (value) atomicAdd(slot, (double)value);
     return;
   }
 #else
@@ -312,13 +312,29 @@ static CHAIN_FN inline void chainColumn(const ChainModel *m, const int *occupied
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
   if (m->sites <= (1 << 26)) workers = CHAIN_WIDTH;
 #endif
+  int count = m->sites, stride = 1;
+  const unsigned short *sites = NULL;
+#ifdef __CUDACC__
+  /* Only charged sites contribute to a pair. Double occupancies also
+   * belong to this list, so the same traversal covers on-site factors. */
+  __shared__ unsigned short charged[ChainTransferLimit];
+  if (m->nj && m->sites <= ChainTransferLimit) {
+    count = chainPack(m, cfg, charged, ChainCharges);
+    sites = charged;
+    if (workers > 1) stride = warpSize;
+  }
+#endif
   if (CHAIN_LANE < workers) {
-    for (int i = CHAIN_LANE; i < m->sites; i += workers) {
-      if (m->ngutz) chainCount(column + 1+m->gutz[i], chainDensity(cfg, i, i+m->sites), workers > 1);
+    const int lane = CHAIN_LANE % stride;
+    for (int row = CHAIN_LANE/stride; row < count; row += workers/stride) {
+      const int i = sites ? sites[row] : row;
+      if (!lane && m->ngutz)
+        chainCount(column + 1+m->gutz[i], chainDensity(cfg, i, i+m->sites), workers > 1);
       if (!m->nj) continue;
       const int charge = chainCharge(cfg, m->sites, i);
       if (!charge) continue;
-      for (int j = i+1; j < m->sites; ++j) {
+      for (int col = row + 1 + lane; col < count; col += stride) {
+        const int j = sites ? sites[col] : col;
         const int p = m->jastrow[(size_t)i*m->sites+j];
         chainCount(column + 1+m->ngutz+p, charge * chainCharge(cfg, m->sites, j), workers > 1);
       }
