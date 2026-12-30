@@ -25,6 +25,12 @@ Check both the includes and CMake before adding an object. Verify which tests
 compile the source independently. Retain a separate numerical oracle where
 the test depends on its independence.
 
+For [batched chains](../../benchmarks/CHAINS.md), start at
+[the host planner](../../src/mVMC/include/chain_host.h), then trace
+[the common chain loop](../../src/mVMC/include/chain_step.h).
+Check the stream cursor before comparing a move. The complete ensemble
+must replay from its original state on a device failure.
+
 ## Work a discrepancy backwards
 
 For a Pfaffian discrepancy, start with the existing partial-singularity

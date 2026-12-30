@@ -354,6 +354,13 @@ projection sends the entire configuration back to the full CPU path.
 The existing restriction on determinant reduction in SR-CG remains
 in force. Check update histories in addition to the offload counts.
 
+### Independent chains on one GPU
+
+Use the [chain sweep](CHAINS.md) for batched Metropolis sampling,
+resident fixed-state measurements and direct SR moments. Compare equal
+numbers of chains in each CPU/GPU pair. Check the warmup cost, accepted
+moves and per-chain mixing before comparing different counts.
+
 ### CUDA hopping products
 
 Build with `-DMVMC_CUDA=ON -DMVMC_CUDA_HOPS=ON`, a CUDA compiler and a

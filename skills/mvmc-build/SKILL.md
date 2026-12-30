@@ -61,6 +61,10 @@ columns. The dimer tests cover real and complex updates, both CG modes,
 the analytic solution and the CPU reference. Check both CPU replay
 and independent GPU updates, including the hidden-device fallback.
 
+For [whole-chain execution](../../benchmarks/CHAINS.md), use the same
+hopping build with immediate updates. Verify `InitialSample_Unit` and
+both CUDA dimer checks. Build `mvmc_series` for statistical diagnostics.
+
 For [single-hop products](../../benchmarks/README.md#cuda-hopping-products),
 add `-DMVMC_CUDA_HOPS=ON` and use immediate updates. The device tests
 check both inverse orientations, reuse after consecutive accepted hops,

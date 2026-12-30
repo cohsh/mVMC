@@ -18,6 +18,12 @@ run [`cuda-batches`](../../benchmarks/README.md#cuda-measurement-diagnostics)
 on trials with `MVMC_CUDA_BATCH=1`. A CPU fallback can preserve the
 measurement but cannot demonstrate GPU throughput.
 
+For [independent chains](../../benchmarks/CHAINS.md), run `cuda-chains`
+with the same total samples for each count. Use `--sr` for direct SR.
+Compare the CPU and GPU medians within each row, report warmup work,
+check `device_steps` and retain inconclusive precision estimates.
+Timer 3 includes the device measurement and SR moment kernels.
+
 For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
 start with `cuda-hops-bench --control native --phase both` and use the
 ordered control for stage isolation. Add `--fixed` for measurements at

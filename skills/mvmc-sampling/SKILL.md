@@ -30,6 +30,13 @@ same target distribution and estimator.
    to the actual output resolution. State explicitly which diagnostics are
    unavailable from the retained data.
 
+In the [single-rank chain sweep](../../benchmarks/CHAINS.md),
+`NVMCSample` is the total across walkers. Each walker has its own
+SFMT stream, warmup and continuation. Read `precision` in `chains.json`
+for individual traces and the error across seeds. Timing repeats use
+the same streams. Increasing the number of walkers at fixed sample
+count can leave too few observations to diagnose each walker.
+
 ## Inspect a worked example
 
 From the repository root with a test build and `PFAFFIAN_BLOCKED=OFF`, run

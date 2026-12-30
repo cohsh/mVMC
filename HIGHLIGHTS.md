@@ -11,6 +11,7 @@ The original methods and software are the work of the upstream mVMC developers.
 
 ## Further changes and evidence
 
+- [Independent CUDA chains](benchmarks/CHAINS.md) run Metropolis updates and fixed-state measurements on one device for real single-component Hubbard states. Direct SR consumes the resident derivatives and energies before the host solve. [Dimer checks](test/python/runtest_projected_dimer.py) compare separate runs and recovery.
 - [GPU hopping products](benchmarks/README.md#cuda-hopping-products) reuse the inverse across accepted single-electron hops and batch kinetic-energy terms in real, fixed-spin runs on one rank. The CPU retains the acceptance decision and handles singular components. The [projected dimer tests](test/python/runtest_projected_dimer.py) check both stages and host recovery.
 - [GPU sample-space SR](benchmarks/README.md#cuda-sample-space-sr) can offload the FP64 Gram product on one rank. A shared correction reuses the Cholesky factor, and ordered hopping sums improve reproducibility in threaded real calculations.
 - [Experimental single-rank SR-CG](benchmarks/README.md#cuda-sr-cg-verification) keeps derivative columns on the GPU during a solve. [Fixed-order diagnostics](benchmarks/README.md#separating-arithmetic-drift-from-solver-error) separate host and device rounding differences from errors in the CG solution using an independent sample-space factorization.

@@ -156,3 +156,9 @@ matrix at the same address and crosses a thread-block boundary. The
 injects a bad product after the first successful device call. Check
 the output records after host recovery as well as the hidden-device
 and unsupported-update paths before using a larger input.
+
+For [independent walkers](../../../benchmarks/CHAINS.md), compare one
+chain with the native solver and multiple chains with separate seeds.
+Check the combined dimer observables, singular-move replay and direct
+SR update. A fallback must invalidate a GPU timing comparison. Inspect
+per-chain energy traces even when the combined means agree.
