@@ -5,6 +5,35 @@
 #include <stdint.h>
 #include "pair_arithmetic.h"
 
+/* One warp searches the active column. Break ties by the first row,
+ * exactly as the increasing host scan does. Only lane zero uses the
+ * final index. All CUDA chain blocks consist of whole warps. */
+static CHAIN_FN inline int chainPivotRow(const double *column, int k, int m,
+                                        int lane, int width) {
+  int row = k;
+  double peak = fabs(column[k]);
+  for (int i = k + 1 + lane; i < m; i += width) {
+    const double value = fabs(column[i]);
+    if (value > peak) {
+      row = i;
+      peak = value;
+    }
+  }
+#ifdef __CUDACC__
+  for (int d = width / 2; d; d /= 2) {
+    const double value = __shfl_down_sync(0xffffffffu, peak, d);
+    const int index = __shfl_down_sync(0xffffffffu, row, d);
+    if (value > peak || (value == peak && index < row)) {
+      row = index;
+      peak = value;
+    }
+  }
+  /* Finish every read of this column before lane zero swaps rows. */
+  __syncwarp();
+#endif
+  return row;
+}
+
 /* One cooperative block owns an unrotated, real spin-major configuration.
  * The occupied matrix is [0 F; -F^T 0]. Reduce [F I] by partial pivoting,
  * retaining each unscaled diagonal and the one-based row interchange for
@@ -20,15 +49,23 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
   const int m = n / 2, sites = sites2 / 2;
   const size_t square = (size_t)m * m;
   double *a = scratch, *x = a + square, *original = x + square, *error = original + square;
+  /* Give each warp a column and its lanes contiguous rows. This also
+   * avoids a quotient and remainder for every elimination entry. */
+#ifdef __CUDACC__
+  const int width = warpSize, lane = CHAIN_LANE % width;
+  const int first = CHAIN_LANE / width, stride = CHAIN_WIDTH / width;
+#else
+  const int width = 1, lane = 0, first = 0, stride = 1;
+#endif
   int valid = 1;
   for (int i = CHAIN_LANE; i < m; i += CHAIN_WIDTH)
     valid &= occupied[i] >= 0 && occupied[i] < sites &&
              occupied[m+i] >= sites && occupied[m+i] < sites2;
   if (!CHAIN_ALL(valid)) return 0;
 
-  for (int j = CHAIN_LANE; j < m; j += CHAIN_WIDTH) {
+  for (int j = first; j < m; j += stride) {
     const double *down = slater + (size_t)occupied[m+j] * sites2;
-    for (int i = 0; i < m; ++i) {
+    for (int i = lane; i < m; i += width) {
       const size_t t = (size_t)j * m + i;
       const double *up = slater + (size_t)occupied[i] * sites2;
       const double f = -down[occupied[i]];
@@ -43,14 +80,13 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
 
   for (int k = 0; k < m; ++k) {
     double *column = a + (size_t)k * m;
+    int selected = k;
+    if (first == 0) selected = chainPivotRow(column, k, m, lane, width);
     if (CHAIN_LANE == 0) {
-      int row = k;
-      for (int i = k+1; i < m; ++i)
-        if (fabs(column[i]) > fabs(column[row])) row = i;
-      const double value = column[row];
-      column[row] = column[k];
+      const double value = column[selected];
+      column[selected] = column[k];
       column[k] = value;
-      pivots[k] = value != 0.0 && isfinite(value) ? row + 1 : 0;
+      pivots[k] = value != 0.0 && isfinite(value) ? selected + 1 : 0;
     }
     CHAIN_SYNC();
     const int row = pivots[k] - 1;
@@ -66,13 +102,14 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
       valid &= isfinite(target[k]);
     }
     CHAIN_SYNC();
-    const size_t count = (size_t)(n-k-1) * m;
-    for (size_t t = CHAIN_LANE; t < count; t += CHAIN_WIDTH) {
-      const int i = (int)(t % m);
-      if (i == k) continue;
-      double *target = a + ((size_t)(k+1) + t / m) * m;
-      target[i] -= column[i] * target[k];
-      valid &= isfinite(target[i]);
+    for (int j = k+1+first; j < n; j += stride) {
+      double *target = a + (size_t)j * m;
+      const double factor = target[k];
+      for (int i = lane; i < m; i += width) {
+        if (i == k) continue;
+        target[i] -= column[i] * factor;
+        valid &= isfinite(target[i]);
+      }
     }
     CHAIN_SYNC();
   }
@@ -83,12 +120,14 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
 
   /* Check the one-norm of F X - I before replacing the chain state.
    * Reuse the retired left block and the checked residuals for norms. */
-  for (size_t t = CHAIN_LANE; t < square; t += CHAIN_WIDTH) {
-    const int i = (int)(t % m), j = (int)(t / m);
-    double dot = 0.0;
-    for (int k = 0; k < m; ++k)
-      dot += original[(size_t)k*m+i] * x[(size_t)j*m+k];
-    error[t] = dot - (i == j);
+  for (int j = first; j < m; j += stride) {
+    const size_t start = (size_t)j * m;
+    for (int i = lane; i < m; i += width) {
+      double dot = 0.0;
+      for (int k = 0; k < m; ++k)
+        dot += original[(size_t)k*m+i] * x[start+k];
+      error[start+i] = dot - (i == j);
+    }
   }
   CHAIN_SYNC();
   for (int j = CHAIN_LANE; j < m; j += CHAIN_WIDTH) {
@@ -108,8 +147,8 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
   }
   if (!CHAIN_ALL(valid)) return 0;
   if (CHAIN_LANE == 0) *pf = candidate;
-  for (int i = 0; i < m; ++i) {
-    for (int j = CHAIN_LANE; j < m; j += CHAIN_WIDTH) {
+  for (int i = first; i < m; i += stride) {
+    for (int j = lane; j < m; j += width) {
       inverse[(size_t)i*n+j] = inverse[(size_t)(m+i)*n+m+j] = 0.0;
       pairInverseEntry_real(inverse, m, i, j, x[(size_t)j*m+i]);
     }
