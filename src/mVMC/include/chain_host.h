@@ -159,7 +159,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
   fprintf(stderr, "MVMC_CHAINS backend=%s chains=%d samples=%d warmup=%d proposals=%d "
           "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
-          m->ng+m->nd, m->rows, gpu ? m->inputs : 0, gpu ? m->outputEnd-m->outputStart : 0);
+          m->ng+m->nd, m->rows, gpu ? m->uploaded : 0, gpu ? m->outputEnd-m->outputStart : 0);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (mvmcOptionEnabled("MVMC_CHAIN_TRACE")) {
     for (int c = 0; c < m->count; ++c) {
@@ -172,10 +172,20 @@ static void commitChains(const ChainModel *m, const char *backend) {
   }
 }
 
+static unsigned char *chainBuffer;
+static ChainDevice chainDevice;
+
+static void releaseChainBuffers(void) {
+  if (!chainBuffer) return;
+  free(chainBuffer);
+  chainBuffer = NULL;
+  if (!cudaChainRelease(&chainDevice)) chainError("device workspace release failed");
+}
+
 /* Bins and SR iterations retain particle labels and the complete SFMT
  * cursor. Refresh the inverse from the current orbitals at every boundary. */
 static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
-  static unsigned char *buffer;
+  static ChainModel m;
   int world;
   MPI_Comm_size(MPI_COMM_WORLD, &world);
   char *end;
@@ -209,27 +219,38 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
   const long long nd = (long long)NCisAjsCktAltDC + NNBodyG;
   if (!sr && (nd + NCisAjs > INT_MAX || (long long)NTransfer + NCisAjs > INT_MAX))
     chainError("operator count overflow");
-  ChainModel m = {0};
-  m.n = Nsize; m.sites = Nsite; m.ngutz = NGutzwillerIdx; m.nj = NJastrowIdx;
-  m.nt = NTransfer; m.nu = Nsite;
-  m.ng = sr ? 0 : NCisAjs; m.nd = sr ? 0 : (int)nd;
-  m.rows = sr ? SRRows() : 0;
-  m.samples = NVMCSample; m.count = (int)count;
-  m.interval = (int)interval; m.warmup = warmup;
-  if (!chainBind(&m, NULL)) chainError("workspace overflow");
-  if (!step) buffer = calloc(1, m.bytes);
-  if (!buffer || !chainBind(&m, buffer)) chainError("workspace unavailable");
-  chainOperators(&m);
+  if (!step) {
+    m = (ChainModel){0};
+    m.n = Nsize; m.sites = Nsite; m.ngutz = NGutzwillerIdx; m.nj = NJastrowIdx;
+    m.nt = NTransfer; m.nu = Nsite;
+    m.ng = sr ? 0 : NCisAjs; m.nd = sr ? 0 : (int)nd;
+    m.rows = sr ? SRRows() : 0;
+    m.samples = NVMCSample; m.count = (int)count;
+    m.interval = (int)interval;
+    if (!chainBind(&m, NULL)) chainError("workspace overflow");
+    chainBuffer = calloc(1, m.bytes);
+    if (!chainBuffer || !chainBind(&m, chainBuffer)) chainError("workspace unavailable");
+  }
+  m.warmup = warmup;
+  if (!step || sr) chainOperators(&m);
   if (!step) initializeChains(&m, comm);
-  const int device = gpu && cudaChainBatch(&m, buffer);
-  if (!device && !hostChainBatch(&m)) chainError("unresolved configuration");
+  int device = gpu && cudaChainBatch(&m, chainBuffer, &chainDevice);
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+  /* Exercise rollback after the device has advanced every stream. */
+  if (step == 1 && getenv("MVMC_TEST_HOP_FAILURE")) device = 0;
+#endif
+  if (device) {
+    memcpy(chainBuffer + m.outputStart, chainDevice.out, m.outputEnd - m.outputStart);
+  } else {
+    /* A failed batch invalidates the device copy, including its cursors.
+     * Replay every chain from the last committed host snapshot. */
+    if (gpu) cudaChainRelease(&chainDevice);
+    if (!hostChainBatch(&m)) chainError("unresolved configuration");
+  }
   StopTimer(3);
   StartTimer(4);
   commitChains(&m, device ? "cuda" : gpu ? "fallback" : "cpu");
-  if (step+1 == (sr ? NSROptItrStep : NDataQtySmp)) {
-    free(buffer);
-    buffer = NULL;
-  }
+  if (step+1 == (sr ? NSROptItrStep : NDataQtySmp)) releaseChainBuffers();
   StopTimer(4);
 }
 #endif

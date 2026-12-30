@@ -412,11 +412,13 @@ def chain_reports(work, count, *, series_tool=None):
                 raise ValueError("Malformed or unexpected chain report")
             row = _counters(match)
             proposals = (samples + count * warmup) * interval * sites
+            resident = (reports and reports[-1]["backend"] == "cuda" and
+                        int(fields["NVMCCalMode"]) == 1 and row["sr_rows"] == 0)
             if (row["chains"] != count or row["samples"] != samples or
                     row["warmup"] != warmup or row["proposals"] != proposals or
                     not count <= row["refreshes"] <= count + row["accepted"] or
-                    (match[1] == "cpu" and (row["h2d"] or row["d2h"])) or
-                    (match[1] == "cuda" and not (row["h2d"] and row["d2h"]))):
+                    (match[1] != "cuda" and (row["h2d"] or row["d2h"])) or
+                    (match[1] == "cuda" and (not row["d2h"] or (not resident and not row["h2d"])))):
                 raise ValueError("Inconsistent chain work or transfers")
             accepted = []
             for i, expected in enumerate(seeds):

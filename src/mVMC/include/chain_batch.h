@@ -21,8 +21,13 @@ typedef struct {
   double *energy, *green, *moments;
   double *columns, *inverse, *scratch, *terms;
   int *cfg, *pivots;
-  size_t inputs, outputStart, outputEnd, bytes;
+  size_t inputs, outputStart, outputEnd, bytes, uploaded;
 } ChainModel;
+
+typedef struct {
+  unsigned char *data, *out;
+  size_t shared;
+} ChainDevice;
 
 /* Use the same checked layout for host and device. Copy only the input
  * and output ranges. Neither contains inverse matrices or SR columns. */
@@ -77,8 +82,12 @@ static inline size_t chainReductionSize(const ChainModel *m) {
 }
 
 #ifdef __cplusplus
-extern "C"
+extern "C" {
 #endif
-int cudaChainBatch(ChainModel *model, unsigned char *buffer);
+int cudaChainBatch(ChainModel *model, unsigned char *buffer, ChainDevice *workspace);
+int cudaChainRelease(ChainDevice *workspace);
+#ifdef __cplusplus
+}
+#endif
 
 #endif

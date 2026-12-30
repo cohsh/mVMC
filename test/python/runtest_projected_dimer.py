@@ -264,9 +264,11 @@ def check_chain_batch(solver, directory, local, no_device):
     histories = {}
 
     def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu",
-              transfers=None, shift=0.0, greens=None, bins=1):
+              transfers=None, shift=0.0, greens=None, bins=1, retry=False):
         work = directory / ("chains-" + label)
         options = dict(OMP_NUM_THREADS="1")
+        if retry:
+            options["MVMC_TEST_HOP_FAILURE"] = "1"
         if count:
             options.update(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1")
         with patch.dict(os.environ, **options):
@@ -275,11 +277,16 @@ def check_chain_batch(solver, directory, local, no_device):
                      greens=greens, bins=bins)
         if count:
             report = chain_reports(work, count)
-            expected = "fallback" if backend == "cuda" and no_device else backend
             steps = report["steps"]
-            for step in steps:
+            for b, step in enumerate(steps):
+                fallback = backend == "cuda" and (no_device or (retry and b == 1))
+                expected = "fallback" if fallback else backend
                 if step["backend"] != expected or step["sr_rows"] != (5 if sr else 0):
                     raise AssertionError((work.name, step))
+                if expected == "cuda" and b and not sr:
+                    reused = steps[b-1]["backend"] == "cuda"
+                    if (step["h2d"] == 0) != reused:
+                        raise AssertionError((work.name, "Unexpected upload", step))
             # A cursor error after a rejection or SFMT refill can preserve
             # the averaged observables while changing the visit order.
             energies = np.asarray(report["energy"]) - shift
@@ -353,6 +360,12 @@ def check_chain_batch(solver, directory, local, no_device):
                                                rtol=0, atol=dimer.IDENTITY_TOLERANCE)
 
     if not no_device:
+        # Advance on CUDA, roll back the second bin, then resume from
+        # the CPU replay and reuse the new snapshot on the fourth bin.
+        outputs = [solve(f"recovery-{mode}", count=4, backend=mode, greens=full, bins=4,
+                         retry=mode == "cuda") / "output" for mode in ("cpu", "cuda")]
+        check_records(outputs, fixed_records(4))
+
         # Split each bond into equal dyadic terms. A uniform diagonal
         # transfer of 1/4 shifts every two-electron energy by -1/2.
         # Exercise a partial warp, the packed limit and the longer list.

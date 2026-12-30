@@ -814,8 +814,16 @@ static void exitAfterOptionCheck(int status) {
   exit(status); /* not reached */
 }
 
+#ifdef MVMC_CUDA_HOPS
+static void releaseChainBuffers(void);
+#endif
+
 static void freeCalculationMemory(MPI_Comm comm0, int rank0) {
   if(rank0==0) fprintf(stdout,"Start: Free Memory.\n");
+#ifdef MVMC_CUDA_HOPS
+  /* SR can terminate before its final iteration. */
+  releaseChainBuffers();
+#endif
   if (FlagGrandCanonical != 0) GCComponentFinalize(comm0);
   FreeMemory();
   FreeMemoryDef();

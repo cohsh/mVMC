@@ -80,10 +80,18 @@ class Protocol(BenchmarkCase):
         for old, new in [("4352", "4351"), ("warmup=1", "warmup=2"), ("chain=1", "chain=0"),
                          (f"seed={seed}", "seed=1"), ("accepted=2", "accepted=1"),
                          ("-3,-2", "-3"), ("-3,-2", "-3,nan"), ("cuda", "cpu"),
-                         ("refreshes=2", "refreshes=0")]:
+                         ("refreshes=2", "refreshes=0"), ("h2d=100", "h2d=0"),
+                         ("d2h=50", "d2h=0")]:
             log.write_text(records.replace(old, new, 1))
             with self.assertRaises(ValueError):
                 chain_reports(work, 2)
+        first, last = records.rsplit("h2d=100", 1)
+        log.write_text(first + "h2d=0" + last)
+        self.assertEqual(chain_reports(work, 2)["steps"][1]["h2d"], 0)
+        log.write_text(first.replace("cuda", "fallback", 1).replace("h2d=100 d2h=50", "h2d=0 d2h=0")
+                       + "h2d=0" + last)
+        with self.assertRaises(ValueError):
+            chain_reports(work, 2)
         for arm, body in [("candidate", records), ("base", records.replace("cuda", "cpu")
                           .replace("h2d=100 d2h=50", "h2d=0 d2h=0"))]:
             log.write_text(body)

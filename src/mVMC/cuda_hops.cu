@@ -159,18 +159,21 @@ static __global__ void reduceChains(ChainModel m, size_t elements) {
     chainReduce(&m, k);
 }
 
-int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
+int cudaChainRelease(ChainDevice *workspace) {
+  const int ok = !workspace->data || cudaFree(workspace->data) == cudaSuccess;
+  free(workspace->out);
+  *workspace = ChainDevice{};
+  return ok;
+}
+
+int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspace) {
   ChainModel device = *host;
   const size_t length = host->outputEnd - host->outputStart;
-  unsigned char *data = NULL;
-  unsigned char *out = (unsigned char *)malloc(length);
-  if (!out) return 0;
-  int ok = cudaMalloc((void **)&data, host->bytes) == cudaSuccess &&
-           chainBind(&device, data) &&
-           cudaMemcpy(data, buffer, host->inputs, cudaMemcpyHostToDevice) == cudaSuccess &&
-           cudaMemsetAsync(device.result, 0, host->count*sizeof(ChainResult)) == cudaSuccess;
-  if (ok) {
-    size_t shared = 0;
+  const int fresh = !workspace->data;
+  if (fresh) {
+    workspace->out = (unsigned char *)malloc(length);
+    if (!workspace->out || cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess)
+      return 0;
     if (host->ng > host->n && host->n <= 256) {
       const size_t tile = (size_t)host->n * (host->n/2) * sizeof(double);
       int id, limit;
@@ -181,9 +184,19 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
           tile + attrs.sharedSizeBytes <= (size_t)limit &&
           cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                (int)tile) == cudaSuccess)
-        shared = tile;
+        workspace->shared = tile;
     }
-    sampleChains<<<host->count, hopThreads, shared>>>(device, shared != 0);
+  }
+  /* Successful bins leave the exact occupations and SFMT states in place.
+   * Only SR changes the parameters in the prefix before that snapshot. */
+  unsigned char *data = workspace->data, *out = workspace->out;
+  host->uploaded = fresh ? host->inputs : (host->rows ? host->outputStart : 0);
+  int ok = chainBind(&device, data) &&
+           (!host->uploaded || cudaMemcpy(data, buffer, host->uploaded, cudaMemcpyHostToDevice)
+                                  == cudaSuccess) &&
+           cudaMemsetAsync(device.result, 0, host->count*sizeof(ChainResult)) == cudaSuccess;
+  if (ok) {
+    sampleChains<<<host->count, hopThreads, workspace->shared>>>(device, workspace->shared != 0);
     ok = cudaGetLastError() == cudaSuccess;
   }
   const size_t size = chainReductionSize(host);
@@ -194,14 +207,11 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
   }
   if (ok)
     ok = cudaMemcpy(out, data + host->outputStart, length, cudaMemcpyDeviceToHost) == cudaSuccess;
-  if (data && cudaFree(data) != cudaSuccess) ok = 0;
   if (ok) {
     /* The host still owns the original seeds and occupations on failure. */
     const size_t offset = (unsigned char *)host->result - (buffer + host->outputStart);
     const ChainResult *status = (const ChainResult *)(out + offset);
     for (int i = 0; i < host->count; ++i) ok &= status[i].complete == 1;
   }
-  if (ok) memcpy(buffer + host->outputStart, out, length);
-  free(out);
   return ok;
 }
