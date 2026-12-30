@@ -52,14 +52,30 @@ static inline double projectionParameter(int p) {
  * most k*peak and at most k rounding steps along a term's path. Keep
  * their combined absolute log-ratio error below 1e-11 even in cancellation,
  * with ample exponent range for exp. Otherwise retain the count order. */
-static inline int projectionFieldSize(double peak) {
+static inline int projectionFieldSize(double peak, const double *charge) {
   const int channels = (NJastrowIdx != 0) + (NSpinJastrowIdx != 0);
   if (!channels || Nsite <= 0 || Nsite > INT_MAX / channels) return 0;
   const int size = channels * Nsite;
   const double k = 2.0 * size + 2.0;
-  if (peak > 1e-11 / (2.0 * DBL_EPSILON * k * k) ||
-      peak > (0.5 * log(DBL_MAX)) / k) return 0;
-  return size;
+  const double limit = fmin(1e-11 / (2.0 * DBL_EPSILON * k), 0.5 * log(DBL_MAX));
+  if (!isfinite(peak) || peak < 0) return 0;
+  if (peak <= limit/k) return size;
+  if (!charge || NSpinJastrowIdx || !NJastrowIdx) return 0;
+
+  /* A single large on-site parameter need not bound every pair.
+   * Charges are -1, 0 or 1. Bound each of the two fields by the largest
+   * absolute row sum, then allow the endpoint and both on-site terms.
+   * Round the bound outwards, retaining the same error and range tests. */
+  double largest = 0.0;
+  for (int i = 0; i < Nsite; ++i) {
+    double row = 0.0;
+    for (int j = 0; j < Nsite; ++j)
+      row = nextafter(row + fabs(charge[(size_t)i*Nsite+j]), INFINITY);
+    if (!isfinite(row)) return 0;
+    largest = fmax(largest, row);
+  }
+  const double bound = nextafter(2.0*largest + nextafter(3.0*peak, INFINITY), INFINITY);
+  return bound <= limit ? size : 0;
 }
 
 /* One transfer touches at most two pairs per other site and Jastrow
@@ -76,7 +92,7 @@ static inline int projectionTransferPlan(int *fieldSize) {
     if (!isfinite(value)) return 0;
     if (fieldSize && fabs(value) > peak) peak = fabs(value);
   }
-  if (fieldSize) *fieldSize = projectionFieldSize(peak);
+  if (fieldSize) *fieldSize = projectionFieldSize(peak, NULL);
   return projectionWords();
 }
 

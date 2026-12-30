@@ -162,6 +162,15 @@ int main(void) {
   NSpinJastrowIdx = 0;
   NJastrowIdx = NProj - NGutzwillerIdx;
   if (check_ring(1)) return 1;
+  /* A sparse charge table and a dense table can have the same peak
+   * but different worst-case errors. Include both endpoints. */
+  double charge[sites*sites] = {0};
+  charge[1] = charge[sites] = 40.0;
+  if (projectionFieldSize(40.0, NULL) ||
+      projectionFieldSize(40.0, charge) != sites) return 1;
+  for (int i = 0; i < sites*sites; ++i)
+    charge[i] = i % (sites+1) ? 40.0 : 0.0;
+  if (projectionFieldSize(40.0, charge) || projectionFieldSize(INFINITY, charge)) return 1;
   NGutzwillerIdx = NJastrowIdx = 0;
   NSpinJastrowIdx = NProj;
   if (check_ring(1)) return 1;

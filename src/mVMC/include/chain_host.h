@@ -53,7 +53,6 @@ static void chainOperators(ChainModel *m) {
     m->correlation[i] = v;
     peak = fmax(peak, fabs(v));
   }
-  if (m->nj && !projectionFieldSize(peak)) chainError("correlation field exceeds its error bound");
   for (int i = 0; i < Nsite; ++i) {
     if (m->nj) m->coupling[(size_t)i*Nsite+i] = 0;
     if (m->ngutz) {
@@ -80,6 +79,8 @@ static void chainOperators(ChainModel *m) {
       }
     }
   }
+  if (m->nj && !projectionFieldSize(peak, m->coupling))
+    chainError("correlation field exceeds its error bound");
 }
 
 static void initializeChains(ChainModel *m, MPI_Comm comm) {
