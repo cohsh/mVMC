@@ -255,6 +255,8 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
 def check_chain_batch(solver, directory, local, no_device):
     # The single-component state has the same analytic energy. Compare
     # four independent runs with the combined estimator on identical draws.
+    histories = {}
+
     def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu"):
         work = directory / ("chains-" + label)
         options = dict(OMP_NUM_THREADS="1")
@@ -269,6 +271,11 @@ def check_chain_batch(solver, directory, local, no_device):
             step, = report["steps"]
             if step["backend"] != expected or step["sr_rows"] != (5 if sr else 0):
                 raise AssertionError((work.name, step))
+            # A cursor error after a rejection or SFMT refill can preserve
+            # the averaged observables while changing the visit order.
+            history = (step["accepted_by_chain"], report["energy"])
+            if histories.setdefault((count, sr), history) != history:
+                raise AssertionError((work.name, "Different walker trajectories"))
             if not sr:
                 if not np.isin(report["energy"], local).all():
                     raise AssertionError("Invalid dimer local energy")

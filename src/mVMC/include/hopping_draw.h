@@ -10,33 +10,33 @@
 #define DRAW_FN
 #endif
 
-static DRAW_FN inline uint32_t hopWord(SFMTStream *stream) {
+static DRAW_FN inline uint32_t hopWord(SFMTBlock *blocks, int *cursor) {
 #ifndef __CUDACC__
-  if (!stream) return gen_rand32();
+  if (!blocks) return gen_rand32();
 #endif
-  return sfmtNext(stream);
+  return sfmtTake(blocks, cursor);
 }
 
 /* A null local-spin table denotes a purely itinerant system. The
  * occupied array can then contain absolute spin-major orbitals. */
-static DRAW_FN inline int drawSingleHop(SFMTStream *stream, int sites, int ne,
+static DRAW_FN inline int drawSingleHop(SFMTBlock *blocks, int *cursor, int sites, int ne,
     const int *occupied, const int *cfg, const int *local, int *row, int *dest,
     int bounded) {
   int spin;
   do {
     /* A speculative draw cannot refill the stream. The caller may
      * have to return to a word in the current block after acceptance. */
-    if (bounded && stream->idx > SFMT_WORDS - 2) return -1;
-    const int particle = hopWord(stream) % ne;
-    spin = sfmtReal(hopWord(stream)) < 0.5 ? 0 : 1;
+    if (bounded && *cursor > SFMT_WORDS - 2) return -1;
+    const int particle = hopWord(blocks, cursor) % ne;
+    spin = sfmtReal(hopWord(blocks, cursor)) < 0.5 ? 0 : 1;
     *row = particle + spin*ne;
   } while (local && local[occupied[*row]] == 1);
   const long long limit = (long long)sites * sites;
   long long attempts = 0;
   int site;
   do {
-    if (bounded && stream->idx == SFMT_WORDS) return -1;
-    site = hopWord(stream) % sites;
+    if (bounded && *cursor == SFMT_WORDS) return -1;
+    site = hopWord(blocks, cursor) % sites;
     *dest = site + spin*sites;
     if (attempts++ > limit) return 0;
   } while (cfg[*dest] != -1 || (local && local[site] == 1));

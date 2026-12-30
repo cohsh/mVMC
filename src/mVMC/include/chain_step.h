@@ -146,9 +146,9 @@ static CHAIN_FN inline int chainUpdate(int n, int sites2, const double *slater,
  * first transition or numerical exception can terminate the prefix.
  * A serial host worker never needs to read ahead. */
 #ifdef __CUDACC__
-enum { ChainWindow = 16 };
+enum { ChainWindow = 32, ChainStarts = 5 * ChainWindow };
 #else
-enum { ChainWindow = 1 };
+enum { ChainWindow = 1, ChainStarts = 1 };
 #endif
 
 typedef struct {
@@ -166,24 +166,52 @@ typedef struct {
   int labels[256], slots[512];
   double product[256], scaled[256], field[256];
 #endif
-  ChainProposal proposals[ChainWindow];
+  ChainProposal proposals[ChainStarts];
+  int start[ChainWindow];
   double pf, logWeight;
   int length, used, sinceRefresh;
 } ChainStep;
 
+static CHAIN_FN inline void chainDecode(const ChainModel *m, SFMTBlock *blocks,
+    const int *occupied, const int *cfg, int cursor, int bounded, ChainProposal *p) {
+  p->valid = drawSingleHop(blocks, &cursor, m->sites, m->n/2, occupied, cfg, NULL,
+                           &p->move.row, &p->move.dest, bounded);
+  if (p->valid < 0 || (bounded && p->valid && cursor == SFMT_WORDS)) {
+    p->after = -1;
+    return;
+  }
+  if (p->valid) p->draw = sfmtReal(sfmtTake(blocks, &cursor));
+  p->after = cursor;
+}
+
+/* Destination retries consume a variable number of words. Decode possible
+ * starts concurrently with private cursors, then follow only the links
+ * reachable from the current cursor. The window bounds work, never retries. */
 static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
     const int *occupied, const int *cfg, int remaining) {
-  s->length = 0;
-  while (s->length < ChainWindow && s->length < remaining) {
-    ChainProposal *p = s->proposals + s->length;
-    const int bounded = s->length != 0;
-    p->valid = drawSingleHop(&s->random, m->sites, m->n/2, occupied, cfg, NULL,
-                             &p->move.row, &p->move.dest, bounded);
-    if (p->valid < 0 || (bounded && p->valid && s->random.idx == SFMT_WORDS)) break;
-    if (p->valid) p->draw = sfmtReal(sfmtNext(&s->random));
-    p->after = s->random.idx;
-    ++s->length;
+  const int base = s->random.idx;
+  if (ChainWindow > 1) {
+    for (int t = CHAIN_LANE; t < ChainStarts; t += CHAIN_WIDTH)
+      chainDecode(m, s->random.blocks, occupied, cfg, base+t, 1, s->proposals+t);
+    CHAIN_SYNC();
   }
+  if (CHAIN_LANE == 0) {
+    int length = 0, t = 0;
+    while (ChainWindow > 1 && length < ChainWindow && length < remaining && t < ChainStarts) {
+      const int next = s->proposals[t].after;
+      if (next < 0) break;
+      s->start[length++] = t;
+      t = next - base;
+    }
+    if (!length) {
+      /* Only the committed leading draw can refill SFMT. All readers
+       * of the old block have finished before this point. */
+      chainDecode(m, s->random.blocks, occupied, cfg, base, 0, s->proposals);
+      s->start[length++] = 0;
+    }
+    s->length = length;
+  }
+  CHAIN_SYNC();
 }
 
 static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s,
@@ -305,41 +333,40 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   if (cached) chainFields(m, cfg, cached);
   for (int sample = -m->warmup; sample < per; ++sample) {
     for (int k = 0; k < m->interval;) {
-      if (CHAIN_LANE == 0) chainDraw(m, s, occupied, cfg, m->interval-k);
-      CHAIN_SYNC();
+      chainDraw(m, s, occupied, cfg, m->interval-k);
       if (CHAIN_LANE < s->length) {
-        ChainProposal *p = s->proposals + CHAIN_LANE;
+        ChainProposal *p = s->proposals + s->start[CHAIN_LANE];
         p->action = chainDecision(m, s, occupied, cfg, inverse, cached, p, NULL);
       }
       CHAIN_SYNC();
       if (CHAIN_LANE == 0) {
         int last = 0;
-        while (last+1 < s->length && !s->proposals[last].action) ++last;
+        while (last+1 < s->length && !s->proposals[s->start[last]].action) ++last;
         s->used = last + 1;
-        s->random.idx = s->proposals[last].after;
+        s->random.idx = s->proposals[s->start[last]].after;
       }
       CHAIN_SYNC();
       const int used = s->used;
-      int action = s->proposals[used-1].action;
-      const HopTarget move = s->proposals[used-1].move;
+      ChainProposal *chosen = s->proposals + s->start[used-1];
+      int action = chosen->action;
+      const HopTarget move = chosen->move;
       k += used;
       CHAIN_SYNC();
 #ifdef __CUDACC__
       if (action == -2) {
         if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair))
           return 0;
-        ChainProposal *p = s->proposals + used-1;
         if (!CHAIN_LANE)
-          p->action = chainDecision(m, s, occupied, cfg, inverse, cached, p, &s->repair.pf);
+          chosen->action = chainDecision(m, s, occupied, cfg, inverse, cached, chosen, &s->repair.pf);
         CHAIN_SYNC();
-        action = p->action;
+        action = chosen->action;
         CHAIN_SYNC();
       }
 #endif
       if (action < 0) return 0;
       if (!action) continue;
       if (CHAIN_LANE == 0) {
-        s->logWeight = s->proposals[used-1].logNext;
+        s->logWeight = chosen->logNext;
         ++s->sinceRefresh;
         cfg[occupied[move.row]] = -1;
         cfg[move.dest] = move.row;

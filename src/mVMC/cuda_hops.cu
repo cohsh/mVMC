@@ -78,6 +78,8 @@ static __global__ void transferProducts(CudaHops h, size_t length) {
 }
 
 enum { hopThreads = 256 };
+static_assert(hopThreads >= ChainWindow && hopThreads % 32 == 0,
+              "The chain block must cover the proposal window with complete warps");
 
 /* A block owns an entire projection. All columns must have read the old
  * inverse before the correction starts. The host decides whether the
