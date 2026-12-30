@@ -19,6 +19,7 @@ from metadata_schema import load_unique
 from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, exclusive, tree_digest
 from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
+from check_input import check
 from observables import agree, observe, trajectory
 from regression import charge_inversions, cuda_hops, cuda_sr, mpi_command, require_cuda_unset, sha256_file, sr_solvers, sr_visits
 
@@ -62,6 +63,15 @@ def timed(work, command, env, *, cpu=None):
     require(proc.returncode == 0 and cost.get("exit_code") == 0,
             f"Command failed in {work.name} (exit {cost.get('exit_code')})")
     return checked_cost(cost)
+
+
+def prepare_template(build, template, case, policy):
+    """Generate and check the Standard input outside the timed trials."""
+    standard = template / "StdFace.def"
+    standard.write_text(standard_input(case))
+    with configured(environment(policy, case["threads"])):
+        require(check(build, template, standard=standard)["status"] == "passed",
+                "Failed to generate a valid benchmark template")
 
 
 def generate(out, text, builds, plan, journal, name, block, stored):
@@ -197,6 +207,10 @@ def trial_groups(case, parent, jobs, builds, plan, journal, env, settings):
             journal.commit(record, paths)
 
 
+def host_chain_settings(count):
+    return dict(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND="cpu", MVMC_CHAIN_TRACE="1")
+
+
 def simulations(out, case, template, builds, plan, journal, anchors, stored):
     parent = out / case["name"]
     jobs = prepared_inputs(out, case, template, builds["candidate"], plan, journal)
@@ -216,7 +230,7 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
         env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
     if chains:
         from regression import chain_reports
-        env.update(MVMC_CHAINS=str(chains), MVMC_CHAIN_BACKEND="cpu", MVMC_CHAIN_TRACE="1")
+        env.update(host_chain_settings(chains))
         settings["MVMC_CHAIN_BACKEND"] = "cuda"
     elif plan.get("hops"):
         control = plan["hops"]["control"]
@@ -319,12 +333,16 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
             pair["errors"] = agree(values["base"], values["candidate"], plan["policy"])
 
 
-def start(args, out):
+def require_solver_unset():
     require_cuda_unset()
     require("MVMC_CHARGE_INVERSION" not in os.environ,
             "Unset MVMC_CHARGE_INVERSION for matched-trajectory benchmarks")
     require(not any(name in os.environ for name, _ in SOLVER_OPTIONS.values()),
             "Unset experimental solver variables and use --candidate-option")
+
+
+def start(args, out):
+    require_solver_unset()
     resume = getattr(args, "resume", False)
     with exclusive(out, resume):
         if getattr(args, "device_trial", False):

@@ -118,6 +118,15 @@ def copy_input(template, work):
         shutil.copyfile(template / "geometry.dat", work / "geometry.dat")
 
 
+def green_requests(case):
+    """Return the ordered Expert labels used for both input and output checks."""
+    requests = {key: [case[key]] for key in ("green", "density") if key in case}
+    if case.get("all_one_body"):
+        sites = range(case["expect"]["Nsite"])
+        requests["green"] = [[i, spin, j, spin] for i in sites for spin in (0, 1) for j in sites]
+    return requests
+
+
 def prepare(case, seed, directory, template, checker):
     initial = directory / "initial.def"
     fields = dict(case["fields"], RndSeed=seed)
@@ -148,11 +157,12 @@ def prepare(case, seed, directory, template, checker):
         write_operators(directory)
     elif case.get("selected_green"):
         from runtest_greenr2k import read_index_file, write_index_file
+        requests = green_requests(case)
         for field, name in (("green", "greenone.def"), ("density", "greentwo.def")):
             path = directory / name
             header, rows = read_index_file(path)
             require(case[field] in rows, f"Missing {field} operator")
-            write_index_file(path, header, [case[field]], header[1].split()[0])
+            write_index_file(path, header, requests[field], header[1].split()[0])
     params = directory / "modpara.def"
     update_modpara(params, fields)
     values = modpara_values(params)

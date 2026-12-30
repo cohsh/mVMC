@@ -5,20 +5,20 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from campaign import (configured, engine_files, environment, finish, match_conditions, simulations,
-                      solver_command, stage_solver_input, timed)
+from campaign import (configured, engine_files, environment, finish, match_conditions, prepare_template,
+                      simulations, solver_command, stage_solver_input, timed)
 from history import archived, verify_streams
 from metadata_schema import load_unique
 from observables import trajectory
 from regression import (HOP_COUNTS, cmake_enabled, cmake_fields, cuda_sr, hop_transfer_fields,
                         measurement_steps_key, sha256_file, sr_solvers)
-from check_input import check
 from environment import hardware, placement
 from provenance import describe_build, digest, require
+from report import positive
 from results import (ARMS, NumericalMismatch, budget, check_pairs, combine, dispersion, ratios,
                      recorded_pairs, recorded_plan, summarize_arm)
 from run_checkpoint import Journal, analysis_tools, checkpoint, exclusive
-from workloads import prepare, recipe, standard_input
+from workloads import prepare, recipe
 
 
 def selection(size, diagonal, *, gram=None, chains=None):
@@ -54,6 +54,12 @@ def selection(size, diagonal, *, gram=None, chains=None):
             case["fields"].update(NSPGaussLeg=1, NStore=0, NExUpdatePath=0, NVMCWarmUp=32)
             case["expect"]["NQPFull"] = 1
             suffix = "fixed-chains" if fixed else "sr-chains"
+            if getattr(gram, "all_one_body", False):
+                require(fixed, "--all-one-body requires a fixed state")
+                case["all_one_body"] = True
+            if getattr(gram, "energy_se", None) is not None:
+                require(fixed, "--energy-se requires a fixed state")
+                case["targets"] = dict(energy=positive(gram.energy_se, "total energy SE target"))
         elif not fixed:
             plan["cuda_gram"] = dict(MVMC_SR_FIXED_SUM="1", MVMC_SR_GRAM_REFINE="1")
         if not ensemble and hasattr(gram, "phase"):
@@ -176,11 +182,7 @@ def measure_case(args, out, plan):
     with TemporaryDirectory(dir=out) as tmp:
         template = Path(tmp)
         if not (out / case["name"]).exists():
-            standard = template / "StdFace.def"
-            standard.write_text(standard_input(case))
-            with configured(environment(plan["policy"], case["threads"])):
-                require(check(build, template, standard=standard)["status"] == "passed",
-                        "Failed to generate a valid benchmark template")
+            prepare_template(build, template, case, plan["policy"])
         if validation:
             result = validate_products(build, out, plan, template)
         else:

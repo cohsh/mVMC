@@ -50,6 +50,12 @@ def measurement(run, suites):
     run.add_argument("--out", type=Path, required=True, help="New result directory")
 
 
+def device_build(device):
+    device.add_argument("--build", type=Path, required=True, help="Single CUDA-enabled CMake build")
+    device.add_argument("--pin", type=Path, help="Source pin for an archive build")
+    device.add_argument("--out", type=Path, required=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     actions = parser.add_subparsers(dest="action", required=True)
@@ -63,6 +69,8 @@ def main():
     source.add_argument("--base", type=Path, help="CMake build for a fresh paired measurement")
     source.add_argument("--reuse-upstream", type=Path, help="Retained direct run for a daily comparison")
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
+    import chain_pilot
+    device_build(chain_pilot.add_parser(actions))
     for name, purpose in (("cuda-chains", "Compare CPU and CUDA ensembles at fixed total sample count"),
                           ("cuda-hops-bench", "Compare sampling and measurement hop products"),
                           ("cuda-sr-gram", "Compare CPU and CUDA sample-space SR"),
@@ -71,11 +79,13 @@ def main():
         device = actions.add_parser(name, help=purpose)
         device.set_defaults(resume=False, device_trial=True)
         if name in ("cuda-sr-gram", "cuda-hops-bench", "cuda-chains"):
-            sizes = (4, 6, 8, 12) if name == "cuda-chains" else (8, 12, 16)
-            device.add_argument("--size", type=int, required=True, choices=sizes)
-            device.add_argument("--samples", type=int, required=True, help="Samples per SR step or measurement bin")
+            if name == "cuda-chains":
+                chain_pilot.add_options(device)
+            else:
+                device.add_argument("--size", type=int, required=True, choices=(8, 12, 16))
+                device.add_argument("--samples", type=int, required=True, help="Samples per SR step or measurement bin")
+                device.add_argument("--blas-threads", type=int, required=True, help="Requested BLAS workers")
             device.add_argument("--threads", type=int, required=True, help="OpenMP threads per process")
-            device.add_argument("--blas-threads", type=int, required=True, help="Requested BLAS workers")
             device.set_defaults(diagonal=name != "cuda-chains")
             if name == "cuda-chains":
                 device.add_argument("--chains", type=int, nargs="+", default=[1, 4, 16, 64],
@@ -95,9 +105,7 @@ def main():
         else:
             device.add_argument("--size", type=int, required=True, choices=(6, 8, 12))
             device.add_argument("--diagonal", action="store_true", help="Use NSRCG=2 on both arms")
-        device.add_argument("--build", type=Path, required=True, help="Single CUDA-enabled CMake build")
-        device.add_argument("--pin", type=Path, help="Source pin for an archive build")
-        device.add_argument("--out", type=Path, required=True)
+        device_build(device)
         if name == "cuda-sr-validate":
             device.add_argument("--unit-tol", action="store_true",
                                 help="Tighten the CG recurrence tolerance on both processors")
@@ -147,6 +155,9 @@ def main():
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
     args = parser.parse_args()
+    if args.action == "chain-pilot":
+        print(encoded(chain_pilot.run(args)))
+        return 0
     if args.action == "trajectory":
         from observables import trajectory
         result = trajectory(args.base, args.candidate, args.version)

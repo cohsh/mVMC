@@ -148,10 +148,12 @@ def channel(table, labels):
 
 
 def measure_series(case, directory, tools, env, arrays, stored):
+    from workloads import green_requests
     out = directory / "output"
     first = case["fields"]["NDataIdxStart"]
     bins = case["fields"]["NDataQtySmp"]
     series = {"energy": []}
+    requested = green_requests(case) if case.get("all_one_body") else None
     for name in ("green", "density"):
         if name in case:
             series[name] = []
@@ -166,6 +168,9 @@ def measure_series(case, directory, tools, env, arrays, stored):
             if name not in case:
                 continue
             table = read_green(out / (stem + suffix))
+            if requested is not None:
+                require(np.array_equal(table[:, :-2], requested[name]),
+                        f"Missing or reordered {name} operators")
             series[name].append(channel(table, case[name]))
             arrays[name + suffix] = table
     if case.get("all_spin"):

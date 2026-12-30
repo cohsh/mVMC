@@ -8,9 +8,10 @@ from provenance import require
 from regression import measurement_steps_key
 from report import precision_cost
 from results import ARMS
+from workloads import green_requests
 
 
-def energy_precision(report, elapsed, policy, comparable):
+def energy_precision(report, elapsed, policy, comparable, target=None):
     """Only the first scored fixed-state run contributes independent estimates."""
     ordered = report["ordered"]
     stats = replica_statistics([item["mean"] for item in ordered], report["seeds"], chains=ordered)
@@ -20,8 +21,14 @@ def energy_precision(report, elapsed, policy, comparable):
         stats["reasons"].append("Unmatched paired trial")
     if stats["reasons"]:
         stats["status"] = "inconclusive"
-    # No target error is specified. Retain the cost coefficient only.
-    cost = precision_cost(elapsed, None if stats["reasons"] else stats["se"], target=1.0)
+    se = None if stats["reasons"] else stats["se"]
+    cost = precision_cost(elapsed, se, target=1.0 if target is None else target)
+    if target is not None:
+        reached = None if se is None else se <= target
+        if reached is False:
+            stats["reasons"].append("Target not reached")
+        stats.update(target=target, reached=reached, status="reached" if reached else "inconclusive",
+                     measured_seconds=elapsed if reached else None, projected_seconds=cost["projected_seconds"])
     return dict(stats, seeds=report["seeds"], per_chain=ordered,
                 assumption="Independent equilibrated walkers at one fixed state and equal budgets",
                 seconds_times_se_squared=cost["seconds_times_se_squared"])
@@ -35,7 +42,8 @@ def summarize_chains(plan, pairs):
     fixed = case["stage"] == "measurement"
     fields = case["fields"]
     steps = fields[measurement_steps_key(fields)]
-    green = sum(key in case for key in ("green", "density")) if fixed else 0
+    green = sum(map(len, green_requests(case).values())) if fixed else 0
+    target = case.get("targets", {}).get("energy")
     sr_rows = 0 if fixed else 1 + case["expect"]["NPara"]
     scored = [p for p in pairs if p["round"] >= 0]
     require(scored, "Missing measured chain trials")
@@ -67,6 +75,8 @@ def summarize_chains(plan, pairs):
 
     result = device_summary(plan, pairs, steps, completed, reasons)
     result.update(chains=count, max_chain_energy_difference=max_error)
+    if case.get("all_one_body"):
+        result["all_one_body"] = True
     for arm in ARMS:
         rows = [step for pair in scored for step in pair[arm]["chains"]["steps"]]
         summary = result["arms"][arm]
@@ -74,5 +84,8 @@ def summarize_chains(plan, pairs):
                              for key in ("samples", "proposals", "accepted", "refreshes", "h2d", "d2h")}
         if fixed:
             result.setdefault("precision", {})[arm] = energy_precision(
-                scored[0][arm]["chains"], summary["wall_seconds"], plan["policy"], not result["reasons"])
+                scored[0][arm]["chains"], summary["wall_seconds"], plan["policy"], not result["reasons"], target)
+    if fixed and target is not None and not all(s["reached"] for s in result["precision"].values()):
+        # Preserve the separate fixed-work check, including any regression.
+        result["status"] = "inconclusive"
     return result

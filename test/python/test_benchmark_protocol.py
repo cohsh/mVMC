@@ -18,7 +18,7 @@ from pages import (FEATURED, comparison_rows, device_title, select_results, site
                    site_group, statistics_rows, tables_by_device)
 from results import evaluate, scaling
 from scatter import scatter
-from workloads import check_interactions, opportunities, recipe, standard_input
+from workloads import check_interactions, green_requests, opportunities, recipe, standard_input
 
 
 class Protocol(BenchmarkCase):
@@ -99,6 +99,22 @@ class Protocol(BenchmarkCase):
         precision = summary["precision"]["candidate"]
         self.assertEqual((precision["n"], precision["per_chain"][0]["n"]), (2, 4))
         self.assertIsNone(precision["seconds_times_se_squared"])
+        self.assertNotIn("target", precision)
+        with patch.dict(case, targets={"energy": 1.0}):
+            held = summarize_chains(plan, pairs)
+            self.assertEqual(held["status"], "inconclusive")
+            self.assertIsNone(held["precision"]["candidate"]["reached"])
+            self.assertIsNone(held["precision"]["base"]["measured_seconds"])
+            self.assertEqual(held["wall_ratio"], 2)
+        with patch.dict(case, all_one_body=True):
+            with self.assertRaisesRegex(ValueError, "workload"):
+                summarize_chains(plan, pairs)
+            full = deepcopy(pairs)
+            for pair in full:
+                for arm in ("base", "candidate"):
+                    for step in pair[arm]["chains"]["steps"]:
+                        step["green"] = 2 * 64**2 + 1
+            self.assertTrue(summarize_chains(plan, full)["all_one_body"])
         row = pairs[0]["candidate"]["chains"]["steps"][0]
         for edit in (dict(backend="fallback"), dict(accepted_by_chain=[3, 2])):
             with patch.dict(row, edit):
@@ -123,6 +139,72 @@ class Protocol(BenchmarkCase):
         self.assertNotIn("precision", result)
         self.assertEqual(result["convergence"], "undetermined")
         self.assertEqual(result["wall_ratio"], 2)
+
+    def test_chain_energy_target(self):
+        from chain_analysis import energy_precision
+        policy = recipe("v2", "large")["policy"]
+        n = policy["minimum_replicas"]
+        report = dict(seeds=list(range(n)), ordered=[
+            dict(mean=i % 2, n=100, se=0.6, status="estimated", reasons=[]) for i in range(n)])
+        reached = energy_precision(report, 2, policy, True, 0.2)
+        self.assertTrue(reached["reached"])
+        self.assertEqual(reached["measured_seconds"], 2)
+        missed = energy_precision(report, 2, policy, True, 0.1)
+        self.assertFalse(missed["reached"])
+        self.assertIsNone(missed["measured_seconds"])
+        self.assertGreater(missed["projected_seconds"], 2)
+        self.assertEqual(reached["seconds_times_se_squared"], missed["seconds_times_se_squared"])
+        invalid = energy_precision(report, 2, policy, False, 0.2)
+        self.assertIsNone(invalid["projected_seconds"])
+        self.assertIsNone(invalid["reached"])
+
+    def test_chain_matrix(self):
+        from device_cg import selection
+        from observables import measure_series
+        args = SimpleNamespace(samples=256, threads=2, blas_threads=1, sr=False)
+
+        def choose(**edits):
+            with patch.dict(vars(args), edits):
+                return selection(4, False, gram=args, chains=16)
+
+        default = choose()
+        self.assertEqual(default, choose(energy_se=None, all_one_body=False))
+        plan = choose(all_one_body=True)
+        target = choose(all_one_body=True, energy_se=0.25)
+        self.assertEqual(len({p["recipe_id"] for p in (default, plan, target)}), 3)
+        self.assertEqual(target["cases"][0]["targets"]["energy"], 0.25)
+        for bad in (0, -1, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                choose(energy_se=bad)
+        for option in (dict(all_one_body=True), dict(energy_se=1)):
+            with self.assertRaises(ValueError):
+                choose(sr=True, **option)
+
+        case, = plan["cases"]
+        rows = green_requests(case)
+        self.assertEqual(rows["density"], [case["density"]])
+        self.assertEqual(len(rows["green"]), 512)
+        self.assertEqual(len(set(map(tuple, rows["green"]))), 512)
+        self.assertTrue(all(0 <= i < 16 and 0 <= j < 16 and s == t in (0, 1)
+                            for i, s, j, t in rows["green"]))
+        work = self.workspace()
+        out = work / "output"
+        out.mkdir()
+        for number in ("001", "002"):
+            (out / f"zvo_out_{number}.dat").write_text("-1 0 1 0 0 0\n")
+            for stem, key in (("cisajs", "green"), ("cisajscktalt", "density")):
+                np.savetxt(out / f"zvo_{stem}_{number}.dat", [r + [0, 0] for r in rows[key]])
+        arrays = {}
+        measure_series(case, work, None, None, arrays, False)
+        original = arrays["green_002.dat"]
+        self.assertEqual(original.shape, (512, 6))
+        changed = original.copy()
+        changed[-1, -1] = 0.01
+        self.assertGreater(agree({"g": original}, {"g": changed}, plan["policy"])["g"]["tolerance_fraction"], 1)
+        for damaged in (original[:-1], original[::-1], np.vstack((original[:-1], original[0]))):
+            np.savetxt(out / "zvo_cisajs_002.dat", damaged)
+            with self.assertRaisesRegex(ValueError, "green operators"):
+                measure_series(case, work, None, None, {}, False)
 
     def test_cuda_sr_fixed_work(self):
         from device_cg import selection, summarize
