@@ -54,9 +54,11 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   m->inputs = bytes;
   CHAIN_ARRAY(result, ChainResult, count);
   CHAIN_ARRAY(energy, double, total);
-  CHAIN_ARRAY(green, double, observations*count);
   CHAIN_ARRAY(moments, double, rows*(rows+1));
-  m->outputEnd = bytes;
+  CHAIN_ARRAY(green, double, observations*count);
+  /* A completed ensemble leaves the ordered sum in the first row.
+   * The other rows are scratch, including on a full host retry. */
+  m->outputEnd = bytes - (count-1)*observations*sizeof(double);
   CHAIN_ARRAY(columns, double, rows*total);
   CHAIN_ARRAY(inverse, double, count*n*n);
   CHAIN_ARRAY(scratch, double, count*n*n);
@@ -67,6 +69,11 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
 #undef CHAIN_ARRAY
   m->bytes = bytes;
   return 1;
+}
+
+static inline size_t chainReductionSize(const ChainModel *m) {
+  if (m->rows) return (size_t)m->rows * ((size_t)m->rows + 1);
+  return m->count > 1 ? (size_t)m->ng + m->nd : 0;
 }
 
 #ifdef __cplusplus

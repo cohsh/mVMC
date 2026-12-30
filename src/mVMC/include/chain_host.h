@@ -97,16 +97,18 @@ static void initializeChains(ChainModel *m, MPI_Comm comm) {
 
 static int hostChainBatch(ChainModel *m) {
   int success = 1;
-#pragma omp parallel for reduction(&:success)
-  for (int c = 0; c < m->count; ++c) {
-    ChainStep state;
-    success &= runChain(m, c, &state, NULL);
-  }
-  if (success && m->rows) {
-    const size_t elements = (size_t)m->rows*(m->rows+1);
-#pragma omp parallel for
-    for (size_t k = 0; k < elements; ++k)
-      m->moments[k] = chainMoment(m->rows, m->samples, m->columns, m->energy, k);
+  const size_t elements = chainReductionSize(m);
+#pragma omp parallel
+  {
+#pragma omp for reduction(&:success)
+    for (int c = 0; c < m->count; ++c) {
+      ChainStep state;
+      success &= runChain(m, c, &state, NULL);
+    }
+    if (success && elements) {
+#pragma omp for
+      for (size_t k = 0; k < elements; ++k) chainReduce(m, k);
+    }
   }
   return success;
 }
@@ -135,18 +137,13 @@ static void commitChains(const ChainModel *m, const char *backend) {
     Etot2 += energy*energy;
     if (!finite_complex(Etot) || !finite_complex(Etot2)) chainError("energy sum overflow");
   }
-  /* Merge unnormalized sums in stream order. The existing reduction
-   * applies the weight of all retained visits exactly once. */
-  for (int c = 0; c < m->count; ++c) {
-    const double *g = m->green + (size_t)c*(m->ng+m->nd);
-    for (int k = 0; k < m->ng+m->nd; ++k) {
-      if (!isfinite(g[k])) chainError("nonfinite Green function");
-      double complex *sum = k < m->ng ? &PhysCisAjs[k] :
-          k - m->ng < NCisAjsCktAltDC ? &PhysCisAjsCktAltDC[k-m->ng] :
-                                        &PhysNBodyG[k-m->ng-NCisAjsCktAltDC];
-      *sum += g[k];
-      if (!finite_complex(*sum)) chainError("Green function sum overflow");
-    }
+  /* WeightAverageGreenFunc normalizes the merged sums exactly once. */
+  for (int k = 0; k < m->ng+m->nd; ++k) {
+    if (!isfinite(m->green[k])) chainError("nonfinite Green function sum");
+    double complex *sum = k < m->ng ? &PhysCisAjs[k] :
+        k - m->ng < NCisAjsCktAltDC ? &PhysCisAjsCktAltDC[k-m->ng] :
+                                      &PhysNBodyG[k-m->ng-NCisAjsCktAltDC];
+    *sum = m->green[k];
   }
   if (m->rows) {
     const int elements = SRBufferLayout().moments;

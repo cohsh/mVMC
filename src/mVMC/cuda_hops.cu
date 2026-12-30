@@ -150,14 +150,13 @@ static __global__ void sampleChains(ChainModel m, int packed) {
   runChain(&m, blockIdx.x, &state, packed ? tile : NULL);
 }
 
-/* Direct SR reads the columns and local energies where they were made.
- * A failed chain must never expose uninitialized columns to the reduction. */
+/* Never read partial Green sums or SR columns from a failed chain. */
 static __global__ void reduceChains(ChainModel m, size_t elements) {
   for (int i = 0; i < m.count; ++i)
     if (!m.result[i].complete) return;
   for (size_t k = (size_t)blockIdx.x*blockDim.x + threadIdx.x; k < elements;
        k += (size_t)gridDim.x*blockDim.x)
-    m.moments[k] = chainMoment(m.rows, m.samples, m.columns, m.energy, k);
+    chainReduce(&m, k);
 }
 
 int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
@@ -169,7 +168,7 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
   int ok = cudaMalloc((void **)&data, host->bytes) == cudaSuccess &&
            chainBind(&device, data) &&
            cudaMemcpy(data, buffer, host->inputs, cudaMemcpyHostToDevice) == cudaSuccess &&
-           cudaMemsetAsync(data + host->inputs, 0, host->outputEnd - host->inputs) == cudaSuccess;
+           cudaMemsetAsync(device.result, 0, host->count*sizeof(ChainResult)) == cudaSuccess;
   if (ok) {
     size_t shared = 0;
     if (host->ng > host->n && host->n <= 256) {
@@ -187,8 +186,8 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer) {
     sampleChains<<<host->count, hopThreads, shared>>>(device, shared != 0);
     ok = cudaGetLastError() == cudaSuccess;
   }
-  if (ok && host->rows) {
-    const size_t size = (size_t)host->rows * (host->rows + 1);
+  const size_t size = chainReductionSize(host);
+  if (ok && size) {
     const size_t blocks = 1 + (size-1)/hopThreads;
     reduceChains<<<(unsigned)(blocks > 65535 ? 65535 : blocks), hopThreads>>>(device, size);
     ok = cudaGetLastError() == cudaSuccess;
