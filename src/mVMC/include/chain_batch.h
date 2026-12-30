@@ -12,7 +12,7 @@ typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen;
   int stored, compact, momentCount, deferred;
-  int orbitalSchedule, recovered, ordered;
+  int orbitalSchedule, recovered, ordered, stageProducts;
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;

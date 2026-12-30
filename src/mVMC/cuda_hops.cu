@@ -145,16 +145,60 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
 
 /* A block carries its own random stream through warmup and all stored
  * visits. No host decision or copy is required between proposals. */
-static __global__ void sampleChains(ChainModel m, int packed, int first, double initial) {
+static __global__ __launch_bounds__(hopThreads, 2) void sampleChains(ChainModel m, int packed, int first, double initial) {
   __shared__ ChainStep state;
   extern __shared__ double tile[];
   runChain(&m, first + blockIdx.x, &state, packed ? tile : NULL, initial);
+}
+
+/* Stage short panels of consecutive visits for compact SR. Read each
+ * derivative once and retain one ordered accumulator per output row.
+ * No partial sums cross a panel boundary. */
+enum { MomentRows = 8, MomentVisits = hopThreads / MomentRows };
+
+static __device__ void compactMoments(const ChainModel *m) {
+  __shared__ double panel[MomentVisits][MomentRows], energy[MomentVisits];
+  const int lane = threadIdx.x % MomentRows, visit = threadIdx.x / MomentRows;
+  for (size_t i = (size_t)blockIdx.x*MomentRows + lane; i - lane < (size_t)m->rows;
+       i += (size_t)gridDim.x*MomentRows) {
+    double mean = 0, square = 0, weighted = 0;
+    for (size_t base = 0; base < (size_t)m->samples; base += MomentVisits) {
+      const size_t sample = base + visit;
+      if (sample < (size_t)m->samples) {
+        if (i < (size_t)m->rows) panel[visit][lane] = m->columns[sample*m->rows+i];
+        if (!lane) energy[visit] = m->energy[sample];
+      }
+      __syncthreads();
+      if (!visit && i < (size_t)m->rows) {
+#pragma unroll
+        for (int j = 0; j < MomentVisits; ++j) {
+          if (base+j < (size_t)m->samples) {
+            const double v = panel[j][lane];
+            /* Row zero is exactly one for all accepted chain samples. */
+            mean = chainAddProduct(mean, v, 1.0);
+            square = chainAddProduct(square, v, v);
+            weighted = chainAddProduct(weighted, v, energy[j]);
+          }
+        }
+      }
+      __syncthreads();
+    }
+    if (!visit && i < (size_t)m->rows) {
+      m->moments[i] = mean;
+      m->moments[m->rows+i] = square;
+      m->moments[2*(size_t)m->rows+i] = weighted;
+    }
+  }
 }
 
 /* Never read partial Green sums or SR columns from a failed chain. */
 static __global__ void reduceChains(ChainModel m, size_t elements) {
   for (int i = 0; i < m.count; ++i)
     if (m.result[i].complete != 1) return;
+  if (m.compact) {
+    compactMoments(&m);
+    return;
+  }
   for (size_t k = (size_t)blockIdx.x*blockDim.x + threadIdx.x; k < elements;
        k += (size_t)gridDim.x*blockDim.x)
     chainReduce(&m, k);
@@ -173,13 +217,16 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   ChainModel device = *host;
   const size_t length = host->outputEnd - host->outputStart;
   const int fresh = !workspace->data;
+  const size_t terms = host->rows && host->n <= hopThreads ?
+      ChainWindow * (size_t)((host->n / 2) | 1) * sizeof(double) : 0;
   if (fresh) {
     workspace->out = (unsigned char *)malloc(length);
     if (!workspace->out || cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess)
       return 0;
     if (host->rows || (host->ng > host->n && host->n <= 256)) {
-      const size_t tile = (host->rows ? (size_t)host->rows :
+      size_t tile = (host->rows ? (size_t)host->rows :
                            (size_t)host->n * (host->n/2)) * sizeof(double);
+      if (tile < terms) tile = terms;
       int id, limit;
       cudaFuncAttributes attrs;
       if (cudaGetDevice(&id) == cudaSuccess &&
@@ -195,6 +242,7 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
    * Only SR changes the parameters in the prefix before that snapshot. */
   unsigned char *data = workspace->data, *out = workspace->out;
   host->uploaded = fresh ? host->inputs : (host->rows ? host->outputStart : 0);
+  device.stageProducts = terms && workspace->shared >= terms;
   int ok = chainBind(&device, data) &&
            (!host->uploaded || cudaMemcpy(data, buffer, host->uploaded, cudaMemcpyHostToDevice)
                                   == cudaSuccess) &&
@@ -208,7 +256,8 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   const ChainResult *status = (const ChainResult *)(out + offset);
   while (ok) {
     if (size) {
-      const size_t blocks = 1 + (size-1)/hopThreads;
+      const size_t blocks = host->compact ? 1 + (host->rows-1)/MomentRows :
+        1 + (size-1)/hopThreads;
       reduceChains<<<(unsigned)(blocks > 65535 ? 65535 : blocks), hopThreads>>>(device, size);
       if (cudaGetLastError() != cudaSuccess) return 0;
     }

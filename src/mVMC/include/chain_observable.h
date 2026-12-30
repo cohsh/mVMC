@@ -82,7 +82,7 @@ static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
   if (hop.from == hop.dest) return 1.0;
   if (row >= m->n || occupied[row] != hop.from) return NAN;
   const double next = repaired ? *repaired :
-      chainProposedPf(m, occupied, inverse, pf, row, hop.dest, NULL, tile);
+      chainProposedPf(m, occupied, inverse, pf, row, hop.dest, NULL, tile, NULL);
   if (!isfinite(next)) return NAN;
   const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field);
   if (!isfinite(exponent)) return NAN;

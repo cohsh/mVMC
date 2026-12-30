@@ -80,12 +80,13 @@ static inline double orderedHopDot(const double *line, size_t stride, const doub
                                    int first, int end, int oppositeOnly) {
   double sum = 0.0;
   for (int j = first; j < end; ++j) {
+    const double a = line[(j - first) * stride];
     const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
 #ifdef __CUDA_ARCH__
-    sum = __dsub_rn(sum, __dmul_rn(line[(j - first) * stride], v[orbital]));
+    sum = __dsub_rn(sum, v ? __dmul_rn(a, v[orbital]) : a);
 #else
     /* Keep multiplication and subtraction separate even with contraction enabled. */
-    const volatile double term = line[(j - first) * stride] * v[orbital];
+    const volatile double term = v ? a * v[orbital] : a;
     sum -= term;
 #endif
   }

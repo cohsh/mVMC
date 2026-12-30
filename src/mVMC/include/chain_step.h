@@ -48,10 +48,12 @@ static int *chainSites(const ChainModel *m, const int *occupied) {
 /* The two orientations of a stored inverse need not be exact negatives.
  * Use the row for proposals and the column product for accepted updates. */
 static CHAIN_FN inline double chainProposedPf(const ChainModel *m, const int *occupied,
-    const double *inverse, double pf, int row, int dest, int *direct, const double *tile) {
+    const double *inverse, double pf, int row, int dest, int *direct, const double *tile,
+    const double *products) {
   const HopTarget hop = {row, dest};
   const int half = m->n / 2, first = row < half ? half : 0;
-  const double next = pf * (tile ?
+  const double next = pf * (products ?
+      orderedHopDot(products, 1, NULL, occupied, hop, first, first + half, 1) : tile ?
       orderedHopDot(tile + row, m->n, m->slater + (size_t)dest * (2*m->sites),
                     occupied, hop, first, first + half, 1) :
       hopContraction(m->n, 2*m->sites, 1, m->slater, inverse, occupied, &hop, 0, 0, 1));
@@ -258,12 +260,12 @@ static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
 
 static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s,
     const int *occupied, const int *cfg, const double *inverse, const double *field,
-    ChainProposal *p, const double *repaired) {
+    ChainProposal *p, const double *repaired, const double *products) {
   if (!p->valid) return 0;
   const int row = p->move.row, dest = p->move.dest;
   int direct = 1;
   const double next = repaired ? *repaired :
-      chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct, NULL);
+      chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct, NULL, products);
   if (!isfinite(next)) return -2;
   const double exponent = chainExponent(m, cfg, occupied[row], dest, field);
   const double draw = p->draw;
@@ -446,11 +448,32 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     int changed = sample <= 0;
     for (int k = 0; k < m->interval;) {
       chainDraw(m, s, occupied, cfg, m->interval-k);
+      const double *products = NULL;
+#ifdef __CUDACC__
+      /* Distribute the independent terms of each proposed row across
+       * a warp. The deciding lanes still sum in electron order. Reuse
+       * the measurement tile between visits, including after a rejection. */
+      if (m->stageProducts) {
+        const int half = n/2, pitch = half | 1;
+        for (int t = CHAIN_LANE/warpSize; t < s->length; t += CHAIN_WIDTH/warpSize) {
+          const ChainProposal *p = s->proposals + s->start[t];
+          if (!p->valid) continue;
+          const int row = p->move.row;
+          const int first = row < half ? half : 0;
+          const double *line = inverse + (size_t)row*n + first;
+          const double *v = m->slater + (size_t)p->move.dest*(2*m->sites);
+          for (int j = CHAIN_LANE % warpSize; j < half; j += warpSize)
+            tile[t*pitch+j] = __dmul_rn(line[j], v[occupied[first+j]]);
+        }
+        CHAIN_SYNC();
+        if (CHAIN_LANE < ChainWindow) products = tile + CHAIN_LANE*pitch;
+      }
+#endif
       if (CHAIN_LANE < ChainWindow) {
         int status = 0;
         if (CHAIN_LANE < s->length) {
           ChainProposal *p = s->proposals + s->start[CHAIN_LANE];
-          status = chainDecision(m, s, occupied, cfg, inverse, cached, p, NULL);
+          status = chainDecision(m, s, occupied, cfg, inverse, cached, p, NULL, products);
           p->action = status;
         }
         /* Acceptance and every exceptional status stop speculative work.
@@ -477,7 +500,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair))
           return 0;
         if (!CHAIN_LANE)
-          chosen->action = chainDecision(m, s, occupied, cfg, inverse, cached, chosen, &s->repair.pf);
+          chosen->action = chainDecision(m, s, occupied, cfg, inverse, cached, chosen, &s->repair.pf, NULL);
         CHAIN_SYNC();
         action = chosen->action;
         CHAIN_SYNC();

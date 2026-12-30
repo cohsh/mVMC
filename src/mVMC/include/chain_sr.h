@@ -52,6 +52,15 @@ static CHAIN_FN inline void chainDerivative(const ChainModel *m, const int *occu
   CHAIN_SYNC();
 }
 
+static CHAIN_FN inline double chainAddProduct(double sum, double a, double b) {
+#ifdef __CUDA_ARCH__
+  return __dadd_rn(sum, __dmul_rn(a, b));
+#else
+  const volatile double term = a * b;
+  return sum + term;
+#endif
+}
+
 /* The last vector is HO. Compact storage needs only O0*Oi and Oi*Oi
  * before it. Stored dense SR forms OO with the existing matrix product.
  * Every chain visit has unit weight. Normalize once in SRReduceMoments. */
@@ -63,12 +72,7 @@ static CHAIN_FN inline double chainMoment(const ChainModel *m, size_t element) {
   for (int s = 0; s < m->samples; ++s) {
     const double *o = m->columns + (size_t)s * rows;
     const double right = ho ? m->energy[s] : o[j];
-#ifdef __CUDA_ARCH__
-    sum = __dadd_rn(sum, __dmul_rn(o[i], right));
-#else
-    const volatile double term = o[i] * right;
-    sum += term;
-#endif
+    sum = chainAddProduct(sum, o[i], right);
   }
   return sum;
 }
