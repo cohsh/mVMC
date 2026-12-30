@@ -225,8 +225,8 @@ static void commitChains(const ChainModel *m, const char *backend) {
           "host_starts=%d ordered=%d deferred=%d\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
           m->ng+m->nd, m->rows, gpu ? m->uploaded : 0,
-          gpu ? (1 + (size_t)(m->recovered != 0)) * (m->outputEnd - m->outputStart)
-                + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0, m->ordered, gpu && m->deferred);
+          gpu ? m->downloaded + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0,
+          m->ordered, gpu && m->deferred);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (m->localParts >= 0)
     fprintf(stderr, "MVMC_CHAIN_MIX local_parts=%d attempts=%d\n", m->localParts, m->interval);

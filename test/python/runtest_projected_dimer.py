@@ -258,6 +258,65 @@ def check_cuda_hops(solver, directory, label, pair, local, procs, *, no_device, 
         raise AssertionError((stage, label, initial, visits["sample"]))
 
 
+def check_square_chains(solver, directory, no_device):
+    """Compare visit traces with every density product in the same two bins."""
+    from runtest_varbin import prepare_case
+
+    # A half-filled plaquette in row-major site order. Request all 64
+    # ordered density products, including n_i^2 and both spin orientations.
+    number = [(i, s, i, s) for s in (0, 1) for i in range(4)]
+    rows = [a+b for a in number for b in number]
+    edges = [f"{i} {s} {i ^ delta} {s} 1 0" for i, s, _, _ in number for delta in (1, 2)]
+    signs = np.array([1, -1, -1, 1, -1, 1, 1, -1])
+    # The mixed draw consumes four words per attempt. Two bins cross
+    # a generator refill and retain the same walkers across the boundary.
+    count, samples, parts, attempts = 4, 128, 9, 3
+    reports = []
+    for backend in ("cpu", "cuda"):
+        work = directory / f"chains-square-{backend}"
+        prepare_case(work, complex_type=0, gutz_count=1, mode=1)
+        dimer.update_modpara(work / "modpara.def", dict(NDataIdxStart=1, NDataQtySmp=2, NVMCSample=samples),
+                             require_existing=True)
+        dimer.write_def(work, "trans.def", "NTransfer", len(edges), edges)
+        dimer.write_def(work, "greentwo.def", "NCisAjsCktAltDC", len(rows),
+                        [" ".join(map(str, row)) for row in rows])
+        with (work / "namelist.def").open("a") as names:
+            names.write("TwoBodyG greentwo.def\n")
+        with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHAINS=str(count),
+                        MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1", MVMC_CHAIN_SQUARE="2",
+                        MVMC_CHAIN_LOCAL=str(parts), MVMC_CHAIN_ATTEMPTS=str(attempts)):
+            dimer.run(solver, work)
+        report = chain_reports(work, count, square=2, local_parts=parts, attempts=attempts)
+        reports.append(report)
+        expected = "fallback" if no_device and backend == "cuda" else backend
+        for b, step in enumerate(report["steps"]):
+            if step["backend"] != expected or step["green"] != len(rows):
+                raise AssertionError((work.name, step))
+            out = work / "output"
+            suffix = f"_{b+1:03d}.dat"
+            data = dimer.read_green(out / ("zvo_cisajscktalt" + suffix))
+            np.testing.assert_array_equal(data[:, :-2], rows)
+            np.testing.assert_array_equal(data[:, -1], 0)
+            density = data[:, -2].reshape(8, 8)
+            # Contract the two-point table independently of the per-visit
+            # square. Every product and its bin mean are dyadic here.
+            reference = (np.trace(density[:4, 4:])/4, signs @ density @ signs / 64)
+            visit = slice(b*samples//count, (b+1)*samples//count)
+            means = [np.mean(np.asarray(report[key])[:, visit])
+                     for key in ("double_occupancy", "staggered_z2", "energy")]
+            np.testing.assert_array_equal(means[:2], reference)
+            np.testing.assert_allclose(means[2], dimer.one_bin(out / ("zvo_out" + suffix)),
+                                       rtol=0, atol=dimer.IDENTITY_TOLERANCE)
+    cpu, gpu = reports
+    for left, right in zip(cpu["steps"], gpu["steps"]):
+        np.testing.assert_array_equal(left["accepted_by_chain"], right["accepted_by_chain"])
+    for key in ("double_occupancy", "staggered_z2"):
+        if not np.ptp(cpu[key]):
+            raise AssertionError(f"Constant square diagnostic: {key}")
+        np.testing.assert_array_equal(cpu[key], gpu[key])
+    np.testing.assert_allclose(cpu["energy"], gpu["energy"], rtol=0, atol=dimer.IDENTITY_TOLERANCE)
+
+
 def check_chain_batch(solver, directory, local, no_device, ordered):
     # The single-component state has the same analytic energy. Compare
     # four independent runs with the combined estimator on identical draws.
@@ -486,6 +545,7 @@ def exercise(build, directory, *, cuda=False, no_device=False):
         if cmake_enabled(settings.get("MVMC_CUDA_HOPS", "OFF")):
             blocked = cmake_enabled(settings.get("PFAFFIAN_BLOCKED", "OFF"))
             if not blocked:
+                check_square_chains(solver, directory, no_device)
                 check_chain_batch(solver, directory, local, no_device,
                                   cmake_enabled(settings.get("MVMC_CUDA_ORDERED", "OFF")))
             for label, pair in cases.items():

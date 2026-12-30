@@ -28,10 +28,10 @@ typedef struct {
   double *energy, *green, *moments;
   double *columns, *inverse, *scratch, *terms;
   int *cfg, *pivots;
-  size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded;
+  size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded, downloaded;
 } ChainModel;
 
-enum { ChainStartDeclined = -1 };
+enum { ChainStartDeclined = -1, ChainStartReady = 2 };
 
 enum { ChainSerial = 1, ChainRowUnique, ChainUnique };
 

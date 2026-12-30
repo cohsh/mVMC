@@ -261,6 +261,7 @@ def require_cuda_unset():
     """Only individual device trials may enable a CUDA solver path."""
     for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
                 "MVMC_CHAINS", "MVMC_CHAIN_TRACE", "MVMC_CHAIN_BACKEND",
+                "MVMC_CHAIN_LOCAL", "MVMC_CHAIN_ATTEMPTS", "MVMC_CHAIN_SQUARE",
                 "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_TEST_CHAIN_SR_REPLAY", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
