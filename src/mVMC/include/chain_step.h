@@ -67,10 +67,19 @@ static CHAIN_FN inline double chainField(const ChainModel *m, const int *cfg, in
   return h;
 }
 
-static CHAIN_FN inline void chainFields(const ChainModel *m, const int *cfg, double *field) {
-  for (int i = CHAIN_LANE; i < m->sites; i += CHAIN_WIDTH)
+/* Start site sums on the first free warp when computing column products.
+ * That caller already synchronizes at its product validity check. */
+static CHAIN_FN inline void chainFields(const ChainModel *m, const int *cfg,
+                                        double *field, int columns) {
+  if (!field) return;
+  int first = CHAIN_LANE;
+#ifdef __CUDACC__
+  first -= ((columns + warpSize - 1) / warpSize * warpSize) % CHAIN_WIDTH;
+  if (first < 0) first += CHAIN_WIDTH;
+#endif
+  for (int i = first; i < m->sites; i += CHAIN_WIDTH)
     field[i] = chainField(m, cfg, i);
-  CHAIN_SYNC();
+  if (!columns) CHAIN_SYNC();
 }
 
 /* Contract only the affected fields. The input planner admits the same
@@ -126,17 +135,31 @@ static CHAIN_FN inline int chainDirectValue(const ChainModel *m, int *occupied,
  * A caller that still mirrors the host optionally retains the product. */
 static CHAIN_FN inline int chainUpdate(int n, int sites2, const double *slater,
     double *inverse, const int *occupied, HopTarget move,
-    double *product, double *scaled, double *mirror, int oppositeOnly) {
+    double *product, double *scaled, double *mirror,
+    const ChainModel *chain, const int *cfg, double *field) {
+  /* Only a device chain always starts from the checked block inverse.
+   * Its same-spin blocks stay zero under paired corrections. A host
+   * chain can also start from a general skew factorization. */
+#ifdef __CUDACC__
+  const int narrow = chain != NULL;
+#else
+  const int narrow = 0;
+#endif
+  const int columns = narrow ? n/2 : n;
+  const int first = move.row < columns ? 0 : columns;
   int valid = 1;
-  for (int j = CHAIN_LANE; j < n; j += CHAIN_WIDTH) {
+  for (int k = CHAIN_LANE; k < columns; k += CHAIN_WIDTH) {
+    const int j = first + k;
     const double value = hopContraction(n, sites2, 1, slater, inverse, occupied, &move,
-                                        j, 1, oppositeOnly);
+                                        j, 1, chain != NULL);
     product[j] = value;
+    if (narrow) product[columns - first + k] = 0.0;
     if (mirror) mirror[j] = value;
     valid &= isfinite(value) && (j != move.row || fabs(value) >= DBL_MIN);
   }
+  chainFields(chain, cfg, field, columns);
   if (!CHAIN_ALL(valid)) return 0;
-  CHAIN_CORRECT(n, move.row, inverse, product, scaled, n%2 == 0);
+  if (!CHAIN_CORRECT(n, move.row, inverse, product, scaled, n%2 == 0, narrow)) return 0;
   CHAIN_SYNC();
   return 1;
 }
@@ -330,7 +353,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
    * per configuration. Rejections, direct ratio checks and observations
    * preserve the charges. A scalar worker needs only two fields per hop. */
   double *cached = m->sites <= CHAIN_WIDTH ? field : NULL;
-  if (cached) chainFields(m, cfg, cached);
+  chainFields(m, cfg, cached, 0);
   for (int sample = -m->warmup; sample < per; ++sample) {
     for (int k = 0; k < m->interval;) {
       chainDraw(m, s, occupied, cfg, m->interval-k);
@@ -374,9 +397,9 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         ++result->accepted;
       }
       CHAIN_SYNC();
-      if (cached) chainFields(m, cfg, cached);
+      if (action != 1) chainFields(m, cfg, cached, 0);
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
-                                     move, product, scaled, NULL, 1)) {
+                                     move, product, scaled, NULL, m, cfg, cached)) {
         if (CHAIN_LANE == 0) s->pf *= -product[move.row];
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
@@ -385,7 +408,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     }
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
-    if (field && !cached) chainFields(m, cfg, field);
+    if (!cached) chainFields(m, cfg, field, 0);
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
                       green, m->energy + index, &s->repair, scratch, pivots, tile)) return 0;
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);
