@@ -19,6 +19,27 @@ static int chainNumber(const int *row) {
   return chainOrbital(row[0], row[1]);
 }
 
+/* A sign changes the derivative, but not the destination slot. Establish
+ * the strongest race-free layout from the actual map once per run. */
+static int chainOrbitalSchedule(const ChainModel *m) {
+  int *seen = calloc((size_t)NSlater, sizeof(*seen));
+  if (!seen) return ChainSerial;
+  int order = ChainUnique;
+  for (int i = 0; i < m->sites && order != ChainSerial; ++i) {
+    for (int j = 0; j < m->sites; ++j) {
+      const int k = abs(m->orbital[(size_t)i*m->sites+j]) - 1;
+      if (seen[k] == i+1) {
+        order = ChainSerial;
+        break;
+      }
+      if (seen[k]) order = ChainRowUnique;
+      seen[k] = i+1;
+    }
+  }
+  free(seen);
+  return order;
+}
+
 static void chainOperators(ChainModel *m) {
   memcpy(m->slater, SlaterElm_real, orbitalEntries()*sizeof(double));
   memset(m->onsite, 0, (size_t)Nsite*sizeof(double));
@@ -81,6 +102,7 @@ static void chainOperators(ChainModel *m) {
   }
   if (m->nj && !projectionFieldSize(peak, m->coupling))
     chainError("correlation field exceeds its error bound");
+  if (m->rows && !m->orbitalSchedule) m->orbitalSchedule = chainOrbitalSchedule(m);
 }
 
 static void initializeChains(ChainModel *m, MPI_Comm comm) {

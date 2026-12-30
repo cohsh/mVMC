@@ -8,19 +8,34 @@
  * the overlap. Only the up-down block contributes to d log Pf / d F.
  * Multiple site pairs can share a parameter. Keep the original electron
  * order and a single writer for this chain's zero-initialized column. */
-static CHAIN_FN inline void chainDerivative(int n, int sites, const int *occupied,
-                                           const double *inverse, const int *orbital,
+static CHAIN_FN inline void chainDerivative(const ChainModel *m, const int *occupied,
+                                           const double *inverse,
                                            double *slaterDerivative) {
   CHAIN_SYNC();
-  if (CHAIN_LANE == 0) {
-    const int pairs = n / 2;
-    for (int i = 0; i < pairs; ++i) {
-      const int *map = orbital + (size_t)occupied[i] * sites;
-      for (int j = pairs; j < n; ++j) {
-        const int key = map[occupied[j] - sites];
-        const double entry = inverse[(size_t)i * n + j];
+  const int n = m->n, pairs = n / 2;
+  int first = 0, stride = 1, lane = 0, width = 1;
+#ifdef __CUDACC__
+  if (m->orbitalSchedule != ChainSerial) {
+    width = warpSize;
+    lane = CHAIN_LANE % width;
+    if (m->orbitalSchedule == ChainUnique) {
+      first = CHAIN_LANE / width;
+      stride = CHAIN_WIDTH / width;
+    }
+  }
+#endif
+  if (CHAIN_LANE < width * stride) {
+    for (int i = first; i < pairs; i += stride) {
+      const int *map = m->orbital + (size_t)occupied[i] * m->sites;
+      for (int j = pairs + lane; j < n; j += width) {
+        const int key = map[occupied[j] - m->sites];
+        const double entry = inverse[(size_t)i*n + j];
         slaterDerivative[(key > 0 ? key : -key) - 1] += key > 0 ? -entry : entry;
       }
+#ifdef __CUDACC__
+      /* The next up-spin electron may share a slot with this one. */
+      if (m->orbitalSchedule == ChainRowUnique) __syncwarp();
+#endif
     }
   }
   CHAIN_SYNC();

@@ -285,24 +285,47 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
   return s->sinceRefresh >= m->sites || direct ? 2 : 1;
 }
 
-/* A repeated orbital label can map to the same derivative slot. */
+/* Correlation derivatives are integer counts. Even the sum of their
+ * absolute increments fits exactly in binary64 under this site bound. */
+static CHAIN_FN inline void chainCount(double *slot, int value, int parallel) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
+  if (parallel) {
+    atomicAdd(slot, (double)value);
+    return;
+  }
+#else
+  (void)parallel;
+#endif
+  *slot += value;
+}
+
 static CHAIN_FN inline void chainColumn(const ChainModel *m, const int *occupied,
-                                        const int *cfg, const double *inverse, double *column) {
+                                        const int *cfg, const double *inverse,
+                                        double *output, double *tile) {
+  double *column = tile ? tile : output;
   for (int i = CHAIN_LANE; i < m->rows; i += CHAIN_WIDTH) column[i] = i == 0;
   CHAIN_SYNC();
-  if (CHAIN_LANE == 0) {
-    for (int i = 0; i < m->sites; ++i) {
-      if (m->ngutz) column[1+m->gutz[i]] += chainDensity(cfg, i, i+m->sites);
+  int workers = 1;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
+  if (m->sites <= (1 << 26)) workers = CHAIN_WIDTH;
+#endif
+  if (CHAIN_LANE < workers) {
+    for (int i = CHAIN_LANE; i < m->sites; i += workers) {
+      if (m->ngutz) chainCount(column + 1+m->gutz[i], chainDensity(cfg, i, i+m->sites), workers > 1);
       if (!m->nj) continue;
       const int charge = chainCharge(cfg, m->sites, i);
+      if (!charge) continue;
       for (int j = i+1; j < m->sites; ++j) {
         const int p = m->jastrow[(size_t)i*m->sites+j];
-        column[1+m->ngutz+p] += charge * chainCharge(cfg, m->sites, j);
+        chainCount(column + 1+m->ngutz+p, charge * chainCharge(cfg, m->sites, j), workers > 1);
       }
     }
   }
-  chainDerivative(m->n, m->sites, occupied, inverse, m->orbital,
-                  column + 1 + m->ngutz + m->nj);
+  chainDerivative(m, occupied, inverse, column + 1 + m->ngutz + m->nj);
+  if (tile) {
+    for (int i = CHAIN_LANE; i < m->rows; i += CHAIN_WIDTH) output[i] = column[i];
+    CHAIN_SYNC();
+  }
 }
 
 static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const int *occupied,
@@ -428,8 +451,9 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     const size_t index = (size_t)id*per + sample;
     if (!cached) chainFields(m, cfg, field, 0);
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
-                      green, m->energy + index, &s->repair, scratch, pivots, tile, changed)) return 0;
-    if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);
+                      green, m->energy + index, &s->repair, scratch, pivots,
+                      m->rows ? NULL : tile, changed)) return 0;
+    if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows, tile);
   }
 #ifdef __CUDACC__
   if (occupied == s->labels)

@@ -12,6 +12,7 @@ typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen;
   int stored, compact, momentCount;
+  int orbitalSchedule;
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
@@ -24,6 +25,8 @@ typedef struct {
   int *cfg, *pivots;
   size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded;
 } ChainModel;
+
+enum { ChainSerial = 1, ChainRowUnique, ChainUnique };
 
 typedef struct {
   unsigned char *data, *out;

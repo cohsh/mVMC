@@ -174,8 +174,9 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
     workspace->out = (unsigned char *)malloc(length);
     if (!workspace->out || cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess)
       return 0;
-    if (host->ng > host->n && host->n <= 256) {
-      const size_t tile = (size_t)host->n * (host->n/2) * sizeof(double);
+    if (host->rows || (host->ng > host->n && host->n <= 256)) {
+      const size_t tile = (host->rows ? (size_t)host->rows :
+                           (size_t)host->n * (host->n/2)) * sizeof(double);
       int id, limit;
       cudaFuncAttributes attrs;
       if (cudaGetDevice(&id) == cudaSuccess &&
