@@ -1,10 +1,12 @@
 """Exercise the fixed-state reference, process accounting and precision report."""
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
@@ -32,15 +34,29 @@ def exercise(build, directory):
         raise AssertionError(single)
     run(DIMER, build, directory / "invalid", "--seeds", 11, 11, status=2)
     tool = PERF / "measure.py"
-    # A version query may exit before the kernel accounts for any pages.
-    # Touch a known working set in the timed child and check the byte units.
+    # A short-lived process can have a coarsely accounted RSS, especially
+    # on systems with large pages. Observe the real wait4 record used by
+    # the timer so that the byte conversion has an independent oracle.
+    sys.path.insert(0, str(PERF))
+    from measure import measure
+    wait4 = os.wait4
+    peaks = []
+
+    def observe_child(pid, options):
+        result = wait4(pid, options)
+        peaks.append(result[2].ru_maxrss)
+        return result
+
     size = 16 * 1024 * 1024
     log = directory / "memory.log"
-    measured = run(tool, "--cwd", directory, "--log", log, "--", sys.executable,
-                   "-c", f"data = b'x' * {size}; print(len(data))")
-    if (measured["exit_code"] or measured["max_rss_bytes"] < size
+    command = [sys.executable, "-c", f"data = b'x' * {size}; print(len(data))"]
+    with log.open("xb") as stream, patch.object(os, "wait4", observe_child):
+        measured = measure(command, directory, stream)
+    peak, = peaks
+    unit = 1024 if sys.platform.startswith("linux") else 1
+    if (measured["exit_code"] or peak <= 0 or measured["max_rss_bytes"] != peak * unit
             or measured["wall_seconds"] <= 0 or log.read_text().strip() != str(size)):
-        raise AssertionError(measured)
+        raise AssertionError((measured, peak))
     failed = run(tool, "--cwd", directory, "--log", directory / "failed.log",
                  "--", sys.executable, "-c", "raise SystemExit(7)", status=1)
     if failed["exit_code"] != 7:
