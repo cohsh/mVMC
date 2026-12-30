@@ -5,6 +5,12 @@ description: Plan, build, run, resume and compare mVMC benchmarks. Use for match
 
 # Profile mVMC with matched controls
 
+Check the [toolkit declaration](../../benchmarks/speedup-toolkit.json)
+and [upgrade procedure](../../benchmarks/README.md#benchmark-dependencies)
+at startup and between studies. Use the shared schedule, cost policy and
+descriptive statistics via the driver. Keep the original harness for
+resumed work. Send reusable changes to the toolkit with a synthetic test.
+
 Record the solver and submodule revisions, compiler flags, libraries, node type,
 affinity, MPI ranks, OpenMP team size and BLAS threads. Freeze the Hamiltonian,
 trial parameters, output list and projection grid. Keep input generation, SR
@@ -35,6 +41,10 @@ For accepted hops, measure the inverse and charge field work together
 when they overlap. For local energy, separate an energy-only run from
 selected and full correlation outputs. Use the same labels in each pair.
 Report repeated visits and accepted moves alongside the sample count.
+For full Green matrices, separate first-use CUDA setup from later bins,
+check byte counters in both directions and compare every original label.
+Include both a short and a sustained run. A drop in transfer volume alone
+does not establish a wall-time improvement.
 
 For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
 start with `cuda-hops-bench --control native --phase both` and use the

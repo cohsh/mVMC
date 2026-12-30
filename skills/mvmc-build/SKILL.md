@@ -9,6 +9,11 @@ Work from a source checkout. Keep each compiler, MPI and integer ABI combination
 in a separate build directory. Use the selected machine's supported toolchain
 and an authorized allocation for builds and runs.
 
+For benchmark tests, check the [pinned Python dependencies](../../benchmarks/README.md#benchmark-dependencies)
+before configuring. Use the same interpreter for CTest and the driver.
+On offline workers provision the matching release once and disable
+`MVMC_FETCH_BENCHMARK_TOOLS`. Keep older installations for resumed runs.
+
 1. Check `git submodule status` in a checkout. A leading minus means a missing
    checkout and a plus means a different revision. A parent source archive can
    contain empty dependency directories. Inspect `src/StdFace/CMakeLists.txt`

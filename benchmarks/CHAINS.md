@@ -66,9 +66,10 @@ slow autocorrelation.
 ## What runs on the device
 
 The host reads input, initializes valid configurations and captures
-one SFMT state per chain. The device receives the current orbital table,
-operators, coefficients, occupations and random states once per bin or
-step. Each block owns one chain. It generates proposals, evaluates signed
+one SFMT state per chain. The first bin uploads the orbital table,
+operators, coefficients, occupations and streams. Fixed-state bins reuse
+the same allocation and the updated device state. SR uploads the changed
+parameter tables at each step. Each block owns one chain. It generates proposals, evaluates signed
 Pfaffian ratios and Metropolis decisions, updates the inverse and
 periodically rebuilds it.
 
@@ -115,9 +116,18 @@ All terms share the ordered charge fields of
 the current configuration. A block can stage the opposite-spin inverse
 entries in shared memory while preserving both orientations. The CPU and
 GPU accumulate Green functions per chain and combine these sums in chain
-order. For $C$ walkers and $G$ output operators the Green buffer occupies
+order. The GPU returns one row of sums and a checkpoint of the walker
+states. For $C$ walkers and $G$ output operators the Green buffer occupies
 $8CG$ bytes, independent of the number of visits. The inverse stays on
 the device.
+
+For the complete spin-conserving matrix in destination-site, spin,
+source-site order, the solver checks every label before selecting the
+packed traversal. On up to 1,024 sites the GPU evaluates the occupied
+diagonals and the occupied-to-empty pairs of each spin. At half filling
+on 144 sites this visits 10,512 of 41,472 slots per configuration.
+The other entries contribute zero. All slots remain in the output.
+Incomplete, reordered or duplicated lists use the general traversal.
 
 In SR mode each
 block also writes the logarithmic derivatives. A second kernel consumes
@@ -144,7 +154,10 @@ use the full skew factorization. An unresolved host calculation fails
 without discarding individual samples. Check the `backend` field in
 each `MVMC_CHAINS` record for `cuda`, `cpu` or `fallback`.
 The `h2d` and `d2h` fields give bytes for a completed GPU batch. Failed
-attempts do not contribute to these counters. `MVMC_CHAIN_TRACE=1`
+attempts do not contribute to these counters. A fixed-state continuation
+can report zero uploaded bytes after a successful GPU bin. A host replay
+invalidates the workspace. The next device attempt uploads the new host
+checkpoint in full. `MVMC_CHAIN_TRACE=1`
 adds per-chain acceptance counts and the ordered local energies.
 
 ## Reproduce a sweep

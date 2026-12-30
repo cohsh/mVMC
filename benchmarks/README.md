@@ -24,7 +24,28 @@ has no toolkit dependency.
 The benchmark checks the [pinned release](speedup-toolkit.json) locally
 and records its identity in the measurement plan. Finish active campaigns
 with their original harness and environment. The installer reads
-the same declaration. Run the five Benchmark_ tests before switching.
+the same declaration. Run the five benchmark checks before switching.
+
+With CMake 3.7 or later, CTest can provision a missing toolkit in a
+build-local directory when a benchmark test is selected. This optional
+fixture downloads the pinned archive and needs pip. NumPy must already
+be available. `MVMC_FETCH_BENCHMARK_TOOLS` defaults to the value of
+`GIT_SUBMODULE_UPDATE`. For an offline build use
+`-DMVMC_FETCH_BENCHMARK_TOOLS=OFF` and a preconfigured Python environment.
+An incompatible installed release fails validation. The fixture does
+not overwrite it.
+
+~~~sh
+ctest --test-dir build -R '^Benchmark_' --output-on-failure
+~~~
+
+The toolkit owns alternating order, paired and historical cost decisions,
+status priority and descriptive statistics. mVMC checks the numerical
+outputs, accepted moves, sampling uncertainty, placement and device use.
+Replay of older records without a toolkit identity remains possible.
+Resume with the original checkout and dependencies. A pilot and its
+timed sweep must share the same toolkit identity, including when both
+predate the declaration.
 
 Use the [shared feedback and update procedure](https://github.com/cohsh/speedup-toolkit/blob/main/docs/dependency.md#return-a-shared-improvement)
 at startup and between studies. Report reusable fixes with a public synthetic

@@ -175,3 +175,9 @@ boundary and visits with no accepted hop. The CUDA dimer check splits
 each bond into repeated terms and tests diagonal shifts, a partial warp,
 the transfer packing limit and the longer-list path. Compare ordered
 energies and the original Green function indices after compaction.
+
+For complete one-body output, check the spin-resolved diagonal sums and
+retain the reversed and duplicate-label controls. Verify the four-bin
+recovery case across device execution, host replay, full upload and reuse.
+Stored results and paired statistics must agree after a toolkit update.
+Reject a changed declaration before resuming a sweep or scoring a pilot.
