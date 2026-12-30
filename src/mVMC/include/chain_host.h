@@ -52,6 +52,7 @@ static void chainOperators(ChainModel *m) {
   }
   if (m->nj && !projectionFieldSize(peak)) chainError("correlation field exceeds its error bound");
   for (int i = 0; i < Nsite; ++i) {
+    if (m->nj) m->coupling[(size_t)i*Nsite+i] = 0;
     if (m->ngutz) {
       const int g = GutzwillerIdx[i];
       if (g < 0 || g >= m->ngutz) chainError("invalid Gutzwiller index");
@@ -65,7 +66,8 @@ static void chainOperators(ChainModel *m) {
       if (m->nj && i != j) {
         const int p = pairIndex(JastrowIdx, i, j);
         if (p < 0 || p >= m->nj) chainError("invalid Jastrow index");
-        m->jastrow[pos] = p;
+        if (m->rows) m->jastrow[pos] = p;
+        m->coupling[pos] = m->correlation[m->ngutz + p];
       }
       if (m->rows) {
         const int p = OrbitalIdx[i][j], sign = OrbitalSgn[i][j];

@@ -12,27 +12,32 @@ static CHAIN_FN inline int chainDensity(const int *cfg, int first, int second) {
  * A small proposed Pfaffian needs the host's direct evaluation, even
  * when the corresponding move would never be accepted by the sampler. */
 static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
-    const int *occupied, const double *inverse, double pf, ChainHop hop) {
+    const int *occupied, const double *inverse, double pf, const double *field, ChainHop hop) {
   const int row = cfg[hop.from];
   if (hop.from == hop.dest) return row >= 0;
   if (row < 0 || cfg[hop.dest] >= 0) return 0.0;
   if (row >= m->n || occupied[row] != hop.from) return NAN;
   const double next = chainProposedPf(m, occupied, inverse, pf, row, hop.dest, NULL);
   if (!isfinite(next)) return NAN;
-  const double exponent = chainExponent(m, cfg, hop.from, hop.dest);
+  const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field);
   return isfinite(exponent) ? exp(exponent) * next / pf : NAN;
 }
 
 /* One block owns a sample. Independent terms may run in any order,
  * but the energy is accumulated in the original serial order. */
 static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
-    const int *occupied, const double *inverse, double pf, double *terms,
+    const int *occupied, const double *inverse, double pf, double *field, double *terms,
     double *green, double *energy) {
   if (!isfinite(pf) || pf == 0.0) return 0;
   int valid = 1;
+  if (field) {
+    for (int i = CHAIN_LANE; i < m->sites; i += CHAIN_WIDTH)
+      field[i] = chainField(m, cfg, i);
+    CHAIN_SYNC();
+  }
   const size_t transfers = m->nt;
   for (size_t i = CHAIN_LANE; i < transfers + m->ng; i += CHAIN_WIDTH) {
-    const double value = chainOneBody(m, cfg, occupied, inverse, pf, m->hop[i]);
+    const double value = chainOneBody(m, cfg, occupied, inverse, pf, field, m->hop[i]);
     valid = valid && isfinite(value);
     if (i < transfers) terms[i] = m->hopping[i] * value;
     else green[i - transfers] += value;

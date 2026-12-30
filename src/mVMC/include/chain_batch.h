@@ -11,7 +11,7 @@ typedef struct { int accepted, refreshes, complete; } ChainResult;
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup;
-  double *slater, *correlation, *hopping, *onsite;
+  double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
   int *gutz, *jastrow, *orbital;
@@ -45,7 +45,8 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(hop, ChainHop, (size_t)m->nt + m->ng);
   CHAIN_ARRAY(density, ChainDensity, m->nd);
   CHAIN_ARRAY(gutz, int, m->ngutz ? sites : 0);
-  CHAIN_ARRAY(jastrow, int, m->nj ? sites*sites : 0);
+  CHAIN_ARRAY(jastrow, int, m->nj && rows ? sites*sites : 0);
+  CHAIN_ARRAY(coupling, double, m->nj ? sites*sites : 0);
   CHAIN_ARRAY(orbital, int, rows ? sites*sites : 0);
   m->outputStart = bytes;
   CHAIN_ARRAY(occupied, int, n*count);
@@ -60,6 +61,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(inverse, double, count*n*n);
   CHAIN_ARRAY(scratch, double, count*n*n);
   CHAIN_ARRAY(terms, double, count*m->nt);
+  CHAIN_ARRAY(fields, double, m->nj ? sites*count : 0);
   CHAIN_ARRAY(cfg, int, 2*sites*count);
   CHAIN_ARRAY(pivots, int, n*count);
 #undef CHAIN_ARRAY

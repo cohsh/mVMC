@@ -40,8 +40,8 @@ static int *chainSites(const ChainModel *m, const int *occupied) {
 static CHAIN_FN inline double chainProposedPf(const ChainModel *m, const int *occupied,
     const double *inverse, double pf, int row, int dest, int *direct) {
   const HopTarget hop = {row, dest};
-  const double next = pf * hopProduct(m->n, 2*m->sites, 1, m->slater, inverse,
-                                      occupied, &hop, 0, 0);
+  const double next = pf * hopContraction(m->n, 2*m->sites, 1, m->slater, inverse,
+                                          occupied, &hop, 0, 0, 1);
   const int unstable = !chainRegular(fabs(pf), fabs(next));
   if (direct) *direct = unstable;
   if (!unstable) return next;
@@ -62,10 +62,19 @@ static CHAIN_FN inline int chainCharge(const int *cfg, int sites, int i) {
   return (cfg[i] >= 0) + (cfg[i+sites] >= 0) - 1;
 }
 
+/* Keep the original site order. The diagonal is zero and the table is
+ * populated once per parameter set, including shared Jastrow indices. */
+static CHAIN_FN inline double chainField(const ChainModel *m, const int *cfg, int i) {
+  const double *v = m->coupling + (size_t)i*m->sites;
+  double h = 0;
+  for (int k = 0; k < m->sites; ++k) h += chainCharge(cfg, m->sites, k) * v[k];
+  return h;
+}
+
 /* Contract only the affected fields. The input planner admits the same
  * bounded charge channel as the ordinary transfer estimator. */
 static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg,
-                                            int from, int dest) {
+                                            int from, int dest, const double *field) {
   const int sites = m->sites;
   const int i = from % sites, j = dest % sites;
   double exponent = 0;
@@ -75,16 +84,9 @@ static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg,
                             m->correlation[m->gutz[i]], m->correlation[m->gutz[j]]);
   }
   if (m->nj) {
-    const double *p = m->correlation + m->ngutz;
-    const int *a = m->jastrow + (size_t)i*sites;
-    const int *b = m->jastrow + (size_t)j*sites;
-    double fi = 0, fj = 0;
-    for (int k = 0; k < sites; ++k) {
-      const int charge = chainCharge(cfg, sites, k);
-      if (k != i) fi += charge * p[a[k]];
-      if (k != j) fj += charge * p[b[k]];
-    }
-    exponent += chargeFieldChange(fi, fj, p[a[j]]);
+    const double fi = field ? field[i] : chainField(m, cfg, i);
+    const double fj = field ? field[j] : chainField(m, cfg, j);
+    exponent += chargeFieldChange(fi, fj, m->coupling[(size_t)i*sites+j]);
   }
   return exponent;
 }
@@ -95,10 +97,11 @@ static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg,
  * A caller that still mirrors the host optionally retains the product. */
 static CHAIN_FN inline int chainUpdate(int n, int sites2, const double *slater,
     double *inverse, const int *occupied, HopTarget move,
-    double *product, double *scaled, double *mirror) {
+    double *product, double *scaled, double *mirror, int oppositeOnly) {
   int valid = 1;
   for (int j = CHAIN_LANE; j < n; j += CHAIN_WIDTH) {
-    const double value = hopProduct(n, sites2, 1, slater, inverse, occupied, &move, j, 1);
+    const double value = hopContraction(n, sites2, 1, slater, inverse, occupied, &move,
+                                        j, 1, oppositeOnly);
     product[j] = value;
     if (mirror) mirror[j] = value;
     valid &= isfinite(value) && (j != move.row || fabs(value) >= DBL_MIN);
@@ -125,7 +128,7 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, ChainStep *s,
   const int row = s->move.row, dest = s->move.dest;
   int direct;
   const double next = chainProposedPf(m, occupied, inverse, s->pf, row, dest, &direct);
-  const double exponent = chainExponent(m, cfg, occupied[row], dest);
+  const double exponent = chainExponent(m, cfg, occupied[row], dest, NULL);
   const double draw = sfmtReal(sfmtNext(&s->random));
   if (!isfinite(next) || !isfinite(exponent)) return -1;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
@@ -232,7 +235,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
       }
       CHAIN_SYNC();
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
-                                     move, scratch, scratch+n, NULL)) {
+                                     move, scratch, scratch+n, NULL, 1)) {
         if (CHAIN_LANE == 0) s->pf *= -scratch[move.row];
         CHAIN_SYNC();
         if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
@@ -241,7 +244,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
     }
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
-    if (!chainObserve(m, cfg, occupied, inverse, s->pf, m->terms + (size_t)id*m->nt,
+    double *field = m->nj ? m->fields + (size_t)id*m->sites : NULL;
+    if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, m->terms + (size_t)id*m->nt,
                       green, m->energy + index)) return 0;
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);
   }
