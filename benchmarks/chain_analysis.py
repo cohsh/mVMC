@@ -34,6 +34,11 @@ def energy_precision(report, elapsed, policy, comparable, target=None):
                 seconds_times_se_squared=cost["seconds_times_se_squared"])
 
 
+def same_moves(left, right, traced):
+    acceptance = "accepted_by_chain" if traced else "accepted"
+    return all(left[key] == right[key] for key in ("proposals", acceptance, "refreshes"))
+
+
 def summarize_chains(plan, pairs):
     """Check all step counters and every requested trace, including warmup runs."""
     from campaign import host_chain_settings
@@ -74,8 +79,7 @@ def summarize_chains(plan, pairs):
                 reasons.append("Incomplete chain offload")
             elif pair["round"] >= 0:
                 completed += 1
-            acceptance = "accepted_by_chain" if traced else "accepted"
-            if any(left[k] != right[k] for k in ("proposals", acceptance, "refreshes")):
+            if not same_moves(left, right, traced):
                 reasons.append("Different walker histories")
         if not traced:
             require(all("energy" not in r for r in (cpu, gpu)), "Unexpected timed training trace")

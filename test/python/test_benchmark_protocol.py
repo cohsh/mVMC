@@ -59,6 +59,33 @@ class Protocol(BenchmarkCase):
             pair.update(seed=seed, input_id=digest(seed))
         return case, pairs
 
+    def test_training_evidence(self):
+        from hubbard_sr import matched_trial
+        from run_checkpoint import tree_digest
+        root = self.workspace()
+        cpu, gpu = (root / "case" / f"0-1-{arm}" for arm in ("base", "candidate"))
+        for path in (cpu, gpu):
+            path.mkdir(parents=True)
+        self.assertIsNone(matched_trial(cpu, gpu, {}, 2))
+        save(root / "plan.json", {})
+        plan = dict(suite="cuda-chains", chains=2, cases=[dict(training=dict(ordered="dense"),
+                    name="case")], trials_digest=digest("trials"), build={})
+        result = dict(reasons=[], device_steps=120, expected_steps=120)
+        record = dict(round=0, seed=1, artifacts=dict(base=tree_digest(cpu), candidate=tree_digest(gpu)),
+                      input_id=digest({}))
+        with patch("results.recorded_plan", return_value=plan), \
+             patch("results.recorded_pairs", return_value=[record]), \
+             patch("device_cg.summarize", return_value=result), \
+             patch("workloads.input_files", return_value={}):
+            self.assertTrue(matched_trial(cpu, gpu, {}, 2)["ordered"])
+            with self.assertRaises(ValueError):
+                matched_trial(gpu, cpu, {}, 2)
+            with self.assertRaises(ValueError):
+                matched_trial(cpu, gpu, dict(revision="other"), 2)
+            (gpu / "extra").write_text("changed")
+            with self.assertRaises(ValueError):
+                matched_trial(cpu, gpu, {}, 2)
+
     def test_training_plateau(self):
         from hubbard_sr import progress
         points = [dict(reached=True, mean=144*energy, se=.01) for energy in (-.78, -.85, -.851)]

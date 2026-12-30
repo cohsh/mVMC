@@ -134,14 +134,46 @@ def frozen(build, source, work, step, seed, samples, backend):
     data, arrays = observe(case, work, tools, None, False, seed)
     stats = energy_precision(report, cost["wall_seconds"], plan["policy"], True, target=.144)
     require(abs(stats["mean"] - data["means"]["energy"]) < 1.e-8, "Inconsistent energy traces")
+    arrays["local_energy"] = np.asarray(report["energy"])
     return dict(step=step, input_files=input_files(work), means=data["means"], precision=stats,
                 counters=report["steps"]), arrays
+
+
+def matched_trial(cpu, gpu, description, count):
+    """Link the first scored pair to its immutable timing record when present."""
+    from device_cg import summarize
+    from provenance import digest
+    from results import recorded_pairs, recorded_plan
+    from run_checkpoint import tree_digest
+    from workloads import input_files
+
+    root = cpu.parent.parent
+    if not any((path.parent.parent / "plan.json").exists() for path in (cpu, gpu)):
+        return None
+    plan = recorded_plan(root)
+    case, = plan["cases"]
+    require(plan["suite"] == "cuda-chains" and case.get("training") and plan["chains"] == count,
+            "Expected a training journal")
+    require(plan["build"] == description, "Different training and observer builds")
+    pairs = list(recorded_pairs(root))
+    result = summarize(plan, pairs)
+    require(not result["reasons"] and result["device_steps"] == result["expected_steps"],
+            "Unverified training comparison")
+    first, = (pair for pair in pairs if pair["round"] == 0)
+    for arm, path in (("base", cpu), ("candidate", gpu)):
+        expected = root / case["name"] / f"0-{first['seed']}-{arm}"
+        require(path == expected and tree_digest(path) == first["artifacts"][arm],
+                "Changed or mismatched first scored checkpoint")
+    require(digest(input_files(cpu)) == first["input_id"], "Changed training input")
+    return dict(input_id=first["input_id"], trials=plan["trials_digest"],
+                ordered=bool(case["training"].get("ordered")))
 
 
 def validate(args):
     from tempfile import TemporaryDirectory
     from types import SimpleNamespace
     from campaign import prepare_template, require_solver_unset
+    from chain_analysis import same_moves
     from device_cg import selection
     from workloads import input_files, prepare
     from observables import agree, trajectory
@@ -160,24 +192,35 @@ def validate(args):
     require(0 < first <= 2**31 - 144, "Invalid observation seed range")
     environments = {}
     desc = describe_build(build, environments, hardware(), args.pin, cuda=True)
-    sources = {"cpu": args.cpu, "cuda": args.gpu}
+    sources = {"cpu": args.cpu.absolute(), "cuda": args.gpu.absolute()}
+    evidence = matched_trial(sources["cpu"], sources["cuda"], desc, args.chains)
+    paired_steps = []
     for backend, source in sources.items():
         history = chain_reports(source, args.chains, trace=False)
         require(all(s["backend"] == backend for s in history["steps"]), "Unexpected training backend")
         require(set(history["seeds"]).isdisjoint(range(first, first+144)), "Reused training seed")
+        paired_steps.append(history["steps"])
+    orders = {step.get("ordered", 0) for steps in paired_steps for step in steps}
+    require(len(orders) == 1 and (not evidence or int(evidence["ordered"]) in orders),
+            "Different training summation modes")
+    require(all(same_moves(a, b, False) for a, b in zip(*paired_steps)), "Different training moves")
     out.mkdir(mode=0o700, parents=True)
-    options = SimpleNamespace(optimize=True, sr=False, size=12, threads=48, blas_threads=1,
-                              training_seed=int(fields["RndSeed"]), samples=int(fields["NVMCSample"]))
-    if int(fields["NSRCG"]) == 2:
-        options.ordered_sr = "parameter"
-    plan = selection(options.size, False, gram=options, chains=args.chains)
-    case, = plan["cases"]
-    with TemporaryDirectory(dir=out) as temp:
-        from pathlib import Path
-        template = Path(temp)
-        prepare_template(build, template, case, plan["policy"])
-        expected = prepare(case, options.training_seed, template / "input", template, build)
-        require(input_files(args.cpu) == expected["files"], "Changed Hubbard training input")
+    if evidence:
+        input_id = evidence["input_id"]
+    else:
+        options = SimpleNamespace(optimize=True, sr=False, size=12, threads=48, blas_threads=1,
+                                  training_seed=int(fields["RndSeed"]), samples=int(fields["NVMCSample"]))
+        if int(fields["NSRCG"]) == 2:
+            options.ordered_sr = "parameter"
+        plan = selection(options.size, False, gram=options, chains=args.chains)
+        case, = plan["cases"]
+        with TemporaryDirectory(dir=out) as temp:
+            from pathlib import Path
+            template = Path(temp)
+            prepare_template(build, template, case, plan["policy"])
+            expected = prepare(case, options.training_seed, template / "input", template, build)
+            require(input_files(args.cpu) == expected["files"], "Changed Hubbard training input")
+        input_id = expected["input_id"]
     states = {backend: [] for backend in sources}
     errors = {}
     for index, step in enumerate((0, 72, 120)):
@@ -191,13 +234,14 @@ def validate(args):
               for key, points in states.items()}
     for cpu, gpu in zip(states["cpu"], states["cuda"]):
         for left, right in zip(cpu["counters"], gpu["counters"]):
-            require(left["accepted_by_chain"] == right["accepted_by_chain"],
+            require(same_moves(left, right, True),
                     "Different checkpoint sampling histories")
     passed = (all(item["status"] == "plateau" for item in status.values()) and
               all(error["tolerance_fraction"] <= 1 for block in errors.values()
                   for error in block.values()))
-    result = dict(status="plateau" if passed else "inconclusive", arms=status, errors=errors)
+    result = dict(status="plateau" if passed else "inconclusive", arms=status, errors=errors,
+                  training_journal=evidence["trials"] if evidence else None)
     save(out / "checkpoints.json", dict(result, states=states, training=training,
                                         observer=desc, environments=environments,
-                                        training_input_id=expected["input_id"], samples_per_bin=args.samples))
+                                        training_input_id=input_id, samples_per_bin=args.samples))
     return result
