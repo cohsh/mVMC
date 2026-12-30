@@ -59,6 +59,48 @@ class Protocol(BenchmarkCase):
             pair.update(seed=seed, input_id=digest(seed))
         return case, pairs
 
+    def test_training_protocol(self):
+        from campaign import host_chain_settings
+        from device_cg import selection
+        from regression import chain_reports
+        args = SimpleNamespace(size=12, samples=9216, threads=48, blas_threads=24, sr=False,
+                               optimize=True, training_seed=None)
+
+        def select():
+            return selection(args.size, False, gram=args, chains=144)
+
+        plan = select()
+        case, = plan["cases"]
+        self.assertEqual((case["stage"], case["expect"]["NPara"]), ("optimization", 625))
+        self.assertEqual(case["fields"]["NSROptItrStep"], 120)
+        self.assertIn("phase0 = 180", standard_input(case))
+        self.assertIn("MVMC_CHAIN_TRACE", host_chain_settings(144, case, -1))
+        self.assertNotIn("MVMC_CHAIN_TRACE", host_chain_settings(144, case, 0))
+        args.training_seed = 101
+        self.assertNotEqual(plan["recipe_id"], select()["recipe_id"])
+        args.training_seed = 2**31 - 143
+        with self.assertRaises(ValueError):
+            select()
+        args.training_seed = None
+        args.sr = True
+        with self.assertRaises(ValueError):
+            select()
+        work = self.workspace()
+        fields = dict(case["fields"], RndSeed=101, Nsite=144, NSROptItrStep=1)
+        (work / "modpara.def").write_text("".join(f"{k} {v}\n" for k, v in fields.items()))
+        log = work / "run.log"
+        row = ("MVMC_CHAINS backend=cuda chains=144 samples=9216 warmup=32 proposals=1990656 "
+               "accepted=34 refreshes=144 green=0 sr_rows=626 h2d=100 d2h=50\n")
+        log.write_text(row)
+        self.assertNotIn("energy", chain_reports(work, 144, trace=False))
+        with self.assertRaises(ValueError):
+            chain_reports(work, 144)
+        for bad in (row + row, row.replace("accepted=34", "accepted=1990657"),
+                    row + "MVMC_SERIES chain=0 seed=101 accepted=1 energy=0\n"):
+            log.write_text(bad)
+            with self.assertRaises(ValueError):
+                chain_reports(work, 144, trace=False)
+
     def test_chain_reports(self):
         from chain_analysis import summarize_chains
         from device_cg import selection

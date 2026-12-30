@@ -35,7 +35,8 @@ def energy_precision(report, elapsed, policy, comparable, target=None):
 
 
 def summarize_chains(plan, pairs):
-    """Require the same work and compare all energy traces, including warmup runs."""
+    """Check all step counters and every requested trace, including warmup runs."""
+    from campaign import host_chain_settings
     case, = plan["cases"]
     seed, = case["seeds"]
     count = plan["chains"]
@@ -52,6 +53,7 @@ def summarize_chains(plan, pairs):
     completed = 0
     max_error = 0.0
     for pair in pairs:
+        traced = "MVMC_CHAIN_TRACE" in host_chain_settings(count, case, pair["round"])
         cpu, gpu = (pair[arm]["chains"] for arm in ARMS)
         for arm, report in zip(ARMS, (cpu, gpu)):
             require(report["seeds"] == seeds and len(report["steps"]) == steps,
@@ -65,8 +67,12 @@ def summarize_chains(plan, pairs):
                 reasons.append("Incomplete chain offload")
             elif pair["round"] >= 0:
                 completed += 1
-            if any(left[k] != right[k] for k in ("proposals", "accepted_by_chain", "refreshes")):
+            acceptance = "accepted_by_chain" if traced else "accepted"
+            if any(left[k] != right[k] for k in ("proposals", acceptance, "refreshes")):
                 reasons.append("Different walker histories")
+        if not traced:
+            require(all("energy" not in r for r in (cpu, gpu)), "Unexpected timed training trace")
+            continue
         left, right = (dict(energy=np.asarray(r["energy"])) for r in (cpu, gpu))
         error = agree(left, right, plan["policy"])["energy"]
         max_error = max(max_error, error["max_abs"])
@@ -75,6 +81,8 @@ def summarize_chains(plan, pairs):
 
     result = device_summary(plan, pairs, steps, completed, reasons)
     result.update(chains=count, max_chain_energy_difference=max_error)
+    if case.get("training"):
+        result["chain_trace_scope"] = "warmup only"
     if case.get("all_one_body"):
         result["all_one_body"] = True
     for arm in ARMS:

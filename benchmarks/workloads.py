@@ -150,8 +150,12 @@ def prepare(case, seed, directory, template, checker):
         copy_input(template, directory)
         if "interactions" in case:
             check_interactions(directory, case["interactions"])
-        write_initial_parameter(initial, directory, orbital_seed=case.get("orbital_seed"),
-                                complex_pairs=case.get("complex_pairs", False))
+        if case.get("training"):
+            from hubbard_sr import initialize
+            initialize(directory, case)
+        else:
+            write_initial_parameter(initial, directory, orbital_seed=case.get("orbital_seed"),
+                                    complex_pairs=case.get("complex_pairs", False))
     if case.get("all_spin"):
         from spin_correlations import write_operators
         write_operators(directory)

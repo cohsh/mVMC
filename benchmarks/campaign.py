@@ -207,8 +207,13 @@ def trial_groups(case, parent, jobs, builds, plan, journal, env, settings):
             journal.commit(record, paths)
 
 
-def host_chain_settings(count):
-    return dict(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND="cpu", MVMC_CHAIN_TRACE="1")
+def host_chain_settings(count, case, turn):
+    settings = dict(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND="cpu")
+    if case.get("training"):
+        settings["OMP_WAIT_POLICY"] = "PASSIVE"
+    if turn < 0 or not case.get("training"):
+        settings["MVMC_CHAIN_TRACE"] = "1"
+    return settings
 
 
 def simulations(out, case, template, builds, plan, journal, anchors, stored):
@@ -230,7 +235,6 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
         env.update(plan["cuda_gram"], MVMC_SR_SOLVER="sample", MVMC_CUDA_GRAM="cpu")
     if chains:
         from regression import chain_reports
-        env.update(host_chain_settings(chains))
         settings["MVMC_CHAIN_BACKEND"] = "cuda"
     elif plan.get("hops"):
         control = plan["hops"]["control"]
@@ -249,6 +253,9 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
     for pair, paths, replay, cores in trial_groups(case, parent, jobs, builds, plan,
                                                   journal, env, settings):
         seed, round_id, arms = pair["seed"], pair["round"], pair["order"]
+        if chains:
+            env = dict(environment(plan["policy"], case["threads"]),
+                       **host_chain_settings(chains, case, round_id))
         measured = replay or bool(cores)
         values = {}
         if stored:
@@ -315,7 +322,8 @@ def simulations(out, case, template, builds, plan, journal, anchors, stored):
             pair[arm] = dict(data, cost=cost)
             if chains:
                 pair[arm]["chains"] = chain_reports(
-                    work, chains, series_tool=tools / "mvmc_series" if round_id == 0 else None)
+                    work, chains, trace="MVMC_CHAIN_TRACE" in env,
+                    series_tool=tools / "mvmc_series" if round_id == 0 else None)
             elif plan.get("cuda_gram"):
                 pair[arm]["solver"] = sr_solvers(work)
             elif device:

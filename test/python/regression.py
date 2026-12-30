@@ -393,9 +393,11 @@ _CHAIN_RECORD = re.compile(r"MVMC_CHAINS backend=(cpu|cuda|fallback)" + _counter
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
 
 
-def chain_reports(work, count, *, series_tool=None):
-    """Verify one trace per walker and bin or SR step, including warmup proposals."""
+def chain_reports(work, count, *, series_tool=None, trace=True):
+    """Verify step counters and, when requested, every individual walker trace."""
     fields = modpara_values(work / "modpara.def")
+    if not trace and int(fields["NVMCCalMode"]) != 0:
+        raise ValueError("Fixed-state diagnostics require walker traces")
     steps = int(fields[measurement_steps_key(fields)])
     samples, warmup, seed, interval, sites = (int(fields[key]) for key in
         ("NVMCSample", "NVMCWarmUp", "RndSeed", "NVMCInterval", "Nsite"))
@@ -420,13 +422,19 @@ def chain_reports(work, count, *, series_tool=None):
                     (match[1] != "cuda" and (row["h2d"] or row["d2h"])) or
                     (match[1] == "cuda" and (not row["d2h"] or (not resident and not row["h2d"])))):
                 raise ValueError("Inconsistent chain work or transfers")
+            if not trace:
+                if not 0 <= row["accepted"] <= proposals:
+                    raise ValueError("Invalid aggregate acceptance count")
+                reports.append(dict(row, backend=match[1]))
+                warmup = 1
+                continue
             accepted = []
             for i, expected in enumerate(seeds):
-                trace = _SERIES.fullmatch(next(records, ""))
-                if not trace or int(trace["chain"]) != i or int(trace["seed"]) != expected:
+                series = _SERIES.fullmatch(next(records, ""))
+                if not series or int(series["chain"]) != i or int(series["seed"]) != expected:
                     raise ValueError("Missing or reordered chain trace")
-                values = list(map(float, trace[4].split(",")))
-                accepted.append(int(trace["accepted"]))
+                values = list(map(float, series[4].split(",")))
+                accepted.append(int(series["accepted"]))
                 if (len(values) != samples // count or not all(map(math.isfinite, values)) or
                         accepted[-1] > proposals // count):
                     raise ValueError("Invalid chain energy or acceptance history")
@@ -437,7 +445,9 @@ def chain_reports(work, count, *, series_tool=None):
             warmup = 1
     if len(reports) != steps:
         raise ValueError("Incomplete chain history")
-    result = dict(seeds=seeds, steps=reports, energy=energy)
+    result = dict(seeds=seeds, steps=reports)
+    if trace:
+        result["energy"] = energy
     if series_tool is not None and int(fields["NVMCCalMode"]) == 1:
         from diagnose import ordered
         result["ordered"] = [ordered(values, series_tool) for values in energy]

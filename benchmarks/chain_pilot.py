@@ -21,6 +21,9 @@ from workloads import opportunities
 
 
 def add_options(parser):
+    parser.add_argument("--optimize", action="store_true",
+                        help="Optimize a staggered 12 by 12 Hubbard state for 120 direct SR steps")
+    parser.add_argument("--training-seed", type=int, help="First walker seed for --optimize")
     parser.add_argument("--size", type=int, choices=(4, 6, 8, 12), required=True)
     parser.add_argument("--samples", type=int, required=True, help="Total samples per bin or SR step")
     parser.add_argument("--blas-threads", type=int, required=True)
@@ -95,7 +98,7 @@ def run(args):
                              seed=seed, input_id=jobs[seed]["input_id"])
                 replay = journal.begin(trial, [work])
                 stage_solver_input(out / case["name"], seed, work, jobs, prepared=replay)
-                env = dict(environment(policy, threads), **host_chain_settings(args.chains))
+                env = dict(environment(policy, threads), **host_chain_settings(args.chains, case, turn))
                 cost = (checked_cost(load_unique(work / "cost.json")) if replay else
                         timed(work, solver_command(build), env))
                 actual = placement(current, [(work / "run.log").read_text()], policy,
@@ -106,11 +109,14 @@ def run(args):
                 with configured(env):
                     data, values = observe(current, work, build / "tool", None, False, seed,
                                            stored=replay)
-                chains = chain_reports(work, args.chains)
+                chains = chain_reports(work, args.chains, trace="MVMC_CHAIN_TRACE" in env)
                 require(all(step["backend"] == "cpu" for step in chains["steps"]),
                         "Expected host-only chain execution")
-                values["chain_energy"] = np.asarray(chains["energy"])
-                history = digest([chains["steps"], data["counters_id"]])
+                if not case.get("training"):
+                    values["chain_energy"] = np.asarray(chains["energy"])
+                history = digest([[(s["accepted"], s["refreshes"]) for s in chains["steps"]],
+                                  data["acceptance"]] if case.get("training") else
+                                 [chains["steps"], data["counters_id"]])
                 if anchor is None:
                     anchor = history, values
                 errors = agree(anchor[1], values, policy)

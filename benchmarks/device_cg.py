@@ -25,7 +25,8 @@ def selection(size, diagonal, *, gram=None, chains=None):
     ensemble = chains is not None
     plan = recipe("v2", "standard" if size == 6 and not ensemble else "large")
     identity = digest(plan)
-    fixed = not gram.sr if ensemble else getattr(gram, "fixed", False)
+    training = ensemble and getattr(gram, "optimize", False)
+    fixed = not (gram.sr or training) if ensemble else getattr(gram, "fixed", False)
     if fixed:
         case, = [c for c in plan["cases"] if c["stage"] == "measurement"]
         case["check_counters"] = True
@@ -54,6 +55,12 @@ def selection(size, diagonal, *, gram=None, chains=None):
             case["fields"].update(NSPGaussLeg=1, NStore=0, NExUpdatePath=0, NVMCWarmUp=32)
             case["expect"]["NQPFull"] = 1
             suffix = "fixed-chains" if fixed else "sr-chains"
+            if training:
+                from hubbard_sr import configure
+                configure(case, gram, chains)
+                suffix = "optimization"
+            else:
+                require(getattr(gram, "training_seed", None) is None, "--training-seed requires --optimize")
             if getattr(gram, "all_one_body", False):
                 require(fixed, "--all-one-body requires a fixed state")
                 case["all_one_body"] = True
