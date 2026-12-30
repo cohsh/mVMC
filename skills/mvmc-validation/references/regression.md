@@ -168,3 +168,10 @@ and the last proposal of each interval. Test a tiny nonzero orbital and
 an exact node separately. The former exercises direct evaluation on the
 device and the latter requires recovery. In a [full one-body trial](../../../benchmarks/CHAINS.md#compare-against-a-tuned-cpu-control)
 check every operator and repeat with the selected channels alone.
+
+For accepted updates, keep both inverse orientations and compare the
+rebuild count. For local energy, check the first visit after each bin
+boundary and visits with no accepted hop. The CUDA dimer check splits
+each bond into repeated terms and tests diagonal shifts, a partial warp,
+the transfer packing limit and the longer-list path. Compare ordered
+energies and the original Green function indices after compaction.

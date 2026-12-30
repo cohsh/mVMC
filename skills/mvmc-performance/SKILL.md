@@ -31,6 +31,10 @@ Retain matched slow runs and each inconclusive checkpoint.
 For Metropolis changes, start with the two selected correlations.
 Compare accepted hops per walker, rebuilds and ordered local energies
 before reporting speed. Separate timings with and without trace output.
+For accepted hops, measure the inverse and charge field work together
+when they overlap. For local energy, separate an energy-only run from
+selected and full correlation outputs. Use the same labels in each pair.
+Report repeated visits and accepted moves alongside the sample count.
 
 For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
 start with `cuda-hops-bench --control native --phase both` and use the

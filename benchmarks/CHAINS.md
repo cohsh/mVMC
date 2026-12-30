@@ -90,8 +90,28 @@ Regular accepted hops use the shared
 The single-component rebuild uses the exact opposite-spin determinant
 reduction with pivoting, a condition check and an inverse residual check.
 
-At each retained visit the same block evaluates the local energy and
-requested observables. All terms share the ordered charge fields of
+For these device chains the same-spin blocks of the inverse are zero.
+After an accepted hop, only half the columns can contribute to the
+update vector. The block computes those products alongside the charge
+fields. The two off-diagonal blocks keep their own rounded values.
+If the scaled vectors fail the paired correction checks, the walker
+rebuilds its inverse. The host retains a general skew fallback and
+evaluates the complete product.
+
+At each retained visit the block accumulates all requested observables.
+If no move has been accepted since the previous visit in this bin, the
+configuration and its inverse are unchanged. The walker can reuse the
+local energy. The first visit in each bin always computes it afresh.
+Even a move followed by its reverse invalidates the saved value.
+
+For up to 2,048 transfers the device packs the indices of terms allowed
+by the current occupations. An occupied diagonal contributes its number
+operator. An off-diagonal hop requires an occupied source and an empty
+destination. The sum preserves the input order and multiplicity, including
+terms that require direct reevaluation. Longer lists use the complete
+traversal. Green function labels and per-visit weights stay unchanged.
+
+All terms share the ordered charge fields of
 the current configuration. A block can stage the opposite-spin inverse
 entries in shared memory while preserving both orientations. The CPU and
 GPU accumulate Green functions per chain and combine these sums in chain
