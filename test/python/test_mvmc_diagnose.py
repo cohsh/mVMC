@@ -8,6 +8,9 @@ import tempfile
 
 
 def main(cli, estimator):
+    from test_mvmc_ensemble import main as check_ensemble
+    check_ensemble(estimator)
+
     def check(*args, fail=False):
         command = [sys.executable, cli, *map(str, args), "--json"]
         run = subprocess.run(command, stdout=subprocess.PIPE, universal_newlines=True)
