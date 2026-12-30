@@ -250,25 +250,30 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   device.siteFactor = UINT32_MAX / host->sites;
   const size_t length = host->outputEnd - host->outputStart;
   const int fresh = !workspace->data;
-  const size_t terms = host->rows && host->n <= hopThreads ?
+  /* A proposal needs just a short panel of dot products. Green
+   * functions can use a full transposed tile if it fits independently. */
+  const size_t terms = (host->rows || host->localParts >= 0) && host->n <= hopThreads ?
       ChainWindow * (size_t)((host->n / 2) | 1) * sizeof(double) : 0;
+  const size_t outputs = sizeof(double)*(host->rows ? (size_t)host->rows :
+      (host->ng > host->n && host->n <= 256 ? (size_t)host->n*(host->n/2) : 0));
   if (fresh) {
     workspace->out = (unsigned char *)malloc(length);
     if (!workspace->out || cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess)
       return 0;
-    if (host->rows || (host->ng > host->n && host->n <= 256)) {
-      size_t tile = (host->rows ? (size_t)host->rows :
-                           (size_t)host->n * (host->n/2)) * sizeof(double);
-      if (tile < terms) tile = terms;
+    if (outputs || terms) {
       int id, limit;
       cudaFuncAttributes attrs;
       if (cudaGetDevice(&id) == cudaSuccess &&
           cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, id) == cudaSuccess &&
           cudaFuncGetAttributes(&attrs, sampleChains) == cudaSuccess &&
-          tile + attrs.sharedSizeBytes <= (size_t)limit &&
-          cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                               (int)tile) == cudaSuccess)
-        workspace->shared = tile;
+          attrs.sharedSizeBytes < (size_t)limit) {
+        const size_t available = (size_t)limit - attrs.sharedSizeBytes;
+        size_t tile = outputs <= available ? outputs : 0;
+        if (tile < terms && terms <= available) tile = terms;
+        if (tile && cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                         (int)tile) == cudaSuccess)
+          workspace->shared = tile;
+      }
     }
   }
   /* Successful bins leave the exact occupations and SFMT states in place.
@@ -276,6 +281,7 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   unsigned char *data = workspace->data, *out = workspace->out;
   host->uploaded = fresh ? host->inputs : (host->rows ? host->outputStart : 0);
   device.stageProducts = terms && workspace->shared >= terms;
+  device.stageOutputs = outputs && workspace->shared >= outputs;
   int ok = chainBind(&device, data) &&
            (!host->uploaded || cudaMemcpy(data, buffer, host->uploaded, cudaMemcpyHostToDevice)
                                   == cudaSuccess) &&
@@ -334,6 +340,9 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   if (ok && columns)
     ok = cudaMemcpy(host->columns, device.columns, columns,
                     cudaMemcpyDeviceToHost) == cudaSuccess;
+  if (ok && fresh && host->localParts >= 0)
+    fprintf(stderr, "MVMC_CHAIN_TILE products=%d outputs=%d bytes=%zu\n",
+            device.stageProducts, device.stageOutputs, workspace->shared);
   if (ok && host->deferred) {
     /* Inverse and proposal scratch have retired. The next step rebuilds
      * from the labels and stream, so only the final columns remain live. */

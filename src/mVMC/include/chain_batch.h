@@ -16,7 +16,7 @@ typedef struct {
   int count, samples, interval, warmup, fullGreen, squareSide;
   int localParts, useControls;
   int stored, compact, momentCount, deferred;
-  int orbitalSchedule, recovered, ordered, stageProducts;
+  int orbitalSchedule, recovered, ordered, stageProducts, stageOutputs;
   uint32_t electronFactor, siteFactor;
   double fieldMargin;
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;

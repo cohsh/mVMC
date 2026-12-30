@@ -656,9 +656,10 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     const size_t index = (size_t)id*per + sample;
     if (!cached) chainFields(m, cfg, field, 0);
     double *terms = m->terms + (size_t)id*m->nt;
+    double *outputTile = m->stageOutputs ? tile : NULL;
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, field, terms,
                       green, m->energy + index, &s->repair, scratch, pivots,
-                      m->rows ? NULL : tile, changed))
+                      m->rows ? NULL : outputTile, changed))
       return chainDecline(result, ChainObservationDeclined);
     if (m->squareSide && !CHAIN_LANE) {
       /* Preserve the weight of every visit. The first visit of each bin
@@ -675,7 +676,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       } else m->squareTrace[index] = m->squareTrace[index-1];
     }
     if (m->useControls) chainControlVisit(m, cfg, terms, scratch, index, changed);
-    if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows, tile);
+    if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows, outputTile);
   }
 #ifdef __CUDACC__
   if (occupied == s->labels)
