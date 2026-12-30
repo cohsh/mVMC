@@ -162,3 +162,9 @@ chain with the native solver and multiple chains with separate seeds.
 Check the combined dimer observables, singular-move replay and direct
 SR update. A fallback must invalidate a GPU timing comparison. Inspect
 per-chain energy traces even when the combined means agree.
+
+For the walker prefix, check stream positions across refills, rejections
+and the last proposal of each interval. Test a tiny nonzero orbital and
+an exact node separately. The former exercises direct evaluation on the
+device and the latter requires recovery. In a [full one-body trial](../../../benchmarks/CHAINS.md#compare-against-a-tuned-cpu-control)
+check every operator and repeat with the selected channels alone.

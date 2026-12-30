@@ -70,13 +70,26 @@ one SFMT state per chain. The device receives the current orbital table,
 operators, coefficients, occupations and random states once per bin or
 step. Each block owns one chain. It generates proposals, evaluates signed
 Pfaffian ratios and Metropolis decisions, updates the inverse and
-periodically rebuilds it. All accepted hops use the shared
+periodically rebuilds it. Each block evaluates up to 16 candidates
+against one configuration. Rejected moves leave it unchanged. The
+first accepted move or unresolved ratio ends the prefix. Later candidates
+are discarded and the SFMT cursor returns to the first unused word.
+Only the leading candidate can advance to another SFMT block. Regular
+accepted hops use the shared
 [skew correction](../src/mVMC/include/single_row_correction.h).
 The single-component rebuild uses the exact opposite-spin determinant
 reduction with pivoting, a condition check and an inverse residual check.
 
 At each retained visit the same block evaluates the local energy and
-requested observables. The inverse stays on the device. In SR mode each
+requested observables. All terms share the ordered charge fields of
+the current configuration. A block can stage the opposite-spin inverse
+entries in shared memory while preserving both orientations. The CPU and
+GPU accumulate Green functions per chain and combine these sums in chain
+order. For $C$ walkers and $G$ output operators the Green buffer occupies
+$8CG$ bytes, independent of the number of visits. The inverse stays on
+the device.
+
+In SR mode each
 block also writes the logarithmic derivatives. A second kernel consumes
 these columns and the local energies in sample order to form the full
 overlap and energy moments. The host receives the moments and uses the
@@ -87,6 +100,12 @@ the direct SR columns and moments alone require
 $8[RS+R(R+1)]$ device bytes in double precision. Budget separately for
 walker matrices, scratch space, operators and host storage.
 
+A small proposed amplitude triggers a direct signed determinant evaluation.
+When one is needed during measurement, the block can reevaluate up to
+eight affected labels per visit without changing the chain inverse or
+the order of the Hamiltonian terms. `MVMC_CHAIN_DIRECT` counts these
+evaluations together with candidate repairs on completed GPU batches.
+A queue overflow or unresolved value requests host recovery.
 The solver checks each chain before using any of the ensemble. A failed
 device call, an unresolved pivot or a close acceptance decision can
 trigger a full host replay from the saved starting states. On the host,
@@ -138,3 +157,73 @@ cost of reaching a common precision under stationary sampling and
 inverse-variance scaling. Report it separately from a measured stopping time. Repeated
 timings add no independent samples. Treat unresolved mixing, too few
 independent estimates and short optimizations as inconclusive.
+
+## Compare against a tuned CPU control
+
+Choose a physical observable, an absolute standard error target and the
+sample budgets **before timing**. The following example uses a half-filled
+12×12 Hubbard lattice with $U/t=4$, 144 walkers and a target of 0.15 for
+the standard error of the **total** energy in hopping units.
+
+`--all-one-body` requests both spin-conserving one-body density matrices
+and the selected density product. This yields 41,472 one-body entries
+for 144 sites. The full matrix can be used to calculate momentum occupations.
+Every operator label and both columns of complex values are checked. Omit
+this option in both commands to study the two selected correlators alone.
+Keep these results separate. The energy precision target does not certify
+the statistical error of every matrix element.
+
+Run on the same allocation with one visible device. Adjust the thread
+grid to cover the physical cores available. Include competitive layouts
+from a shorter screening run. Use the same OpenMP team and numerical
+library settings on each side of the subsequent comparison.
+
+~~~sh
+python3 benchmarks/bench.py chain-pilot --build build-cuda --size 12 \
+  --samples 73728 --chains 144 --all-one-body --energy-se 0.15 \
+  --threads 24 36 48 64 72 --blas-threads 1 --repeats 3 --out pilot
+team=$(python3 -c 'import json; print(json.load(open("pilot/pilot.json"))["best_threads"])')
+python3 benchmarks/bench.py cuda-chains --build build-cuda --size 12 \
+  --samples 73728 --chains 144 --all-one-body --energy-se 0.15 \
+  --threads "$team" --blas-threads 1 --out paired
+python3 benchmarks/bench.py chain-score pilot paired/chains-144
+~~~
+
+The pilot rotates the order of host teams, checks their placement,
+energies, acceptance histories and output arrays, and ranks their
+wall-time medians after warmup. It tunes the single-process CPU walker
+backend. Compare other applicable CPU implementations separately before
+making a broader claim. For the conventional solver, use one process
+per seed with the same number of visits per chain. Include launch and
+output costs consistently. For archived builds add `--pin` to each
+measurement command. Both commands support `--resume`.
+
+The paired measurement has its own warmup and six scored pairs. The
+reported wall ratio is the CPU median divided by the GPU median. A
+regression-budget decision alone cannot demonstrate a speedup.
+`chain-score` checks the completed journals, build, placement and recipe.
+It requires the pilot to finish first, at least two teams with three
+scored rounds each and the fastest tested team as the control. A positive
+verdict requires the following observations.
+
+- The GPU completes all requested work without a fallback and passes
+  all numerical checks.
+- It finishes faster in every scored pair (at least six), and its median
+  is below the fastest pilot median.
+- Both arms meet the declared energy precision with resolved sampling
+  diagnostics. The GPU also has a lower time times squared standard
+  error than the CPU using the shorter of its pilot and paired medians.
+
+A negative or inconclusive comparison returns exit 3 from `chain-score`.
+An invalid comparison returns exit 2. Inspect the JSON even when there is
+no positive verdict. An unresolved target does not erase fixed-work
+timings. Keep all seeds and retain the earlier results if the sample
+budget needs to increase.
+
+For a sequence of fixed budgets, for example 73,728, 147,456 and
+294,912 samples per bin, repeat the entire procedure with separate
+directories at each checkpoint. The first budget with adequate precision
+gives a measured wall time for that budget. Each checkpoint starts from
+the specified input. These measurements do not locate the exact first
+sample at which a continuously monitored run would stop. Time times
+squared error is a separate efficiency estimate.

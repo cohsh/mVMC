@@ -23,6 +23,11 @@ with the same total samples for each count. Use `--sr` for direct SR.
 Compare the CPU and GPU medians within each row, report warmup work,
 check `device_steps` and retain inconclusive precision estimates.
 Timer 3 includes the device measurement and SR moment kernels.
+For a [tuned CPU comparison](../../benchmarks/CHAINS.md#compare-against-a-tuned-cpu-control),
+declare `--energy-se` and the budgets first. Use `chain-pilot` with
+competitive thread counts through the full host, then `cuda-chains`
+and `chain-score`. Keep `--all-one-body` identical across the comparison.
+Retain matched slow runs and each inconclusive checkpoint.
 
 For [GPU hopping products](../../benchmarks/README.md#cuda-hopping-products),
 start with `cuda-hops-bench --control native --phase both` and use the

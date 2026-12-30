@@ -36,6 +36,10 @@ SFMT stream, warmup and continuation. Read `precision` in `chains.json`
 for individual traces and the error across seeds. Timing repeats use
 the same streams. Increasing the number of walkers at fixed sample
 count can leave too few observations to diagnose each walker.
+Specify a total-energy target with `--energy-se` before a
+[matched trial](../../benchmarks/CHAINS.md#compare-against-a-tuned-cpu-control).
+Keep every stream if a half-to-half shift prompts a longer run. Report
+the measured budget separately from extrapolations to other errors.
 
 ## Inspect a worked example
 
