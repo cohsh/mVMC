@@ -1,9 +1,9 @@
 # Independent Markov chains on one GPU
 
 This experimental mode runs a complete group of fixed-spin chains in a
-single process. It supports fixed-state measurements and direct stochastic
-reconfiguration (SR). The default solver remains unchanged when the
-chain controls are unset.
+single process. It supports fixed-state measurements and stochastic
+reconfiguration (SR) with dense or stored derivatives. The default solver
+remains unchanged when the chain controls are unset.
 
 ## Build and check
 
@@ -47,10 +47,11 @@ the backend is omitted, the request uses CUDA with host recovery.
   and products of two densities in the direct two-body or N-body lists.
   Additional interactions, spin flips, general orbitals, local spins,
   BackFlow, RBM, Lanczos and optimized translations are outside this mode.
-- For direct SR use `NSRCG=0`, `NStore=0` and an identity translation
-  with positive phases. Leave streaming, charge inversion, selective
-  repair, separate GPU hopping, batched LU and experimental SR switches
-  unset. Unsupported combinations can stop the calculation.
+- For SR use an identity translation with positive phases. Direct SR
+  supports either value of `NStore`. Stored columns can also feed the
+  existing SR-CG and sample-space paths with their usual eligibility
+  and residual checks. Leave streaming, charge inversion, selective
+  repair, separate GPU hopping and batched LU unset.
 - `MVMC_CHAINS` must be a positive divisor of `NVMCSample`. For
   $C$ chains, each bin or SR step contains `NVMCSample / C` retained
   configurations per chain. Chain $c$ uses `RndSeed + c`, starting at
@@ -129,16 +130,28 @@ on 144 sites this visits 10,512 of 41,472 slots per configuration.
 The other entries contribute zero. All slots remain in the output.
 Incomplete, reordered or duplicated lists use the general traversal.
 
-In SR mode each
-block also writes the logarithmic derivatives. A second kernel consumes
-these columns and the local energies in sample order to form the full
-overlap and energy moments. The host receives the moments and uses the
-existing normalization, parameter selection, linear solve and parameter
-update. Inverses and derivative columns never cross that boundary.
-For $R=1+N_{\mathrm{para}}$ rows and $S$ retained configurations,
-the direct SR columns and moments alone require
-$8[RS+R(R+1)]$ device bytes in double precision. Budget separately for
-walker matrices, scratch space, operators and host storage.
+In SR mode each block writes a column of logarithmic derivatives per
+visit. Independent orbital slots can be filled in parallel. If rows
+share indices, a warp processes rows in electron order. Ties within
+one row use a single writer. Integer Gutzwiller and charge Jastrow
+counts can be accumulated exactly in binary64 under the site bound.
+
+The sampler also skips the zero same-spin columns when the inverse
+has the exact block structure. A host reconstruction with nonzero
+same-spin entries retains the general update. In training mode both
+backends evaluate the hopping exponential with the same range
+reduction and binary64 polynomial. Small library rounding differences
+can otherwise feed back through subsequent parameter updates.
+
+For $R=1+N_{\mathrm{para}}$ rows and $S$ retained configurations, dense
+device reduction requires $8[RS+R(R+1)]$ bytes for columns and moments.
+The second kernel forms one triangle of the overlap and mirrors it.
+With `NStore=1` and $S>R$, returning the overlap saves $8R(S-R)$ bytes
+per step compared with returning the columns. Ordered stored solves
+keep the host product instead. Compact SR returns the columns for the
+solver and any retry. Normalization, parameter selection and parameter
+updates stay on the host. The [training example](#optimize-a-12-by-12-hubbard-state)
+compares complete solver runs.
 
 A small proposed amplitude triggers a direct signed determinant evaluation.
 When one is needed during measurement, the block can reevaluate up to
@@ -146,7 +159,11 @@ eight affected labels per visit without changing the chain inverse or
 the order of the Hamiltonian terms. `MVMC_CHAIN_DIRECT` counts these
 evaluations together with candidate repairs on completed GPU batches.
 A queue overflow or unresolved value requests host recovery.
-The solver checks each chain before using any of the ensemble. A failed
+The solver checks each chain before using any of the ensemble. A walker
+whose initial block passes structural checks but fails its numerical
+test can use a full skew factorization on the host. The GPU resumes
+that walker only if its same-spin inverse blocks are exactly zero.
+The `host_starts` count and both transfers are recorded. A failed
 device call, an unresolved pivot or a close acceptance decision can
 trigger a full host replay from the saved starting states. On the host,
 unsafe ratios are reevaluated directly and an unresolved determinant can
@@ -200,6 +217,90 @@ cost of reaching a common precision under stationary sampling and
 inverse-variance scaling. Report it separately from a measured stopping time. Repeated
 timings add no independent samples. Treat unresolved mixing, too few
 independent estimates and short optimizations as inconclusive.
+
+## Optimize a 12 by 12 Hubbard state
+
+Use a single visible CUDA device and the same executable on both arms.
+The following example uses 48 physical cores for the OpenMP team and
+requests 24 BLAS threads. Measure competitive CPU layouts separately
+before interpreting a speed ratio. For archive builds supply the same
+`--pin` to each command.
+
+~~~sh
+python3 benchmarks/bench.py cuda-chains --build build-cuda --size 12 \
+  --chains 144 --samples 9216 --threads 48 --blas-threads 24 \
+  --optimize --ordered-sr parameter --out training
+pair=training/chains-144/hubbard-12x12-optimization
+python3 benchmarks/bench.py chain-checkpoints --build build-cuda \
+  --chains 144 --observation-seed 5300000 --out checkpoints \
+  "$pair/0-123456789-base" "$pair/0-123456789-candidate"
+~~~
+
+This [derived workload](hubbard_sr.py) uses half filling, nearest-neighbor
+hopping $t=1$, $U=4$, antiperiodic boundaries along the first lattice
+direction and a 2 by 2 subcell. Two occupied projectors for opposite
+staggered fields of magnitude one give the initial pair matrix. Each
+signed orbital tie is checked before adding Gaussian noise of standard
+deviation $10^{-4}$ to its shared amplitude (PCG64 seed 1729).
+All 576 orbital amplitudes, one Gutzwiller factor and 47 of the 48
+charge Jastrow parameters can vary. Fixing the longest displacement
+removes a redundant direction at fixed filling. SR can subsequently
+drop directions with small variance. Record the active dimensions.
+
+Each process performs 120 SR steps with a step size of 0.02, diagonal
+shift 0.02, variance cutoff 0.001, one spin point and no translation sum.
+Each step retains 64 visits per walker at the settings above. The initial
+32 warmup intervals and one further interval per later step count
+towards elapsed time. Use `--training-seed` for disjoint replications.
+Leave at least one full walker count between starting seeds.
+
+- `--ordered-sr cuda` keeps the ordinary dense CPU control. The CUDA
+  arm uses `MVMC_SR_FIXED_SUM=1` to send the stored derivatives back
+  for the same BLAS product as the CPU. Both arms use `NStore=1` and
+  `NSRCG=0`. The GPU performs sampling, local-energy measurement and
+  derivative construction. This is a hybrid solve.
+- `--ordered-sr dense` requests fixed sums on both arms.
+- `--ordered-sr parameter` also requests fixed sums on both arms and
+  selects the parameter-space direct solver through the stored-column
+  interface (`NSRCG=2`, `MVMC_SR_SOLVER=direct`). Check the reported
+  method and residual on every step.
+- Omitting `--ordered-sr` tests the usual dense workflow with device
+  reduction when eligible. An inconclusive run remains inconclusive even
+  if all the averaged energies agree.
+
+The warmup pair records every local energy and per-walker acceptance
+count. The six alternating measured pairs omit those traces and include
+process startup, device initialization, transfers, sampling, measurement,
+linear solves and normal output. All pairs check the 120 sets of moments,
+updates, pre-update states, counters and final parameters. Input generation
+and independent checks run outside these timings. Inspect `device.json`
+and the raw paired time distribution. A budget check by itself cannot
+establish a speedup.
+
+### Independent energy check
+
+The second command checks the recorded first scored pair against the
+training journal and build, then measures both states before training
+and after 72 and 120 updates. The intermediate state is row 73 of the
+pre-update records. The final checkpoint has no multi-step averaging.
+Each check uses 48 independent walkers, 256 initial warmup intervals and
+two bins of 196,608 samples each. The three observations use consecutive
+disjoint groups of 48 seeds. Keep these separate from all training runs.
+
+The report compares the local-energy traces, energy moments, selected
+one-body and density correlations and sampling histories. It estimates
+uncertainty across walker means after the individual autocorrelation and
+split-chain checks. The declared energy standard error is at most
+$0.001t$ per site. A plateau requires an energy decrease above $0.04t$,
+a final energy at or below $-0.84t$ and a late change at most $0.003t$, all per
+site, with screening margins of 2.4 estimated standard errors. For a
+difference, combine the independent standard errors in quadrature.
+These are workload-specific diagnostics. They say nothing about the
+exact ground-state energy, convergence of every parameter, or the first
+time a target was crossed. Keep unresolved runs. If needed, repeat both
+arms with the same seeds and `--samples 393216` or `--samples 786432`
+in new directories. A standalone pair has `training_journal: null`
+and supplies no evidence for a measured speedup.
 
 ## Compare against a tuned CPU control
 

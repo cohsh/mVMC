@@ -400,6 +400,12 @@ resident fixed-state measurements and direct SR moments. Compare equal
 numbers of chains in each CPU/GPU pair. Check the warmup cost, accepted
 moves and per-chain mixing before comparing different counts.
 
+For a [120-step optimization](CHAINS.md#optimize-a-12-by-12-hubbard-state),
+run `cuda-chains --optimize --ordered-sr parameter` on the 12 by 12
+input and then `chain-checkpoints`. Time the solver before remeasuring
+the frozen states. Compare against the best tested CPU solver as well
+as the matched control.
+
 ### CUDA hopping products
 
 Build with `-DMVMC_CUDA=ON -DMVMC_CUDA_HOPS=ON`, a CUDA compiler and a

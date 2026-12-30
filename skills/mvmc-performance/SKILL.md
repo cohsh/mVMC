@@ -29,6 +29,14 @@ with the same total samples for each count. Use `--sr` for direct SR.
 Compare the CPU and GPU medians within each row, report warmup work,
 check `device_steps` and retain inconclusive precision estimates.
 Timer 3 includes the device measurement and SR moment kernels.
+
+For [variational optimization](../../benchmarks/CHAINS.md#optimize-a-12-by-12-hubbard-state)
+use `--optimize --ordered-sr parameter` and compare with `cuda` and the
+fastest measured ordinary host solve. Check any reported residuals, `host_starts`,
+offload counts and solver wall times. Reserve trace output for the warmup.
+Validate with `chain-checkpoints` after timing. A training trajectory
+cannot provide fixed-state autocorrelation or an energy standard error.
+
 For a [tuned CPU comparison](../../benchmarks/CHAINS.md#compare-against-a-tuned-cpu-control),
 declare `--energy-se` and the budgets first. Use `chain-pilot` with
 competitive thread counts through the full host, then `cuda-chains`

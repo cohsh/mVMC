@@ -16,6 +16,12 @@ a slowdown to new tests.
 python3 skills/mvmc-build/scripts/check_build.py build --tier edit --area sr
 ```
 
+For [batched Hubbard training](../../benchmarks/CHAINS.md#independent-energy-check),
+check the first scored pair with `bench.py chain-checkpoints`. Verify
+the journal link and disjoint seed ranges. A late energy plateau tests
+the declared observable and resolution only. Report unresolved mixing
+and repeat training with independent seed ranges.
+
 ## Identify the calculation
 
 Read the effective Expert definitions, including initial parameter overrides.
