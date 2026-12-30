@@ -15,7 +15,16 @@
  * All rows have been filled before the first one is overwritten. */
 static CHAIN_FN inline void chainReduce(const ChainModel *m, size_t k) {
   if (m->rows) {
-    m->moments[k] = chainMoment(m, k);
+    /* The real overlap is a sum of outer products. Interchanging
+     * two finite factors preserves the product and its accumulation
+     * order. Keep both orientations for the existing SR interface. */
+    const size_t rows = m->rows;
+    const size_t i = k % rows, j = k / rows;
+    const int overlap = !m->stored && j < rows;
+    if (overlap && i > j) return;
+    const double value = chainMoment(m, k);
+    m->moments[k] = value;
+    if (overlap && i < j) m->moments[i*rows+j] = value;
     return;
   }
   const size_t stride = (size_t)m->ng + m->nd;
