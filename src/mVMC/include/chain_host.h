@@ -24,11 +24,14 @@ static void chainOperators(ChainModel *m) {
   memset(m->onsite, 0, (size_t)Nsite*sizeof(double));
   for (int k = 0; k < NCoulombIntra; ++k)
     m->onsite[chainOrbital(CoulombIntra[k], 0)] += ParaCoulombIntra[k];
+  m->fullGreen = m->ng == 2LL*m->sites*m->sites;
   for (int k = 0; k < m->nt+m->ng; ++k) {
     const int *op = k < m->nt ? Transfer[k] : CisAjsIdx[k-m->nt];
     if (op[1] != op[3]) chainError("requires spin-conserving hops");
     m->hop[k] = (ChainHop){chainOrbital(op[2], op[3]), chainOrbital(op[0], op[1])};
     if (k < m->nt) m->hopping[k] = creal(ParaTransfer[k]);
+    else if (m->fullGreen && chainGreenIndex(m->sites, m->hop[k].from, m->hop[k].dest)
+                              != (size_t)(k - m->nt)) m->fullGreen = 0;
   }
   for (int k = 0; k < m->nd; ++k) {
     const int *a, *b;

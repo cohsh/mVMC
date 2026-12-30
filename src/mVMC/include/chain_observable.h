@@ -12,20 +12,28 @@ static CHAIN_FN inline int chainAllowed(const int *cfg, ChainHop hop) {
   return cfg[hop.from] >= 0 && (hop.from == hop.dest || cfg[hop.dest] < 0);
 }
 
+/* Expert rows (destination site, spin, source site, spin). Only use
+ * this index after checking every requested label against its position. */
+static CHAIN_FN inline size_t chainGreenIndex(int sites, int from, int dest) {
+  const int spin = dest >= sites;
+  return (2*(size_t)(dest - spin*sites) + spin)*sites + (from - spin*sites);
+}
+
 #ifdef __CUDACC__
-/* Preserve the transfer list order, including duplicate labels. One bit
- * per label records which matrix elements survive the occupation test.
- * A warp owns each consecutive group of 32 entries. */
+/* Pack allowed transfers or empty spin orbitals in ascending index
+ * order. Distinct transfer labels can refer to the same matrix element. */
 enum { ChainTransferLimit = 2048 };
-static CHAIN_FN inline int chainTransfers(const ChainModel *m, const int *cfg,
-                                         unsigned short *labels) {
+static CHAIN_FN inline int chainPack(const ChainModel *m, const int *cfg,
+                                     unsigned short *labels, int holes) {
   __shared__ unsigned int masks[ChainTransferLimit / 32];
   __shared__ int offsets[ChainTransferLimit / 32 + 1];
   const int lane = CHAIN_LANE % warpSize;
-  const int groups = (m->nt + warpSize - 1) / warpSize;
+  const int length = holes ? 2*m->sites : m->nt;
+  const int groups = (length + warpSize - 1) / warpSize;
   for (int g = CHAIN_LANE / warpSize; g < groups; g += CHAIN_WIDTH / warpSize) {
     const int i = g * warpSize + lane;
-    const unsigned int live = __ballot_sync(0xffffffffu, i < m->nt && chainAllowed(cfg, m->hop[i]));
+    const int keep = i < length && (holes ? cfg[i] < 0 : chainAllowed(cfg, m->hop[i]));
+    const unsigned int live = __ballot_sync(0xffffffffu, keep);
     if (lane == 0) masks[g] = live;
   }
   CHAIN_SYNC();
@@ -38,13 +46,27 @@ static CHAIN_FN inline int chainTransfers(const ChainModel *m, const int *cfg,
     offsets[groups] = total;
   }
   CHAIN_SYNC();
-  for (int i = CHAIN_LANE; i < m->nt; i += CHAIN_WIDTH) {
+  const int packed = offsets[groups];
+  for (int i = CHAIN_LANE; i < length; i += CHAIN_WIDTH) {
     const int group = i / warpSize;
     const unsigned int mask = masks[group], bit = 1u << lane;
     if (mask & bit) labels[offsets[group] + __popc(mask & (bit-1))] = (unsigned short)i;
   }
   CHAIN_SYNC();
-  return offsets[groups];
+  return packed;
+}
+
+/* Each occupied orbital contributes its diagonal. For off-diagonal
+ * entries, neighboring lanes share a destination and read consecutive
+ * inverse rows. Omitted entries add exactly zero to this visit. */
+static CHAIN_FN inline size_t chainGreenSlot(const ChainModel *m, const int *occupied,
+                                             const unsigned short *vacant, size_t t) {
+  const int n = m->n, half = n/2;
+  if (t < (size_t)n) return chainGreenIndex(m->sites, occupied[t], occupied[t]);
+  t -= n;
+  const int dest = vacant[t / half];
+  const int from = occupied[(dest >= m->sites ? half : 0) + t % half];
+  return chainGreenIndex(m->sites, from, dest);
 }
 #endif
 
@@ -91,20 +113,35 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
     CHAIN_SYNC();
   }
   size_t transfers = changed ? (size_t)m->nt : 0;
+  size_t entries = m->ng;
   const unsigned short *labels = NULL;
 #ifdef __CUDACC__
-  __shared__ unsigned short active[ChainTransferLimit];
+  __shared__ unsigned short active[ChainTransferLimit], vacant[ChainTransferLimit];
   if (transfers && transfers <= ChainTransferLimit) {
-    transfers = chainTransfers(m, cfg, active);
+    transfers = chainPack(m, cfg, active, 0);
     labels = active;
+  }
+  const int packed = m->fullGreen && m->sites <= ChainTransferLimit/2;
+  if (packed) {
+    const int holes = chainPack(m, cfg, vacant, 1);
+    if (holes != 2*m->sites - m->n) return 0;
+    entries = m->n + (size_t)holes*(m->n/2);
   }
   if (!CHAIN_LANE) repair->pending = 0;
   CHAIN_SYNC();
 #else
   (void)repair; (void)scratch; (void)pivots;
 #endif
-  for (size_t t = CHAIN_LANE; t < transfers + m->ng; t += CHAIN_WIDTH) {
-    const size_t i = t < transfers ? (labels ? labels[t] : t) : (size_t)m->nt + (t - transfers);
+  for (size_t t = CHAIN_LANE; t < transfers + entries; t += CHAIN_WIDTH) {
+    size_t i;
+    if (t < transfers) i = labels ? labels[t] : t;
+    else {
+      size_t slot = t - transfers;
+#ifdef __CUDACC__
+      if (packed) slot = chainGreenSlot(m, occupied, vacant, slot);
+#endif
+      i = m->nt + slot;
+    }
     const double value = chainOneBody(m, cfg, occupied, inverse, pf, field, m->hop[i], NULL, tile);
 #ifdef __CUDACC__
     if (!isfinite(value)) {

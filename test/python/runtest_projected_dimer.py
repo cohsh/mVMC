@@ -80,7 +80,7 @@ def check_observables(work, local, ratio=dimer.PAIR):
 
 def run_case(solver, work, pair, procs, cg=None, path=0, *,
              samples=SAMPLES, seed=SEED, optimize=ONE_ENTRY, store=None, bins=1, translations=2,
-             transfers=None):
+             transfers=None, greens=None):
     # SR-CG supports independent chains only. Split a single
     # chain over all ranks for fixed-state and direct SR runs.
     settings = dict(NDataQtySmp=bins, NExUpdatePath=path, NSplitSize=1 if cg else int(procs or 1))
@@ -93,6 +93,9 @@ def run_case(solver, work, pair, procs, cg=None, path=0, *,
                   optimize=optimize, settings=settings)
     if transfers is not None:
         dimer.write_def(work, "trans.def", "NTransfer", len(transfers), transfers)
+    if greens is not None:
+        dimer.write_def(work, "greenone.def", "NCisAjs", len(greens),
+                        [" ".join(map(str, row)) for row in greens])
     try:
         dimer.run(solver, work, procs)
         if procs:
@@ -261,27 +264,29 @@ def check_chain_batch(solver, directory, local, no_device):
     histories = {}
 
     def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu",
-              transfers=None, shift=0.0):
+              transfers=None, shift=0.0, greens=None, bins=1):
         work = directory / ("chains-" + label)
         options = dict(OMP_NUM_THREADS="1")
         if count:
             options.update(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1")
         with patch.dict(os.environ, **options):
             run_case(solver, work, dimer.PAIR_MATRIX, None, 0 if sr else None, samples=samples,
-                     seed=seed, optimize=ALL_ENTRIES, store=0, translations=1, transfers=transfers)
+                     seed=seed, optimize=ALL_ENTRIES, store=0, translations=1, transfers=transfers,
+                     greens=greens, bins=bins)
         if count:
             report = chain_reports(work, count)
             expected = "fallback" if backend == "cuda" and no_device else backend
-            step, = report["steps"]
-            if step["backend"] != expected or step["sr_rows"] != (5 if sr else 0):
-                raise AssertionError((work.name, step))
+            steps = report["steps"]
+            for step in steps:
+                if step["backend"] != expected or step["sr_rows"] != (5 if sr else 0):
+                    raise AssertionError((work.name, step))
             # A cursor error after a rejection or SFMT refill can preserve
             # the averaged observables while changing the visit order.
             energies = np.asarray(report["energy"]) - shift
-            history = (step["accepted_by_chain"], energies.tolist())
-            if histories.setdefault((count, sr), history) != history:
+            history = ([step["accepted_by_chain"] for step in steps], energies.tolist())
+            if histories.setdefault((count, sr, bins), history) != history:
                 raise AssertionError((work.name, "Different walker trajectories"))
-            if not sr and transfers is None:
+            if not sr and transfers is None and greens is None:
                 if not np.isin(energies, local).all():
                     raise AssertionError("Invalid dimer local energy")
                 np.testing.assert_allclose(np.mean(report["energy"]),
@@ -327,6 +332,25 @@ def check_chain_batch(solver, directory, local, no_device):
                     np.testing.assert_allclose(check_observables(w, local), mean, rtol=0,
                                                atol=dimer.IDENTITY_TOLERANCE)
             check_records(outputs, files)
+
+    # The cardinality alone cannot identify a complete ordered matrix.
+    # A duplicate label also has to retain its own output slot.
+    full = [(i, spin, j, spin) for i in dimer.SITES for spin in (0, 1) for j in dimer.SITES]
+    for label, rows in (("full", full), ("reverse", full[::-1]),
+                        ("duplicate", full[:-1] + [full[0]])):
+        outputs = [solve(f"{label}-{mode}", count=4, backend=mode, greens=rows,
+                         bins=2) / "output" for mode in ("cpu", "cuda")]
+        check_records(outputs, fixed_records(2))
+        for b in (1, 2):
+            table = dimer.read_green(outputs[1] / f"zvo_cisajs_{b:03d}.dat")
+            np.testing.assert_array_equal(table[:, :4], rows)
+            if label == "duplicate":
+                np.testing.assert_array_equal(table[0], table[-1])
+            else:
+                for spin in (0, 1):
+                    diagonal = (table[:, 0] == table[:, 2]) & (table[:, 1] == spin)
+                    np.testing.assert_allclose(table[diagonal, -2:].sum(axis=0), [1, 0],
+                                               rtol=0, atol=dimer.IDENTITY_TOLERANCE)
 
     if not no_device:
         # Split each bond into equal dyadic terms. A uniform diagonal
