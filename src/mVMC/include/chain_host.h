@@ -19,22 +19,44 @@ static int chainNumber(const int *row) {
   return chainOrbital(row[0], row[1]);
 }
 
+/* Orbitals shared by up-spin sites must be accumulated by the same
+ * warp. Use the least site as the representative of each component. */
+static int chainRoot(int *group, int i) {
+  while (group[i] != i) {
+    group[i] = group[group[i]];
+    i = group[i];
+  }
+  return i;
+}
+
 /* A sign changes the derivative, but not the destination slot. Establish
  * the strongest race-free layout from the actual map once per run. */
 static int chainOrbitalSchedule(const ChainModel *m) {
   int *seen = calloc((size_t)NSlater, sizeof(*seen));
   if (!seen) return ChainSerial;
+  int *group = m->group;
   int order = ChainUnique;
   for (int i = 0; i < m->sites && order != ChainSerial; ++i) {
+    group[i] = i;
     for (int j = 0; j < m->sites; ++j) {
       const int k = abs(m->orbital[(size_t)i*m->sites+j]) - 1;
       if (seen[k] == i+1) {
         order = ChainSerial;
         break;
       }
-      if (seen[k]) order = ChainRowUnique;
+      if (seen[k]) {
+        order = ChainRowUnique;
+        const int a = chainRoot(group, i), b = chainRoot(group, seen[k]-1);
+        if (a != b) group[a > b ? a : b] = a < b ? a : b;
+      }
       seen[k] = i+1;
     }
+  }
+  if (order == ChainRowUnique) {
+    /* Parents have smaller indices, so their final labels are ready. */
+    int groups = 0;
+    for (int i = 0; i < m->sites; ++i)
+      group[i] = group[i] == i ? groups++ : group[group[i]];
   }
   free(seen);
   return order;

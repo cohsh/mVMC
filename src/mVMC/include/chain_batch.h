@@ -16,7 +16,7 @@ typedef struct {
   double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
-  int *gutz, *jastrow, *orbital;
+  int *gutz, *jastrow, *orbital, *group;
   int *occupied;
   SFMTStream *streams;
   ChainResult *result;
@@ -59,6 +59,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(jastrow, int, m->nj && rows ? sites*sites : 0);
   CHAIN_ARRAY(coupling, double, m->nj ? sites*sites : 0);
   CHAIN_ARRAY(orbital, int, rows ? sites*sites : 0);
+  CHAIN_ARRAY(group, int, rows ? sites : 0);
   m->outputStart = bytes;
   CHAIN_ARRAY(occupied, int, n*count);
   CHAIN_ARRAY(streams, SFMTStream, count);

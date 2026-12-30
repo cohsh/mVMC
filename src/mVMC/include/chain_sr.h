@@ -8,35 +8,46 @@
  * the overlap. Only the up-down block contributes to d log Pf / d F.
  * Multiple site pairs can share a parameter. Keep the original electron
  * order and a single writer for this chain's zero-initialized column. */
+static CHAIN_FN inline void chainDerivativeRow(const ChainModel *m, const int *occupied,
+    const double *inverse, double *out, int i, int lane, int width) {
+  const int *map = m->orbital + (size_t)occupied[i] * m->sites;
+  for (int j = m->n/2 + lane; j < m->n; j += width) {
+    const int key = map[occupied[j] - m->sites];
+    const double entry = inverse[(size_t)i*m->n + j];
+    out[(key > 0 ? key : -key) - 1] += key > 0 ? -entry : entry;
+  }
+}
+
 static CHAIN_FN inline void chainDerivative(const ChainModel *m, const int *occupied,
-                                           const double *inverse,
-                                           double *slaterDerivative) {
+                                           const double *inverse, double *out) {
   CHAIN_SYNC();
-  const int n = m->n, pairs = n / 2;
-  int first = 0, stride = 1, lane = 0, width = 1;
+  const int pairs = m->n / 2;
 #ifdef __CUDACC__
   if (m->orbitalSchedule != ChainSerial) {
-    width = warpSize;
-    lane = CHAIN_LANE % width;
+    const int warp = CHAIN_LANE / warpSize, lane = CHAIN_LANE % warpSize;
+    const int warps = CHAIN_WIDTH / warpSize;
     if (m->orbitalSchedule == ChainUnique) {
-      first = CHAIN_LANE / width;
-      stride = CHAIN_WIDTH / width;
-    }
-  }
-#endif
-  if (CHAIN_LANE < width * stride) {
-    for (int i = first; i < pairs; i += stride) {
-      const int *map = m->orbital + (size_t)occupied[i] * m->sites;
-      for (int j = pairs + lane; j < n; j += width) {
-        const int key = map[occupied[j] - m->sites];
-        const double entry = inverse[(size_t)i*n + j];
-        slaterDerivative[(key > 0 ? key : -key) - 1] += key > 0 ? -entry : entry;
+      for (int i = warp; i < pairs; i += warps)
+        chainDerivativeRow(m, occupied, inverse, out, i, lane, warpSize);
+    } else {
+      /* Visit the assigned rows in electron order, even if the occupied
+       * sites are permuted. Each row has distinct destination slots. */
+      for (int first = 0; first < pairs; first += warpSize) {
+        const int i = first + lane;
+        const int take = i < pairs && m->group[occupied[i]] % warps == warp;
+        unsigned mask = __ballot_sync(0xffffffffu, take);
+        while (mask) {
+          chainDerivativeRow(m, occupied, inverse, out, first + __ffs(mask)-1, lane, warpSize);
+          __syncwarp();
+          mask &= mask-1;
+        }
       }
-#ifdef __CUDACC__
-      /* The next up-spin electron may share a slot with this one. */
-      if (m->orbitalSchedule == ChainRowUnique) __syncwarp();
-#endif
     }
+  } else
+#endif
+  if (!CHAIN_LANE) {
+    for (int i = 0; i < pairs; ++i)
+      chainDerivativeRow(m, occupied, inverse, out, i, 0, 1);
   }
   CHAIN_SYNC();
 }

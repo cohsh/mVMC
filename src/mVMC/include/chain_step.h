@@ -430,16 +430,24 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     int changed = sample <= 0;
     for (int k = 0; k < m->interval;) {
       chainDraw(m, s, occupied, cfg, m->interval-k);
-      if (CHAIN_LANE < s->length) {
-        ChainProposal *p = s->proposals + s->start[CHAIN_LANE];
-        p->action = chainDecision(m, s, occupied, cfg, inverse, cached, p, NULL);
-      }
-      CHAIN_SYNC();
-      if (CHAIN_LANE == 0) {
-        int last = 0;
-        while (last+1 < s->length && !s->proposals[s->start[last]].action) ++last;
-        s->used = last + 1;
-        s->random.idx = s->proposals[s->start[last]].after;
+      if (CHAIN_LANE < ChainWindow) {
+        int status = 0;
+        if (CHAIN_LANE < s->length) {
+          ChainProposal *p = s->proposals + s->start[CHAIN_LANE];
+          status = chainDecision(m, s, occupied, cfg, inverse, cached, p, NULL);
+          p->action = status;
+        }
+        /* Acceptance and every exceptional status stop speculative work.
+         * Only the random words up to that proposal may be consumed. */
+        int used = 1;
+#ifdef __CUDACC__
+        const unsigned stop = __ballot_sync(0xffffffffu, status != 0);
+        used = stop ? __ffs(stop) : s->length;
+#endif
+        if (!CHAIN_LANE) {
+          s->used = used;
+          s->random.idx = s->proposals[s->start[used-1]].after;
+        }
       }
       CHAIN_SYNC();
       const int used = s->used;
