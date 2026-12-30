@@ -94,6 +94,13 @@ the two backends with identical schedules and seeds. Changing the
 schedule changes the trajectory, so compare independent estimates
 across schedules.
 
+The [three-site reference](../test/initial_sample_unit.c) counts the
+proposal multiplicities on an irregular graph in two spin-balanced
+sectors. It integrates the acceptance rule over a discrete grid for
+each of nine states. The grid resolves the rational probabilities of
+the reference wave function exactly. It checks stationary probability
+flow at every state for all 16 mixture fractions.
+
 ## Joint precision at fixed budgets
 
 Prepare one frozen Expert directory as in the
@@ -213,6 +220,17 @@ walkers finished. The mixed build launched the ensemble together.
 The exploratory pair needed no host preparation. The larger differences
 in raw time therefore include recovery costs. None of these runs
 establishes a general twofold improvement at equal statistical precision.
+
+A separate concurrency screen kept the total retained budgets at
+2,359,296 and 294,912 for group 0 with seed 7500000. It varied the
+number of walkers, so the warmup work and the length of each series
+changed. Single untraced control runs took 17.10, 14.86 and 13.45 s
+at 144, 192 and 256 walkers respectively. Mixed runs took 6.70, 7.04
+and 6.99 s. The two larger ensembles had split warnings in both arms.
+At 256 walkers the control split R-hat for magnetic order reached
+1.0108, above the limit of 1.01. These observations do not rank the
+layouts at matched precision. The 2.49× result applies only to the
+exploratory comparison with 144 walkers.
 
 ## What runs on the device
 
