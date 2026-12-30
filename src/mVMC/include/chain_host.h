@@ -131,7 +131,11 @@ static void commitChains(const ChainModel *m, const char *backend) {
     Etot += energy;
     Etot2 += energy*energy;
     if (!finite_complex(Etot) || !finite_complex(Etot2)) chainError("energy sum overflow");
-    const double *g = m->green + (size_t)i*(m->ng+m->nd);
+  }
+  /* Merge unnormalized sums in stream order. The existing reduction
+   * applies the weight of all retained visits exactly once. */
+  for (int c = 0; c < m->count; ++c) {
+    const double *g = m->green + (size_t)c*(m->ng+m->nd);
     for (int k = 0; k < m->ng+m->nd; ++k) {
       if (!isfinite(g[k])) chainError("nonfinite Green function");
       double complex *sum = k < m->ng ? &PhysCisAjs[k] :

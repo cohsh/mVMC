@@ -53,7 +53,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   m->inputs = bytes;
   CHAIN_ARRAY(result, ChainResult, count);
   CHAIN_ARRAY(energy, double, total);
-  CHAIN_ARRAY(green, double, observations*total);
+  CHAIN_ARRAY(green, double, observations*count);
   CHAIN_ARRAY(moments, double, rows*(rows+1));
   m->outputEnd = bytes;
   CHAIN_ARRAY(columns, double, rows*total);

@@ -35,11 +35,11 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
     const double value = chainOneBody(m, cfg, occupied, inverse, pf, m->hop[i]);
     valid = valid && isfinite(value);
     if (i < transfers) terms[i] = m->hopping[i] * value;
-    else green[i - transfers] = value;
+    else green[i - transfers] += value;
   }
   for (size_t i = CHAIN_LANE; i < (size_t)m->nd; i += CHAIN_WIDTH) {
     const ChainDensity pair = m->density[i];
-    green[(size_t)m->ng + i] = chainDensity(cfg, pair.first, pair.second);
+    green[(size_t)m->ng + i] += chainDensity(cfg, pair.first, pair.second);
   }
   CHAIN_SYNC();
   if (CHAIN_LANE == 0) {

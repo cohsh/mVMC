@@ -202,6 +202,10 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
   int *pivots = m->pivots + offset;
   double *inverse = m->inverse + offset*n, *scratch = m->scratch + offset*n;
   ChainResult *result = m->result + id;
+  /* One writer per operator over all visits of this walker. Reset the
+   * accumulators on every new bin, including a complete host retry. */
+  double *green = m->green + (size_t)id*(m->ng+m->nd);
+  for (int i = CHAIN_LANE; i < m->ng+m->nd; i += CHAIN_WIDTH) green[i] = 0;
   if (CHAIN_LANE == 0) {
     s->random = m->streams[id];
     result->accepted = result->refreshes = result->complete = 0;
@@ -238,7 +242,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s) {
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
     if (!chainObserve(m, cfg, occupied, inverse, s->pf, m->terms + (size_t)id*m->nt,
-                      m->green + index*(m->ng+m->nd), m->energy + index)) return 0;
+                      green, m->energy + index)) return 0;
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows);
   }
   if (CHAIN_LANE == 0) {
