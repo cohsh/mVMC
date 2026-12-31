@@ -10,9 +10,9 @@ from campaign import (engine_files, environment, finish, match_conditions, requi
 import numpy as np
 
 from control_variates import QUANTITIES, adjust_means, adjust_observables, cross_fit, fit_dof
-from diagnose import (chain_ensemble, paired_walker_check, replica_statistics, walker_means,
-                      walker_quantities)
-from ensemble import RHAT_LIMIT, reversal_test, split_rhat
+from diagnose import (SIGNIFICANCE, chain_ensemble, combined, paired_walker_check,
+                      replica_statistics, walker_means, walker_quantities)
+from ensemble import RHAT_LIMIT, calibrated_tests, reversal_test, split_rhat, structural_reasons
 from environment import hardware, placement
 from metadata_schema import load_unique
 from provenance import describe_build, digest, protocol, require
@@ -43,13 +43,17 @@ def add_parser(actions):
 
 
 def assess(stats, targets, elapsed):
-    """Require each available error estimate to meet its own physical target."""
-    reasons = list(stats["reasons"])
+    """Require each available error estimate to meet its own physical target.
+
+    A reason that holds without a calibrated test leaves the error
+    unresolved. The comparison judges the calibrated tests together.
+    """
+    reasons = []
     costs = {}
     for key in QUANTITIES:
         v = stats["observables"][key]
         goal = positive(targets[key], "target SE")
-        errors = (v["se"], v["within_chain_se"])
+        errors = (None if v["structural"] else v["between_chain_se"], v["within_chain_se"])
         se = None if None in errors else max(errors)
         if se is None or se > goal:
             reasons.append(f"Unresolved or excessive uncertainty in {key}")
@@ -320,15 +324,17 @@ def measure_budgets(args, plan, builds, templates, out, journal):
     return scored
 
 
-def reversal_warning(test):
-    # The arms share seeds, so account for both without assuming independence.
-    return test["p"] is not None and 2*test["p"] <= 0.0027
-
-
 def summarize(args, build, out, targets, pairs):
     require(len(pairs) == args.repeats, "Unexpected number of measured pairs")
     summaries, diagnostics = {}, {}
-    reasons = []
+    # Reasons that hold on their own, then every calibrated test of the
+    # comparison. The tests are judged together at the end.
+    structural, tests = [], {}
+
+    def include(label, check):
+        structural.extend(check["structural"])
+        tests.update({f"{label}.{q}": p for q, p in check["tests"].items()})
+
     for k in ARMS:
         controls = k == "candidate" and args.controls
         first = pairs[0][k]
@@ -347,21 +353,23 @@ def summarize(args, build, out, targets, pairs):
         diagnostics[k] = stats
         # A single bin at constant spacing is time symmetric.
         reversal = reversal_test(stats)
-        if reversal_warning(reversal):
-            reasons.append(f"{k} coherent shift in the joint reversal test")
+        tests[f"{k}.reversal"] = reversal["p"]
         measured = stats
         if controls:
             require(stats["control_means"] == first["counters"]["control_means"],
                     "Changed control means between timing and replay")
             measured = stats["adjusted"]
-            reasons.extend(f"Unadjusted {r}" for r in stats["reasons"])
-            reasons.extend(stats["correction_check"]["reasons"])
+            structural.extend(structural_reasons(stats["observables"], "Unadjusted "))
+            tests.update(calibrated_tests(stats["observables"], "unadjusted."))
+            include("correction", stats["correction_check"])
             shift = paired_walker_check(diagnostics["base"], measured, "adjusted paired shift")
-            reasons.extend(shift["reasons"])
+            include("adjusted paired shift", shift)
             corrected = {q: first["adjusted"][q]["mean"] for q in QUANTITIES}
             require(all(abs(measured["observables"][q]["mean"] - corrected[q]) <=
                         protocol("v2")["absolute_tolerance"] for q in QUANTITIES),
                     "Adjusted traces differ from the corrected production output")
+        structural.extend(structural_reasons(measured["observables"], f"{k} "))
+        tests.update(calibrated_tests(measured["observables"], f"{k}."))
         assessment = assess(measured, targets, wall["median"])
         summaries[k] = dict(time=wall, rss=memory, means=first["means"],
                             precision=assessment, reversal=reversal)
@@ -371,12 +379,17 @@ def summarize(args, build, out, targets, pairs):
                                 adjusted_means=corrected,
                                 adjusted_se={q: first["adjusted"][q]["se"] for q in QUANTITIES},
                                 paired_check=shift)
-        reasons.extend(f"{k} {r}" for r in assessment["reasons"])
+        structural.extend(f"{k} {r}" for r in assessment["reasons"])
     shifts = paired_walker_check(diagnostics["base"], diagnostics["candidate"], "paired shift")
-    reasons.extend(shifts["reasons"])
+    include("paired shift", shifts)
+    reasons, significance = combined(structural, tests)
     times = [summaries[k]["time"] for k in ARMS]
     ratio = times[0]["median"] / times[1]["median"]
     return dict(status="inconclusive" if reasons else "reached", reasons=reasons,
+                significance=significance,
+                # Tests beyond three sigma on their own. They decide only together.
+                local_warnings=[key for key, p in tests.items()
+                                if p is not None and p < SIGNIFICANCE],
                 arms=summaries, diagnostics=diagnostics, paired_check=shifts,
                 fixed_visits=not args.controls and args.visits[0] == args.visits[1],
                 raw_elapsed_ratio=ratio, qualified_budget_ratio=None if reasons else ratio,

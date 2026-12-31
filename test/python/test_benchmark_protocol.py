@@ -444,15 +444,16 @@ class Protocol(BenchmarkCase):
         args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, controls=True,
                                size=4, local_parts=8, repeats=2)
         targets = dict.fromkeys(QUANTITIES, .1)
-        stats = dict(seeds=list(range(200, 208)), reasons=[], observables={
+        stats = dict(seeds=list(range(200, 208)), observables={
             q: dict(mean=0., per_chain=[dict(mean=0., seed=s, late_minus_early=0.) for s in range(200, 208)],
-                    se=.08, within_chain_se=.07)
+                    between_chain_se=.08, within_chain_se=.07, structural=[],
+                    tests=dict(mean_half_shift=.5, extreme_mean=.5, extreme_shift=.5))
             for q in QUANTITIES})
         means = dict.fromkeys(QUANTITIES, 0.)
         controls = dict(kinetic=0., charge=0., spin=0.)
         fit = dict(seeds=stats["seeds"])
-        mixed = dict(stats, adjusted=deepcopy(stats), control_means=controls, fit=fit,
-                     correction_check=dict(reasons=[]))
+        mixed = dict(deepcopy(stats), adjusted=deepcopy(stats), control_means=controls, fit=fit,
+                     correction_check=dict(structural=[], tests=dict.fromkeys(QUANTITIES, .5)))
         trial = dict(means=means, counters=dict(control_means=controls))
         estimate = {q: dict(mean=0., se=.08) for q in QUANTITIES}
         # Each repeated estimate pays for its own fit.
@@ -476,10 +477,45 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["arms"]["candidate"]["fit_seconds"]["median"], 1)
         self.assertEqual(result["arms"]["candidate"]["adjusted_se"], dict.fromkeys(QUANTITIES, .08))
         self.assertNotIn("fit_seconds", result["arms"]["base"])
-        for record in (mixed, mixed["adjusted"], mixed["correction_check"]):
-            record["reasons"] = ["drift"]
-            self.assertIsNone(replay()["qualified_budget_ratio"])
-            record["reasons"] = []
+        # Thirty calibrated tests: nine for each set of walkers and three corrections.
+        # Constant walkers leave no reversal test and no paired shift.
+        self.assertEqual((result["status"], result["reasons"], result["local_warnings"]),
+                         ("reached", [], []))
+        self.assertEqual(result["significance"]["tests"], 30)
+        # A reason that holds without a test stops the comparison at once.
+        for record, label in ((stats, "base"), (mixed, "Unadjusted"), (mixed["adjusted"], "candidate")):
+            record["observables"]["staggered_z2"]["structural"] = ["drift"]
+            held = replay()
+            self.assertIsNone(held["qualified_budget_ratio"])
+            self.assertIn(f"{label} staggered_z2: drift", held["reasons"])
+            self.assertEqual(label != "Unadjusted", f"{label} Unresolved or excessive uncertainty "
+                             "in staggered_z2" in held["reasons"])
+            record["observables"]["staggered_z2"]["structural"] = []
+        mixed["correction_check"]["structural"] = ["drift"]
+        self.assertEqual(replay()["reasons"], ["drift"])
+        mixed["correction_check"]["structural"] = []
+        # One test beyond three sigma decides nothing among thirty. It
+        # decides once it stays beyond that level after allowing for all.
+        from diagnose import SIGNIFICANCE
+        for record, name in ((stats["observables"]["energy_per_site"], "base.energy_per_site.extreme_mean"),
+                             (mixed["observables"]["double_occupancy"],
+                              "unadjusted.double_occupancy.extreme_mean"),
+                             (mixed["adjusted"]["observables"]["staggered_z2"],
+                              "candidate.staggered_z2.extreme_mean"),
+                             (mixed["correction_check"], "correction.energy_per_site")):
+            values = record["tests"]
+            key = name.rsplit(".", 1)[1]
+            values[key] = SIGNIFICANCE / 29
+            held = replay()
+            self.assertEqual((held["status"], held["local_warnings"]), ("reached", [name]))
+            self.assertEqual(held["qualified_budget_ratio"], 8 / 3)
+            values[key] = SIGNIFICANCE / 31
+            held = replay()
+            self.assertEqual(held["reasons"], [f"{name} exceeds the family-wise three-sigma level"])
+            self.assertEqual(held["significance"]["smallest"], name)
+            self.assertIsNone(held["qualified_budget_ratio"])
+            self.assertIsNone(held["paired_timing"])
+            values[key] = .5
         # The traced replay and every repeat must describe the same estimate.
         for key, value in (("fit", dict(seeds=[1])), ("adjusted", {q: dict(mean=1., se=.08) for q in QUANTITIES})):
             changed = [pairs[0], dict(pairs[1], candidate=dict(pairs[1]["candidate"], **{key: value}))]
@@ -495,20 +531,22 @@ class Protocol(BenchmarkCase):
     def test_joint_precision(self):
         from chain_precision import assess, QUANTITIES
         targets = dict.fromkeys(QUANTITIES, .1)
-        items = {k: dict(se=.06, within_chain_se=.08) for k in targets}
-        stats = dict(reasons=[], observables=items)
+        items = {k: dict(between_chain_se=.06, within_chain_se=.08, structural=[]) for k in targets}
+        stats = dict(observables=items)
         measured = assess(stats, targets, 5)
         self.assertEqual(measured["measured_seconds"], 5)
         self.assertAlmostEqual(measured["quantities"]["staggered_z2"]["projected_seconds"], 3.2)
         for key in targets:
-            for source in ("se", "within_chain_se"):
-                for error in (None, .11):
-                    changed = dict(items)
-                    changed[key] = dict(items[key], **{source: error})
-                    held = assess(dict(stats, observables=changed), targets, 5)
-                    self.assertIsNone(held["measured_seconds"])
-                    self.assertEqual(held["status"], "inconclusive")
-        self.assertIsNone(assess(dict(stats, reasons=["drift"]), targets, 5)["measured_seconds"])
+            # A reason beyond the calibrated tests leaves the error unresolved.
+            for change in (dict(between_chain_se=None), dict(between_chain_se=.11),
+                           dict(within_chain_se=None), dict(within_chain_se=.11),
+                           dict(structural=["drift"])):
+                changed = dict(items)
+                changed[key] = dict(items[key], **change)
+                held = assess(dict(stats, observables=changed), targets, 5)
+                self.assertIsNone(held["measured_seconds"])
+                self.assertEqual(held["reasons"], [f"Unresolved or excessive uncertainty in {key}"])
+                self.assertEqual(held["status"], "inconclusive")
 
     def test_chain_energy_target(self):
         from chain_analysis import energy_precision

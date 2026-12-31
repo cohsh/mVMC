@@ -4,9 +4,9 @@ from itertools import repeat
 
 import numpy as np
 
-from chain_precision import panel_report, panel_values, reversal_warning
+from chain_precision import panel_report, panel_values
 from control_variates import QUANTITIES
-from diagnose import SIGNIFICANCE, familywise
+from diagnose import combined
 from ensemble import calibrated_tests, diagnose_ensemble, reversal_test
 from metadata_schema import load_unique
 from provenance import check_toolkit, digest, protocol, require
@@ -58,12 +58,7 @@ def _audit_block(item, root, case, tool, out):
         for label, report in stats[arm].items():
             joint = dict(stats["raw"][label], adjusted=report) if arm == "candidate" else report
             report["reversal"] = reversal_test(joint)
-            if reversal_warning(report["reversal"]):
-                report["status"] = "inconclusive"
-                report["reasons"].append("Coherent shift in the joint reversal test")
-            # The arms share seeds. Double the p-value as in the timed study.
-            p = report["reversal"]["p"]
-            tests[f"{arm}.{label}.reversal"] = None if p is None else min(1.0, 2*p)
+            tests[f"{arm}.{label}.reversal"] = report["reversal"]["p"]
     rows = [(arm, label, row) for arm, v in stats.items() for label, row in v.items()]
     for arm, label, row in rows:
         tests.update(calibrated_tests(row["observables"], f"{arm}.{label}."))
@@ -72,8 +67,8 @@ def _audit_block(item, root, case, tool, out):
     return dict(flags=flags, reports=sha256_file(target), tests=tests,
                 unresolved=sum(row["status"] != "estimated" for _, _, row in rows),
                 # Reasons beyond the calibrated tests cannot be chance alone.
-                structural=sum(any(len(item["reasons"]) > len(item["local_warnings"])
-                                   for item in row["observables"].values()) for _, _, row in rows))
+                structural=sum(any(item["structural"] for item in row["observables"].values())
+                               for _, _, row in rows))
 
 
 def _counts(items, arm, key):
@@ -110,12 +105,13 @@ def audit(directory, series_tool, jobs, output):
     # Each ensemble report applies three-sigma tests on its own. Many
     # reports then exceed that level by chance. Decide the audit on the
     # smallest p-value after allowing for every test in every block.
-    significance = familywise({f"block-{i}.{key}": p for i, t in enumerate(items)
-                               for key, p in t["tests"].items()})
-    clear = significance["p"] is not None and significance["p"] >= SIGNIFICANCE
-    status = ("estimated" if clear and not structural and panel["status"] == "consistent"
-              else "inconclusive")
-    result = dict(status=status, panel_status=panel["status"], blocks=len(items), chains=case["chains"],
+    reasons = [f"Reasons beyond the calibrated tests in {structural} ensembles"] * bool(structural)
+    if panel["status"] != "consistent":
+        reasons.append("Unresolved validation panel")
+    reasons, significance = combined(reasons, {f"block-{i}.{key}": p for i, t in enumerate(items)
+                                               for key, p in t["tests"].items()})
+    result = dict(status="inconclusive" if reasons else "estimated", reasons=reasons,
+                  panel_status=panel["status"], blocks=len(items), chains=case["chains"],
                   plan=digest(plan), estimator=identity, unresolved_ensembles=unresolved,
                   structural_ensembles=structural, significance=significance,
                   warnings=counts, reports=[item["reports"] for item in items])
