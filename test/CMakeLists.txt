@@ -491,6 +491,19 @@ endif()
 add_test(NAME InitialSample_Unit COMMAND initial_sample_unit)
 set_tests_properties(InitialSample_Unit PROPERTIES TIMEOUT 60)
 
+add_executable(chain_tableau_unit chain_tableau_unit.c
+    ${CMAKE_SOURCE_DIR}/src/sfmt/SFMT.c)
+target_include_directories(chain_tableau_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/mVMC/include
+    ${CMAKE_SOURCE_DIR}/src/sfmt)
+target_link_libraries(chain_tableau_unit m)
+if(TARGET mvmc_cuda)
+    # Use the arithmetic of the solver, including its fused products.
+    target_compile_definitions(chain_tableau_unit PRIVATE
+        $<TARGET_PROPERTY:mvmc_cuda,INTERFACE_COMPILE_DEFINITIONS>)
+endif()
+add_test(NAME ChainTableau_Unit COMMAND chain_tableau_unit)
+
 add_executable(real_rbm_oracle_unit
     real_rbm_oracle_unit.c
     ${CMAKE_SOURCE_DIR}/src/mVMC/rbm.c)

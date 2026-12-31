@@ -18,7 +18,7 @@ from check_gc_refinement_inventory import (
 AREAS = {
     "build": ("Build_Inventory", "SerialMPI_Unit"),
     "input": ("Input_Reader_Check", "Regression_Nonfinite_Comparison"),
-    "sampling": ("InitialSample_Unit", "Sampler_Component_Repair_Unit", "UpdateWeight_Unit"),
+    "sampling": ("InitialSample_Unit", "ChainTableau_Unit", "Sampler_Component_Repair_Unit", "UpdateWeight_Unit"),
     "projection": ("Projection_Update_Unit", "Spin_Quadrature_Unit"),
     "pfaffian": ("ClassicPfaffianLegacyExecutionAB_Unit", "FullSkewRecovery_Unit",
                  "Pfapack_Interface_Unit"),
