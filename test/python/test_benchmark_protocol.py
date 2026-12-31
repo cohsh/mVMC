@@ -195,32 +195,33 @@ class Protocol(BenchmarkCase):
         for k in (1, -1):
             # Each walker line holds the sums over the two visits traced below.
             sums = "".join(f"MVMC_WALKER chain={i} seed={31+i} accepted={2+i} doubles=1 staggered2=20 "
-                           f"energy=-7 kinetic={2*k} charge=1 spin=-2\n" for i in range(2))
-            means = f"MVMC_CONTROL_MEAN samples=4 kinetic={k} charge=5e-1 spin=-1\n"
+                           f"energy=-7 kinetic={2*k} charge=1 spin=-2 current=4\n" for i in range(2))
+            means = f"MVMC_CONTROL_MEAN samples=4 kinetic={k} charge=5e-1 spin=-1 current=2\n"
             timed += header + sums + means
             traced += header + sums + means
             for i in range(2):
                 label = f"chain={i} seed={31+i}"
                 traced += (f"MVMC_SERIES {label} accepted={2+i} energy=-4,-3\n"
                            f"MVMC_SQUARE {label} side=2 electrons=4 doubles=0,1 staggered=4,-2\n"
-                           f"MVMC_CONTROL {label} kinetic={k-i},{k+i} charge=0,1 spin=-2,0\n")
+                           f"MVMC_CONTROL {label} kinetic={k-i},{k+i} charge=0,1 spin=-2,0 current=3,1\n")
         log.write_text(traced)
         replay = chain_reports(work, 2, **settings)
         self.assertEqual(replay["controls"], dict(kinetic=[[1, 1, -1, -1], [0, 2, -2, 0]],
-                                                  charge=[[0, 1]*2]*2, spin=[[-2, 0]*2]*2))
+                                                  charge=[[0, 1]*2]*2, spin=[[-2, 0]*2]*2,
+                                                  current=[[3, 1]*2]*2))
         log.write_text(timed)
         counters = dict(settings, trace=False, counters_only=True)
         recorded = chain_reports(work, 2, **counters)
         self.assertEqual(set(recorded), {"seeds", "steps", "walkers"})
         for result in (replay, recorded):
             self.assertEqual([s["control_means"] for s in result["steps"]],
-                             [dict(kinetic=k, charge=.5, spin=-1) for k in (1, -1)])
+                             [dict(kinetic=k, charge=.5, spin=-1, current=2) for k in (1, -1)])
             self.assertEqual([s["accepted_by_chain"] for s in result["steps"]], [[2, 3]]*2)
             self.assertEqual([s["walkers"]["kinetic"] for s in result["steps"]], [[2, 2], [-2, -2]])
             # Both bins add up for each walker.
             self.assertEqual(result["walkers"], dict(
                 visits=4, doubles=[2, 2], staggered2=[40, 40], energy=[-14, -14],
-                kinetic=[0, 0], charge=[2, 2], spin=[-4, -4]))
+                kinetic=[0, 0], charge=[2, 2], spin=[-4, -4], current=[8, 8]))
         # An original-stream control has no mixed-proposal record.
         plain = header.splitlines(True)[0].replace("proposals=18", "proposals=24")
         log.write_text(traced.replace(header, plain))
@@ -251,6 +252,7 @@ class Protocol(BenchmarkCase):
         for old, new in (("CONTROL chain=0", "CONTROL chain=1"), ("seed=31 kinetic", "seed=32 kinetic"),
                          ("charge=0,1", "charge=1"), ("spin=-2,0", "spin=nan,0"),
                          ("charge=0,1", "charge=0,1e999"), ("kinetic=-2,0", "kinetic=-2,1"),
+                         ("current=3,1", "current=3,2"), ("current=4", "current=5"),
                          ("charge=5e-1", "charge=0.5000000000000001"),
                          ("MVMC_CONTROL chain=1", "unused"), (means, ""),
                          # Every walker sum must reproduce its trace exactly.
@@ -460,7 +462,7 @@ class Protocol(BenchmarkCase):
                     tests=dict(mean_half_shift=.5, extreme_mean=.5, extreme_shift=.5))
             for q in QUANTITIES})
         means = dict.fromkeys(QUANTITIES, 0.)
-        controls = dict(kinetic=0., charge=0., spin=0.)
+        controls = dict(kinetic=0., charge=0., spin=0., current=0.)
         fit = dict(seeds=stats["seeds"])
         mixed = dict(deepcopy(stats), adjusted=deepcopy(stats), control_means=controls, fit=fit,
                      correction_check=dict(structural=[], tests=dict.fromkeys(QUANTITIES, .5)))

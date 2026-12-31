@@ -12,7 +12,7 @@ def check_controls(check, root, params, estimator):
     import numpy as np
 
     rng = np.random.default_rng(3)
-    chains, visits, sites = 6, 8, 4
+    chains, visits, sites = 7, 8, 4
     work = root / "controls"
     work.mkdir()
     (work / "modpara.def").write_text(params.replace("NVMCSample 8", f"NVMCSample {chains*visits}"))
@@ -20,8 +20,8 @@ def check_controls(check, root, params, estimator):
     energy = rng.integers(-16, 17, (chains, visits)) / 8
     doubles = rng.integers(0, 3, (chains, visits))
     staggered = 2 * rng.integers(doubles - 2, 3 - doubles)
-    controls = rng.integers(-8, 9, (3, chains, visits)) / 8
-    names = ("kinetic", "charge", "spin")
+    names = ("kinetic", "charge", "spin", "current")
+    controls = rng.integers(-8, 9, (len(names), chains, visits)) / 8
     accepted = [5 + i for i in range(chains)]
 
     def numbers(values):
@@ -63,7 +63,7 @@ def check_controls(check, root, params, estimator):
             assert math.isclose(result["observables"][key]["mean"], values.mean(), abs_tol=1e-15)
             expected = []
             for i in range(chains):
-                # An intercept and three slopes from the five other walkers.
+                # An intercept and four slopes from the six other walkers.
                 others = np.arange(chains) != i
                 design = np.column_stack([np.ones(chains - 1), kept[others]])
                 slopes = np.linalg.lstsq(design, values[others], rcond=None)[0][1:]

@@ -8,7 +8,7 @@
 typedef struct { int from, dest; } ChainHop;
 typedef struct { int first, second; } ChainDensity;
 typedef struct { int doubles, staggered; } ChainSquare;
-enum { ChainKineticControl, ChainChargeControl, ChainSpinControl, ChainControlCount };
+enum { ChainKineticControl, ChainChargeControl, ChainSpinControl, ChainCurrentControl, ChainControlCount };
 typedef struct { double values[ChainControlCount]; } ChainControl;
 typedef struct { int accepted, refreshes, complete, bounded; size_t direct; } ChainResult;
 typedef struct {

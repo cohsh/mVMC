@@ -272,10 +272,10 @@ def check_control_identities(solver, directory, no_device):
         return np.array([int(i == j)/4, (signs[i] - signs[j])**2/64])
 
     lookup = {}
-    total = np.zeros(3)
+    total = np.zeros(4)
     for i, j in np.ndindex(pair.shape):
         raw = diagonal(i, j)
-        diff = np.zeros(3)
+        diff = np.zeros(4)
         energy = 4 * int(i == j)
         for delta in (1, 2):
             for a, b in ((i ^ delta, j), (i, j ^ delta)):
@@ -284,7 +284,10 @@ def check_control_identities(solver, directory, no_device):
                 weights = np.square([left, right])
                 old = np.r_[right/left/4, raw]
                 other = np.r_[left/right/4, diagonal(a, b)]
-                diff += np.average([old, other], weights=weights, axis=0) - old
+                diff[:3] += np.average([old, other], weights=weights, axis=0) - old
+                # Commutator with the double occupancy. The solver term
+                # t r = -right/left multiplies the change of the count.
+                diff[3] -= right/left * (other[1] - old[1])
                 energy += right/left
         total += pair[i, j]**2 * diff
         key = (energy, *raw)

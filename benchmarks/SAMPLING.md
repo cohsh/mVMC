@@ -32,9 +32,15 @@ direct evaluations. It sums changes over the fixed transfer list for
 the kinetic term, double occupancy and squared longitudinal order.
 There is no normalization by the number of available moves.
 
+A fourth control comes from a commutator. Summing $t r[D(y)-D(x)]$
+over the transfers from $x$, with $D$ the number of doubly occupied
+sites, gives the local value of the commutator of the Hamiltonian with
+$D$ up to a sign. This operator is antisymmetric. Its expectation
+vanishes in a real state, and the control costs no additional ratio.
+
 With controls the solver reports one line per walker. It holds the
 sums of the energy, the double occupancy count, the squared order and
-the three controls over the visits of that walker. The
+the four controls over the visits of that walker. The
 [fit](../skills/mvmc-sampling/scripts/control_variates.py) uses one
 mean per walker. For each walker it regresses the means of the
 **other** walkers on their control means with an intercept, after
@@ -47,7 +53,7 @@ all walkers would follow each control mean and bias the result at
 order 1/walkers. The scatter of the adjusted walker means estimates
 the SE and includes the uncertainty of the slopes. For Gaussian walker
 means, $m$ walkers and $p$ controls this adds a fraction $p/(m-p-3)$
-to the variance, about 2% for 144 walkers. At least six walkers are
+to the variance, about 3% for 144 walkers. At least seven walkers are
 required. The zero expectations hold in equilibrium. Compare the
 adjusted and ordinary records on the same visits and keep their paired
 shifts. The adjustment does not change the transition kernel or

@@ -96,7 +96,7 @@ For [conditional hopping controls](../../benchmarks/SAMPLING.md#conditional-hopp
 run with `MVMC_CHAIN_CONTROL=1`, `MVMC_CHAIN_TRACE=1` and
 `MVMC_CHAIN_SQUARE`. Add `--controls` to the ensemble command. It
 adjusts each walker with slopes fitted on the other walkers and needs
-at least six. Check both
+at least seven. Check both
 `observables` and `adjusted.observables`, then `correction_check`.
 Keep a warning on either estimate. The joint `reversal` test retains
 correlations between observables. Its p-value addresses a common drift.

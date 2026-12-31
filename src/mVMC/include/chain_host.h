@@ -266,7 +266,7 @@ static void commitChains(const ChainModel *m, const char *backend) {
   if (bounded) fprintf(stderr, "MVMC_CHAIN_BOUND rejections=%zu\n", bounded);
   if (m->localParts >= 0)
     fprintf(stderr, "MVMC_CHAIN_MIX local_parts=%d attempts=%d\n", m->localParts, m->interval);
-  static const char *const names[ChainControlCount] = {"kinetic", "charge", "spin"};
+  static const char *const names[ChainControlCount] = {"kinetic", "charge", "spin", "current"};
   if (m->useControls) {
     /* One line of sums per walker lets an estimator fit its coefficients
      * on the measured walkers without a trace. Add the visits in order

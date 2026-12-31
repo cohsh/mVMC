@@ -29,7 +29,11 @@ static CHAIN_FN inline double chainOtherWeight(double term) {
 
 /* Each component has zero expectation at a fixed state. Sum over a fixed
  * list of reciprocal edges, including all multiplicities. Never divide by
- * the configuration-dependent number of allowed transfers. */
+ * the configuration-dependent number of allowed transfers. The last
+ * component is the local value of the commutator of the Hamiltonian with
+ * the double occupancy: every transfer term times the change of the
+ * count. The commutator is antisymmetric and has no expectation in a
+ * real state. */
 static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cfg,
     const double *terms, double *scratch, size_t index, int changed) {
   ChainControl *out = m->controls + index;
@@ -57,6 +61,7 @@ static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cf
       const double term = terms[k], b = chainOtherWeight(term);
       sums[ChainKineticControl] += term*(2.0*b - 1.0);
       sums[ChainChargeControl] += b*dd;
+      sums[ChainCurrentControl] += term*dd;
       /* The squared moment changes by an exact integer. */
       sums[ChainSpinControl] += b*((2*moment + dm)*dm);
     }

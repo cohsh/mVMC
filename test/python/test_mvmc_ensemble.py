@@ -99,11 +99,11 @@ def check_panel():
 
 
 def check_controls():
-    # Eight walkers. Each fit on seven of them keeps three independent controls.
+    # Eight walkers. Each fit on seven of them keeps four independent controls.
     seeds = list(range(11, 19))
     rng = np.random.default_rng(7)
-    x = rng.standard_normal((8, 3)) * [.25, 4, 2] + [2, -3, 1]
-    slopes = np.array([[2., .5, 0.], [-1., 0., 1.], [0., .25, -3.]])
+    x = rng.standard_normal((8, 4)) * [.25, 4, 2, .5] + [2, -3, 1, -1]
+    slopes = np.array([[2., .5, 0.], [-1., 0., 1.], [0., .25, -3.], [1.5, -2., .25]])
     offsets = np.array([7., -2., .5])
 
     def table(y):
@@ -115,7 +115,7 @@ def check_controls():
     # Every fit recovers an exact linear relation and leaves its offsets.
     exact = table(offsets + x @ slopes)
     fit = json.loads(json.dumps(cross_fit(exact, np.array(seeds)), allow_nan=False))
-    assert fit["seeds"] == seeds and fit["residual_dof"] == 3 and fit["condition_number"] >= 1
+    assert fit["seeds"] == seeds and fit["residual_dof"] == 2 and fit["condition_number"] >= 1
     for i in range(8):
         np.testing.assert_allclose(rows(fit, i), slopes, atol=1e-10)
     for k, values in adjust_means(exact, seeds, fit).items():
@@ -162,19 +162,19 @@ def check_controls():
     # of unit variance, m walkers and p controls give each adjusted walker the
     # variance 1 + p/(m - p - 3), and the walker scatter reports it.
     rng = np.random.default_rng(23)
-    count, trials = 16, 400
+    count, trials, p = 16, 400, len(CONTROLS)
     ids = list(range(count))
     crossed, shared, linear, reported = np.empty((4, trials))
     for t in range(trials):
-        skewed = rng.exponential(size=(count, 3)) - 1
+        skewed = rng.exponential(size=(count, p)) - 1
         square = skewed[:, 0]**2
         means = {**dict.fromkeys(QUANTITIES, square), **dict(zip(CONTROLS, skewed.T))}
         crossed[t] = adjust_means(means, ids, cross_fit(means, ids))["energy_per_site"].mean()
         centered = skewed - skewed.mean(axis=0)
         common = np.linalg.lstsq(centered, square - square.mean(), rcond=None)[0]
         shared[t] = square.mean() - skewed.mean(axis=0) @ common
-        normal = rng.standard_normal((count, 3))
-        response = 2 + normal @ [1., -2., .5] + rng.standard_normal(count)
+        normal = rng.standard_normal((count, p))
+        response = 2 + normal @ [1., -2., .5, 1.5] + rng.standard_normal(count)
         means = {**dict.fromkeys(QUANTITIES, response), **dict(zip(CONTROLS, normal.T))}
         walkers = adjust_means(means, ids, cross_fit(means, ids))["double_occupancy"]
         linear[t], reported[t] = walkers.mean(), walkers.var(ddof=1) / count
@@ -185,14 +185,14 @@ def check_controls():
     assert abs(crossed.mean() - 1) < 3 * error(crossed)
     assert shared.mean() - 1 < -5 * error(shared)
     assert abs(linear.mean() - 2) < 3 * error(linear)
-    variance = (1 + 3 / (count - 6)) / count
+    variance = (1 + p / (count - p - 3)) / count
     assert abs(reported.mean() / variance - 1) < .05
     assert abs(reported.mean() / linear.var(ddof=1) - 1) < .15
 
-    # One fit needs six walkers and three independent controls in every subset.
+    # One fit needs seven walkers and four independent controls in every subset.
     with np.testing.assert_raises(ValueError):
-        cross_fit({k: v[:5] for k, v in noisy.items()}, seeds[:5])
-    assert cross_fit({k: v[:6] for k, v in noisy.items()}, seeds[:6])["residual_dof"] == 1
+        cross_fit({k: v[:6] for k, v in noisy.items()}, seeds[:6])
+    assert cross_fit({k: v[:7] for k, v in noisy.items()}, seeds[:7])["residual_dof"] == 1
     lone = np.zeros(8)
     lone[0] = 1
     for invalid in [noisy["charge"], 2 * noisy["charge"] - noisy["kinetic"], np.ones(8), lone,

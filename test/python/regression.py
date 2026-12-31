@@ -397,7 +397,7 @@ _CHAIN_MIX = re.compile(r"MVMC_CHAIN_MIX" + _counter_fields(("local_parts", "att
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
 _SQUARE = re.compile(r"MVMC_SQUARE" + _counter_fields(("chain", "seed", "side", "electrons")) +
                      r" doubles=(?P<doubles>[0-9,]+) staggered=(?P<staggered>[-0-9,]+)")
-CONTROLS = ("kinetic", "charge", "spin")
+CONTROLS = ("kinetic", "charge", "spin", "current")
 _CONTROL_VALUES = "".join(rf" {key}=(?P<{key}>[-+0-9.,eE]+)" for key in CONTROLS)
 _CONTROL_MEAN = re.compile("MVMC_CONTROL_MEAN" + _counter_fields(("samples",)) + _CONTROL_VALUES)
 _CONTROL = re.compile("MVMC_CONTROL" + _counter_fields(("chain", "seed")) + _CONTROL_VALUES)
