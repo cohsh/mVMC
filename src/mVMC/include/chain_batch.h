@@ -10,9 +10,9 @@ typedef struct { int first, second; } ChainDensity;
 typedef struct { int doubles, staggered; } ChainSquare;
 enum { ChainKineticControl, ChainChargeControl, ChainSpinControl, ChainCurrentControl, ChainControlCount };
 typedef struct { double values[ChainControlCount]; } ChainControl;
-/* Outer products that one tableau collects before it adds them, and partial
- * sums that one visit forms for its energy and for each control. */
-enum { ChainDelay = 16, ChainGroups = 64, ChainPartial = ChainGroups*(1+ChainControlCount) };
+/* Outer products that one tableau collects before it adds them, ordered
+ * partial sums of one visit, and visits that share a word of marks. */
+enum { ChainDelay = 16, ChainGroups = 256, ChainMarks = 64 };
 typedef struct { int accepted, refreshes, complete, bounded; size_t direct; } ChainResult;
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
@@ -34,6 +34,7 @@ typedef struct {
   double *energy, *green, *moments;
   double *columns, *tableau, *scratch, *terms;
   int *cfg, *slots, *order;
+  uint64_t *marks;
   size_t work, inputs, outputStart, outputEnd, bytes, columnBytes, uploaded, downloaded;
 } ChainModel;
 
@@ -99,6 +100,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(cfg, int, 2*sites*count);
   CHAIN_ARRAY(slots, int, 2*sites*count);
   CHAIN_ARRAY(order, int, n*count);
+  CHAIN_ARRAY(marks, uint64_t, m->nd ? 2*sites*count : 0);
   CHAIN_ARRAY(columns, double, rows*total);
   m->columnBytes = sizeof(double)*rows*total;
 #undef CHAIN_ARRAY

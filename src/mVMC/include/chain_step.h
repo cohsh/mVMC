@@ -285,8 +285,8 @@ typedef struct {
    * original allocations cover larger states without truncation. */
   int labels[512], cfg[512], slots[512], order[256];
   double field[256];
+  uint64_t marks[512];
 #endif
-  double partial[ChainPartial];
   ChainProposal proposals[ChainStarts];
   int start[ChainWindow];
   double pf, logWeight;
@@ -569,6 +569,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   int *occupied = m->occupied + offset, *order = m->order + offset;
   int *cfg = m->cfg + orbitals, *slots = m->slots + orbitals;
   double *field = m->nj ? m->fields + (size_t)id*sites : NULL;
+  uint64_t *marks = m->marks + orbitals;
   ChainTableau t;
   double *work = chainOpen(m, id, vectors, &t);
 #ifdef __CUDACC__
@@ -580,6 +581,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     slots = s->slots;
     order = s->order;
     field = m->nj ? s->field : NULL;
+    marks = s->marks;
     CHAIN_SYNC();
   }
 #endif
@@ -708,19 +710,11 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
     if (!cached && changed) chainFields(m, cfg, field);
-    const ChainView view = {cfg, occupied, slots, &t, field, s->pf, m->terms + (size_t)id*m->nt,
-                            green, work, order, &s->repair};
-    if (!chainObserve(m, &view, changed))
+    ChainView view = {cfg, occupied, slots, &t, field, s->pf, m->terms + (size_t)id*m->nt,
+                      green, work, order, &s->repair, 0};
+    if (!chainObserve(m, &view, index, changed))
       return chainFinish(m, id, s, ChainObservationDeclined);
-    ChainSquare square = {0, 0};
-    if (m->squareSide) {
-      /* Preserve the weight of every visit. The first visit of each bin
-       * always recomputes both counts, including after a host replay. */
-      if (changed) square = chainSquareVisit(m, cfg);
-      if (!CHAIN_LANE) m->squareTrace[index] = changed ? square : m->squareTrace[index-1];
-    }
-    if (!chainVisitSums(m, cfg, view.terms, s->partial, index, square.staggered, changed))
-      return chainFinish(m, id, s, ChainObservationDeclined);
+    chainDensities(m, cfg, marks, sample, sample + 1 == per, green + m->ng);
     if (m->rows) chainColumn(m, occupied, cfg, slots, &t, m->columns + index*m->rows);
   }
 #ifdef __CUDACC__
