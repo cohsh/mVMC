@@ -68,30 +68,42 @@ static CHAIN_FN inline void chainControlEdge(const ChainModel *m, const int *cfg
   sums[ChainSpinControl] += b*((2*moment + dm)*dm);
 }
 
-/* The update vector is idle between measurement and the next proposal.
- * Each control keeps one partial sum per group. Use the same ordered
- * groups on both backends. */
-static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cfg,
+/* The energy and every control keep one partial sum per group of terms.
+ * Use the same ordered groups on both backends. */
+static CHAIN_FN inline int chainVisitSums(const ChainModel *m, const int *cfg,
     const double *terms, double *partial, size_t index, int moment, int changed) {
   ChainControl *out = m->controls + index;
   if (!changed) {
-    if (!CHAIN_LANE) *out = out[-1];
-    return;
+    /* The same bin and the same accepted state. */
+    if (!CHAIN_LANE) {
+      m->energy[index] = m->energy[index-1];
+      if (m->useControls) *out = out[-1];
+    }
+    return 1;
   }
-  const int groups = m->n >= 16 ? 64 : m->n*m->n/4;
-  for (int g = CHAIN_LANE; g < groups; g += CHAIN_WIDTH) {
-    double sums[ChainControlCount] = {0};
-    CHAIN_ORDERED(ChainEdge, edge, k, g, m->nt, groups, chainEdge(m, terms, k),
-                  chainControlEdge(m, cfg, edge, moment, sums));
-    for (int c = 0; c < ChainControlCount; ++c) partial[c*groups+g] = sums[c];
+  for (int g = CHAIN_LANE; g < ChainGroups; g += CHAIN_WIDTH) {
+    double energy = 0.0, sums[ChainControlCount] = {0};
+    CHAIN_ORDERED(double, term, i, g, m->nu, ChainGroups,
+                  m->onsite[i] * chainDensity(cfg, i, i + m->sites), energy += term);
+    CHAIN_ORDERED(ChainEdge, edge, k, g, m->nt, ChainGroups, chainEdge(m, terms, k), {
+      energy -= edge.term;
+      if (m->useControls) chainControlEdge(m, cfg, edge, moment, sums);
+    });
+    partial[g] = energy;
+    for (int c = 0; c < ChainControlCount; ++c) partial[(c+1)*ChainGroups+g] = sums[c];
   }
   CHAIN_SYNC();
-  for (int c = CHAIN_LANE; c < ChainControlCount; c += CHAIN_WIDTH) {
-    double sum = 0;
-    CHAIN_ORDERED(double, value, g, 0, groups, 1, partial[c*groups+g], sum += value);
-    out->values[c] = sum/(c == ChainSpinControl ? 4.0*m->sites*m->sites : (double)m->sites);
+  int valid = 1;
+  for (int c = CHAIN_LANE; c <= (m->useControls ? ChainControlCount : 0); c += CHAIN_WIDTH) {
+    double sum = 0.0;
+    CHAIN_ORDERED(double, value, g, 0, ChainGroups, 1, partial[c*ChainGroups+g], sum += value);
+    if (c) out->values[c-1] = sum/(c-1 == ChainSpinControl ? 4.0*m->sites*m->sites : (double)m->sites);
+    else {
+      m->energy[index] = sum;
+      valid = isfinite(sum);
+    }
   }
-  CHAIN_SYNC();
+  return CHAIN_ALL(valid);
 }
 
 /* Expert rows (destination site, spin, source site, spin). Only use
@@ -102,176 +114,135 @@ static CHAIN_FN inline size_t chainGreenIndex(int sites, int from, int dest) {
 }
 
 #ifdef __CUDACC__
-/* Pack transfer, hole or charged-site labels in ascending index
- * order. Distinct transfer labels can refer to the same matrix element. */
-enum { ChainTransfers, ChainHoles, ChainCharges, ChainTransferLimit = 2048 };
-static CHAIN_FN inline int chainPack(const ChainModel *m, const int *cfg,
-                                     unsigned short *labels, int kind) {
-  __shared__ unsigned int masks[ChainTransferLimit / 32];
-  __shared__ int offsets[ChainTransferLimit / 32 + 1];
-  const int lane = CHAIN_LANE % warpSize;
-  const int length = kind == ChainHoles ? 2*m->sites : kind == ChainCharges ? m->sites : m->nt;
-  const int groups = (length + warpSize - 1) / warpSize;
-  for (int g = CHAIN_LANE / warpSize; g < groups; g += CHAIN_WIDTH / warpSize) {
-    const int i = g * warpSize + lane;
-    const int keep = i < length && (kind == ChainHoles ? cfg[i] < 0 :
-        kind == ChainCharges ? chainCharge(cfg, m->sites, i) != 0 : chainAllowed(cfg, m->hop[i]));
-    const unsigned int live = __ballot_sync(0xffffffffu, keep);
-    if (lane == 0) masks[g] = live;
-  }
-  CHAIN_SYNC();
-  if (CHAIN_LANE == 0) {
-    int total = 0;
-    for (int g = 0; g < groups; ++g) {
-      offsets[g] = total;
-      total += __popc(masks[g]);
-    }
-    offsets[groups] = total;
-  }
-  CHAIN_SYNC();
-  const int packed = offsets[groups];
-  for (int i = CHAIN_LANE; i < length; i += CHAIN_WIDTH) {
-    const int group = i / warpSize;
-    const unsigned int mask = masks[group], bit = 1u << lane;
-    if (mask & bit) labels[offsets[group] + __popc(mask & (bit-1))] = (unsigned short)i;
-  }
-  CHAIN_SYNC();
-  return packed;
-}
-
-/* Each occupied orbital contributes its diagonal. For off-diagonal
- * entries, neighboring lanes share a destination and read consecutive
- * inverse rows. Omitted entries add exactly zero to this visit. */
+/* Each occupied orbital contributes its diagonal. Neighboring lanes share
+ * the site that holds a row of the tableau. Omitted entries add exactly
+ * zero to this visit. */
 static CHAIN_FN inline size_t chainGreenSlot(const ChainModel *m, const int *occupied,
                                              const unsigned short *vacant, size_t t) {
-  const int n = m->n, half = n/2;
+  const int n = m->n, half = n/2, empty = m->sites - half;
   if (t < (size_t)n) return chainGreenIndex(m->sites, occupied[t], occupied[t]);
   t -= n;
-  const int dest = vacant[t / half];
-  const int from = occupied[(dest >= m->sites ? half : 0) + t % half];
-  return chainGreenIndex(m->sites, from, dest);
+  const size_t up = (size_t)empty*half;
+  if (t < up) return chainGreenIndex(m->sites, occupied[t % half], vacant[t / half]);
+  t -= up;
+  return chainGreenIndex(m->sites, occupied[half + t / empty], vacant[empty + t % empty]);
 }
 #endif
 
-/* The same matrix element enters kinetic energy and one-body output.
- * A small proposed Pfaffian needs direct evaluation, even
- * when the corresponding move would never be accepted by the sampler. */
+/* Requested operators follow the transfers of the Hamiltonian. */
+static CHAIN_FN inline int chainLabel(const ChainModel *m, const int *occupied,
+                                      const unsigned short *holes, int transfers, int k) {
+  if (k < transfers) return k;
+#ifdef __CUDACC__
+  if (holes) return m->nt + (int)chainGreenSlot(m, occupied, holes, k - transfers);
+#else
+  (void)occupied; (void)holes;
+#endif
+  return m->nt + k - transfers;
+}
+
+/* The same matrix element enters kinetic energy and one-body output. */
 static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
-    const int *occupied, const double *inverse, double pf, const double *field, ChainHop hop,
-    const double *repaired, const double *tile) {
-  const int row = cfg[hop.from];
-  if (!chainAllowed(cfg, hop)) return 0.0;
-  if (hop.from == hop.dest) return 1.0;
-  if (row >= m->n || occupied[row] != hop.from) return NAN;
-  const double next = repaired ? *repaired :
-      chainProposedPf(m, occupied, inverse, pf, row, hop.dest, NULL, tile, NULL);
-  if (!isfinite(next)) return NAN;
-  const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field);
-  if (!isfinite(exponent)) return NAN;
+    const double *field, ChainHop hop, double ratio, double pair) {
+  const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field, pair);
+  if (!isfinite(exponent) || !isfinite(ratio)) return NAN;
   /* A local-energy rounding difference feeds every later SR step.
    * Keep the same factor on both backends for all training modes. */
-  const double ratio = m->rows ? orderedChargeExp(exponent) : exp(exponent);
-  return ratio * next / pf;
+  return (m->rows ? orderedChargeExp(exponent) : exp(exponent)) * ratio;
 }
 
-static CHAIN_FN inline void chainRecord(const ChainModel *m, size_t i,
-    double value, double *terms, double *green) {
-  if (i < (size_t)m->nt) terms[i] = m->hopping[i] * value;
-  else green[i - m->nt] += value;
+/* A ratio close to zero needs direct evaluation, even when the
+ * corresponding move would never be accepted by the sampler. */
+static CHAIN_FN inline double chainTerm(const ChainModel *m, const int *cfg, const int *slots,
+    const ChainTableau *t, const double *field, ChainHop hop, ChainLink link) {
+  if (!chainAllowed(cfg, hop)) return 0.0;
+  if (hop.from == hop.dest) return 1.0;
+  const double ratio = chainRatio(m, slots, t, hop, link.entry);
+  return chainRegular(1.0, fabs(ratio)) ? chainOneBody(m, cfg, field, hop, ratio, link.pair) : NAN;
 }
 
-/* One block owns a sample. Independent terms may run in any order,
- * but the energy is accumulated in the original serial order. */
-static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
-    int *occupied, const double *inverse, double pf, const double *field, double *terms,
-    double *green, double *energy, ChainRepair *repair, double *scratch, int *pivots, double *tile,
-    int changed) {
-  if (!isfinite(pf) || pf == 0.0) return 0;
-  int valid = 1;
-  if (tile) {
-    /* Warp lanes reading different source rows at the same electron
-     * index now access adjacent words. Preserve each orientation. */
-    const int n = m->n, half = n/2;
-    CHAIN_ORDERED(double, value, t, CHAIN_LANE, n*half, CHAIN_WIDTH,
-                  inverse[(size_t)(t % n)*n + (t % n < half ? half : 0) + t/n], tile[t] = value);
-    CHAIN_SYNC();
-  }
-  size_t transfers = changed ? (size_t)m->nt : 0;
-  size_t entries = m->ng;
-  const unsigned short *labels = NULL;
+static CHAIN_FN inline void chainRecord(const ChainModel *m, int label, double value,
+                                        double *terms, double *green) {
+  if (label < m->nt) terms[label] = m->hopping[label] * value;
+  else green[label - m->nt] += value;
+}
+
+/* The state of one walker during an observation. */
+typedef struct {
+  const int *cfg, *occupied, *slots;
+  const ChainTableau *t;
+  const double *field;
+  double pf, *terms, *green, *work;
+  int *order;
+  ChainRepair *repair;
+} ChainView;
+
+static CHAIN_FN inline int chainRepairTerm(const ChainModel *m, const ChainView *v, int label) {
+  const ChainHop hop = m->hop[label];
+  const HopTarget move = {v->cfg[hop.from], hop.dest};
+  if (!chainRepairValue(m, v->occupied, move, v->work, v->order, v->repair)) return 0;
+  if (CHAIN_LANE) return 1;
+  const double pair = chainLink(m, v->slots, v->t, hop).pair;
+  const double value = chainOneBody(m, v->cfg, v->field, hop, v->repair->pf / v->pf, pair);
+  if (isfinite(value)) chainRecord(m, label, value, v->terms, v->green);
+  return isfinite(value);
+}
+
+/* The block collects the labels that need repair. A host worker evaluates
+ * each of them at once. */
+static CHAIN_FN inline int chainIrregular(const ChainModel *m, const ChainView *v, int label) {
 #ifdef __CUDACC__
-  __shared__ unsigned short active[ChainTransferLimit], vacant[ChainTransferLimit];
-  if (transfers && transfers <= ChainTransferLimit) {
-    transfers = chainPack(m, cfg, active, ChainTransfers);
-    labels = active;
-  }
-  const int packed = m->fullGreen && m->sites <= ChainTransferLimit/2;
-  if (packed) {
-    const int holes = chainPack(m, cfg, vacant, ChainHoles);
-    if (holes != 2*m->sites - m->n) return 0;
-    entries = m->n + (size_t)holes*(m->n/2);
-  }
-  if (!CHAIN_LANE) repair->pending = 0;
-  CHAIN_SYNC();
+  (void)m;
+  const int slot = atomicAdd(&v->repair->pending, 1);
+  if (slot < (int)(sizeof(v->repair->label)/sizeof(int))) v->repair->label[slot] = label;
+  return 1;
 #else
-  (void)repair; (void)scratch; (void)pivots;
+  return chainRepairTerm(m, v, label);
 #endif
-  for (size_t t = CHAIN_LANE; t < transfers + entries; t += CHAIN_WIDTH) {
-    size_t i;
-    if (t < transfers) i = labels ? labels[t] : t;
-    else {
-      size_t slot = t - transfers;
+}
+
+/* One block owns a sample. Evaluate every transfer and every requested
+ * one-body operator in any order, one writer each. */
+static CHAIN_FN inline int chainObserve(const ChainModel *m, const ChainView *v, int changed) {
+  const int *cfg = v->cfg, *occupied = v->occupied, *slots = v->slots;
+  const ChainTableau *t = v->t;
+  if (!isfinite(v->pf) || v->pf == 0.0) return 0;
+  int valid = 1;
+  const int transfers = changed ? m->nt : 0;
+  int entries = m->ng;
+  const unsigned short *holes = NULL;
 #ifdef __CUDACC__
-      if (packed) slot = chainGreenSlot(m, occupied, vacant, slot);
-#endif
-      i = m->nt + slot;
-    }
-    const double value = chainOneBody(m, cfg, occupied, inverse, pf, field, m->hop[i], NULL, tile);
-#ifdef __CUDACC__
-    if (!isfinite(value)) {
-      const int slot = atomicAdd(&repair->pending, 1);
-      if (slot < (int)(sizeof(repair->label)/sizeof(int))) repair->label[slot] = (int)i;
-      continue;
-    }
-#endif
-    valid = valid && isfinite(value);
-    chainRecord(m, i, value, terms, green);
+  __shared__ unsigned short vacant[ChainPackLimit];
+  if (m->fullGreen && 2*m->sites <= ChainPackLimit) {
+    const int count = chainPack(m, cfg, vacant, ChainHoles);
+    if (count != 2*m->sites - m->n) return 0;
+    entries = m->n + count*(m->n/2);
+    holes = vacant;
   }
+  if (!CHAIN_LANE) v->repair->pending = 0;
+  CHAIN_SYNC();
+#endif
+  CHAIN_RELAYED(ChainHop, hop, ChainLink, link, k, CHAIN_LANE, transfers + entries, CHAIN_WIDTH,
+                m->hop[chainLabel(m, occupied, holes, transfers, k)], chainLink(m, slots, t, hop), {
+    const int label = chainLabel(m, occupied, holes, transfers, k);
+    const double value = chainTerm(m, cfg, slots, t, v->field, hop, link);
+    if (isfinite(value)) chainRecord(m, label, value, v->terms, v->green);
+    else valid &= chainIrregular(m, v, label);
+  });
   for (size_t i = CHAIN_LANE; i < (size_t)m->nd; i += CHAIN_WIDTH) {
     const ChainDensity pair = m->density[i];
-    green[(size_t)m->ng + i] += chainDensity(cfg, pair.first, pair.second);
+    v->green[(size_t)m->ng + i] += chainDensity(cfg, pair.first, pair.second);
   }
   CHAIN_SYNC();
 #ifdef __CUDACC__
   /* Repair only the affected labels. They have distinct output slots,
    * so arrival order never changes the Hamiltonian summation order. */
-  if (repair->pending > (int)(sizeof(repair->label)/sizeof(int))) return 0;
-  for (int k = 0; k < repair->pending; ++k) {
-    const int i = repair->label[k];
-    const ChainHop hop = m->hop[i];
-    const int row = cfg[hop.from];
-    if (row < 0 || row >= m->n || occupied[row] != hop.from) return 0;
-    if (!chainDirectValue(m, occupied, row, hop.dest, scratch, pivots, repair)) return 0;
-    if (!CHAIN_LANE) {
-      const double value = chainOneBody(m, cfg, occupied, inverse, pf, field, hop, &repair->pf, tile);
-      valid &= isfinite(value);
-      chainRecord(m, i, value, terms, green);
-    }
-    CHAIN_SYNC();
-  }
+  const int pending = v->repair->pending;
+  CHAIN_SYNC();
+  if (pending > (int)(sizeof(v->repair->label)/sizeof(int))) return 0;
+  for (int k = 0; k < pending; ++k)
+    if (!CHAIN_ALL(chainRepairTerm(m, v, v->repair->label[k]))) return 0;
 #endif
-  if (CHAIN_LANE == 0 && changed) {
-    double sum = 0.0;
-    CHAIN_ORDERED(double, term, i, 0, m->nu, 1,
-                  m->onsite[i] * chainDensity(cfg, i, i + m->sites), sum += term);
-    CHAIN_ORDERED(double, term, t, 0, (int)transfers, 1, terms[labels ? labels[t] : t], sum -= term);
-    *energy = sum;
-    valid = valid && isfinite(sum);
-  } else if (CHAIN_LANE == 0) {
-    /* Same bin, same accepted state and inverse. Green functions still
-     * contribute once for every retained visit. */
-    *energy = energy[-1];
-  }
   return CHAIN_ALL(valid);
 }
 

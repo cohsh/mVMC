@@ -79,7 +79,7 @@ static void spy_pf_z(int n,double complex *a,int ld,int *p,double complex *pf) {
 #include "../src/mVMC/matrix.c"
 #include "canonical_math.h"
 #include "chain_lanes.h"
-#include "chain_refresh.h"
+#include "chain_tableau.h"
 
 #define CHECK(x,msg) do { if(!(x)) { \
   fprintf(stderr,"rank=%d n=%d fault=%d: %s (line %d)\n",rank_id,Nsize,fault,msg,__LINE__); ++failures; } } while(0)
@@ -368,24 +368,20 @@ static void check_value_only(void) {
   /* The signed Pfaffian of [0 F; -F^T 0] for two pairs is -det(F).
    * Distinguish an intrinsically small column from unresolved rank. */
   const int occupied[4] = {0, 1, 2, 3};
-  double a[16] = {0}, scratch[16], pf = 0;
-  int pivots[4];
-  a[2] = 1; a[8] = -1;
-  a[7] = 0x1p-45; a[13] = -a[7];
-  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots, NULL) &&
-        pf == -a[7], "small but resolved column");
-  a[3] = a[6] = 1; a[12] = a[9] = -1;
-  a[7] = 1 + DBL_EPSILON; a[13] = -a[7];
+  const HopTarget none = {-1, 0};
+  double f[4] = {1, 0, 0, 0x1p-45}, scratch[2*(2 + 2*ChainDelay + 1)], pf = 0;
+  int order[2];
+  const ChainModel m = {.n = 4, .sites = 2, .pairing = f};
+  CHECK(chainDirectValue(&m, occupied, none, scratch, order, &pf) && pf == -f[3],
+        "small but resolved column");
+  f[1] = f[2] = 1;
+  f[3] = 1 + DBL_EPSILON;
   pf = 42;
-  int validBlock = 1;
-  const int duplicate[4] = {0, 0, 2, 3};
-  CHECK(!chainRefresh(4, 4, duplicate, a, NULL, &pf, scratch, pivots, &validBlock) &&
-        !validBlock && pf == 42, "invalid occupations cannot request a numerical retry");
-  CHECK(!chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots, &validBlock) && validBlock &&
-        pf == 42, "unresolved nonzero pivot must request host recovery");
-  a[7] = 1 + 0x1p-30; a[13] = -a[7];
-  CHECK(chainRefresh(4, 4, occupied, a, NULL, &pf, scratch, pivots, NULL) &&
-        pf == -0x1p-30, "small resolved determinant");
+  CHECK(!chainDirectValue(&m, occupied, none, scratch, order, &pf) && pf == 42,
+        "unresolved nonzero pivot must request host recovery");
+  f[3] = 1 + 0x1p-30;
+  CHECK(chainDirectValue(&m, occupied, none, scratch, order, &pf) && pf == -0x1p-30,
+        "small resolved determinant");
 }
 
 int main(int argc,char **argv) {

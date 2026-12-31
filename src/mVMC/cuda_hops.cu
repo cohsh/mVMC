@@ -81,8 +81,6 @@ static __global__ void transferProducts(CudaHops h, size_t length) {
 enum { hopThreads = 256 };
 static_assert(hopThreads >= ChainWindow && hopThreads % 32 == 0,
               "The chain block must cover the proposal window with complete warps");
-static_assert(64*ChainControlCount*sizeof(double) <= sizeof(ChainStep::product),
-              "The partial sums of all controls must fit in the shared update vector");
 
 /* A block owns an entire projection. All columns must have read the old
  * inverse before the correction starts. The host decides whether the
@@ -95,9 +93,17 @@ static __global__ void acceptedHop(CudaHops h, HopTarget target) {
   for (size_t q = blockIdx.x; q < (size_t)h.projections; q += gridDim.x) {
     double *product = n <= hopThreads ? vectors : h.output + q*n;
     double *scaled = n <= hopThreads ? vectors + hopThreads : h.scaled + q*n;
-    chainUpdate(n, h.sites2, h.slater + q*h.sites2*h.sites2, h.inverse + q*n*n,
-                h.occupied, target, product, scaled, n <= hopThreads ? h.output + q*n : NULL,
-                NULL, NULL, NULL, 0);
+    double *inverse = h.inverse + q*n*n;
+    int valid = 1;
+    for (size_t j = threadIdx.x; j < n; j += blockDim.x) {
+      const double value = hopProduct(h.n, h.sites2, 1, h.slater + q*h.sites2*h.sites2, inverse,
+                                      h.occupied, &target, j, 1);
+      product[j] = value;
+      if (n <= hopThreads) h.output[q*n+j] = value;
+      valid &= isfinite(value) && (j != (size_t)target.row || fabs(value) >= DBL_MIN);
+    }
+    if (__syncthreads_and(valid)) CorrectSingleRow(n, target.row, inverse, product, scaled, n%2 == 0);
+    __syncthreads();
   }
   /* All blocks substitute target.dest without reading this slot. */
   if (!blockIdx.x && !threadIdx.x) h.occupied[target.row] = target.dest;
@@ -146,28 +152,29 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
 }
 
 /* Check random initial states together before starting the long walks.
- * The first energy slot is free until the first observation. The inverse
+ * The first energy slot is free until the first observation. The tableau
  * and signed value are consumed together, even after a host repair. */
 static __global__ void startChains(ChainModel m) {
   __shared__ ChainStep state;
   const size_t id = blockIdx.x, offset = id*m.n;
-  if (chainRebuild(&m, &state, m.occupied + offset, m.inverse + offset*m.n,
-                   m.scratch + offset*m.n, m.pivots + offset, m.result + id, 0.0)
-      && threadIdx.x == 0) {
-    m.energy[id*(m.samples/m.count)] = state.pf;
-    m.result[id].complete = ChainStartReady;
-  }
+  ChainTableau t;
+  double *work = chainOpen(&m, id, NULL, &t);
+  chainReset(&state);
+  const int ready = chainRebuild(&m, &state, m.occupied + offset, &t, m.slots + 2*id*m.sites,
+                                 work, m.order + offset, 0.0);
+  if (ready && threadIdx.x == 0) m.energy[id*(m.samples/m.count)] = state.pf;
+  chainFinish(&m, id, &state, ready ? ChainStartReady : ChainStartDeclined);
 }
 
 /* Completed walkers survive a retry. Every block reads the same initial
  * value before any lane can reach the first measurement. */
-static __global__ __launch_bounds__(hopThreads, 2) void sampleChains(ChainModel m, int packed, int prepared) {
+static __global__ __launch_bounds__(hopThreads, 2) void sampleChains(ChainModel m, int shared, int prepared) {
   __shared__ ChainStep state;
   extern __shared__ double tile[];
   const int id = blockIdx.x;
   if (prepared && __syncthreads_or(threadIdx.x == 0 && m.result[id].complete == 1)) return;
   const double initial = prepared ? m.energy[id*(m.samples/m.count)] : 0.0;
-  runChain(&m, id, &state, packed ? tile : NULL, initial);
+  runChain(&m, id, &state, shared ? tile : NULL, initial);
 }
 
 /* Stage short panels of consecutive visits for compact SR. Read each
@@ -252,38 +259,26 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   device.siteFactor = UINT32_MAX / host->sites;
   const size_t length = host->outputEnd - host->outputStart;
   const int fresh = !workspace->data;
-  /* A proposal needs just a short panel of dot products. Green
-   * functions can use a full transposed tile if it fits independently. */
-  const size_t terms = (host->rows || host->localParts >= 0) && host->n <= hopThreads ?
-      ChainWindow * (size_t)((host->n / 2) | 1) * sizeof(double) : 0;
-  const size_t outputs = sizeof(double)*(host->rows ? (size_t)host->rows :
-      (host->ng > host->n && host->n <= 256 ? (size_t)host->n*(host->n/2) : 0));
+  /* The delayed vectors of a tableau belong next to the block. */
+  const size_t vectors = 2*ChainDelay*(size_t)host->sites*sizeof(double);
   if (fresh) {
     workspace->out = (unsigned char *)malloc(length);
     if (!workspace->out || cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess)
       return 0;
-    if (outputs || terms) {
-      int id, limit;
-      cudaFuncAttributes attrs;
-      if (cudaGetDevice(&id) == cudaSuccess &&
-          cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, id) == cudaSuccess &&
-          cudaFuncGetAttributes(&attrs, sampleChains) == cudaSuccess &&
-          attrs.sharedSizeBytes < (size_t)limit) {
-        const size_t available = (size_t)limit - attrs.sharedSizeBytes;
-        size_t tile = outputs <= available ? outputs : 0;
-        if (tile < terms && terms <= available) tile = terms;
-        if (tile && cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                         (int)tile) == cudaSuccess)
-          workspace->shared = tile;
-      }
-    }
+    int id, limit;
+    cudaFuncAttributes attrs;
+    if (cudaGetDevice(&id) == cudaSuccess &&
+        cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, id) == cudaSuccess &&
+        cudaFuncGetAttributes(&attrs, sampleChains) == cudaSuccess &&
+        attrs.sharedSizeBytes < (size_t)limit && vectors <= (size_t)limit - attrs.sharedSizeBytes &&
+        cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                             (int)vectors) == cudaSuccess)
+      workspace->shared = vectors;
   }
   /* Successful bins leave the exact occupations and SFMT states in place.
    * Only SR changes the parameters in the prefix before that snapshot. */
   unsigned char *data = workspace->data, *out = workspace->out;
   host->uploaded = fresh ? host->inputs : (host->rows ? host->outputStart : 0);
-  device.stageProducts = terms && workspace->shared >= terms;
-  device.stageOutputs = outputs && workspace->shared >= outputs;
   int ok = chainBind(&device, data) &&
            (!host->uploaded || cudaMemcpy(data, buffer, host->uploaded, cudaMemcpyHostToDevice)
                                   == cudaSuccess) &&
@@ -321,15 +316,17 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
     for (int i = 0; i < host->count; ++i) {
       if (status[i].complete == (starting ? ChainStartReady : 1)) continue;
       if (prepared || status[i].complete != ChainStartDeclined) return replayWalker(i, status+i);
-      const size_t elements = (size_t)host->n * host->n;
-      const size_t bytes = elements * sizeof(double);
+      const size_t elements = (size_t)host->sites * host->sites, orbitals = 2*(size_t)host->sites;
+      const size_t bytes = elements * sizeof(double), slots = orbitals * sizeof(int);
       double pf;
       if (!prepare(host, i, &pf)) return replayWalker(i, status+i);
-      if (cudaMemcpy(device.inverse + i*elements, host->inverse + i*elements,
+      if (cudaMemcpy(device.tableau + i*elements, host->tableau + i*elements,
                      bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+          cudaMemcpy(device.slots + i*orbitals, host->slots + i*orbitals,
+                     slots, cudaMemcpyHostToDevice) != cudaSuccess ||
           cudaMemcpy(device.energy + i*(host->samples/host->count), &pf,
                      sizeof(pf), cudaMemcpyHostToDevice) != cudaSuccess) return 0;
-      host->uploaded += bytes + sizeof(pf);
+      host->uploaded += bytes + slots + sizeof(pf);
       ++host->recovered;
     }
     if (!starting && (prepared || !host->recovered)) break;
@@ -343,14 +340,13 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
     ok = cudaMemcpy(host->columns, device.columns, columns,
                     cudaMemcpyDeviceToHost) == cudaSuccess;
   if (ok && fresh && host->localParts >= 0)
-    fprintf(stderr, "MVMC_CHAIN_TILE products=%d outputs=%d bytes=%zu\n",
-            device.stageProducts, device.stageOutputs, workspace->shared);
+    fprintf(stderr, "MVMC_CHAIN_TILE bytes=%zu\n", workspace->shared);
   if (ok && host->deferred) {
-    /* Inverse and proposal scratch have retired. The next step rebuilds
+    /* Tableaus and their work space have retired. The next step rebuilds
      * from the labels and stream, so only the final columns remain live. */
     workspace->columns = device.columns;
-    workspace->scratch = device.inverse;
-    workspace->available = (unsigned char *)device.columns - (unsigned char *)device.inverse;
+    workspace->scratch = device.tableau;
+    workspace->available = (unsigned char *)device.columns - (unsigned char *)device.tableau;
     workspace->sent = workspace->returned = 0;
     workspace->checked = workspace->invalid = 0;
   }

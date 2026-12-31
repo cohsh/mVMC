@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The scalar host worker and a cooperative device block use the same
- * pivot and skew-update code. Include before the chain kernels. */
+/* The scalar host worker and a cooperative device block run the same
+ * code. Include before the chain kernels. */
 #ifdef __CUDACC__
 #include "cuda_burst.h"
 #define CHAIN_FN __device__
@@ -9,7 +9,6 @@
 #define CHAIN_SYNC() __syncthreads()
 #define CHAIN_ALL(x) __syncthreads_and(x)
 #define CHAIN_COUNT(x) __syncthreads_count(x)
-#define CHAIN_CORRECT CorrectSingleRow
 #else
 #define CHAIN_FN
 #define CHAIN_LANE 0
@@ -17,16 +16,25 @@
 #define CHAIN_SYNC() ((void)0)
 #define CHAIN_ALL(x) (x)
 #define CHAIN_COUNT(x) ((x) != 0)
-#define CHAIN_CORRECT CorrectSingleRow_real
 #endif
 
 /* Use the value read at each index in ascending order. A device lane
  * reads ahead by a group of indices, so the read must not depend on the
- * use of an earlier index. */
+ * use of an earlier index. A relayed read first locates its data. */
 #ifdef __CUDACC__
 #define CHAIN_ORDERED(type, value, i, first, end, step, read, use) \
   cudaBurst(first, end, step, [&](int i) { return read; }, [&](int i, const type &value) { use; })
+#define CHAIN_RELAYED(place, at, type, value, i, first, end, step, locate, read, use) \
+  cudaRelay(first, end, step, [&](int i) { return locate; }, \
+            [&](int i, const place &at) { return read; }, \
+            [&](int i, const place &at, const type &value) { use; })
 #else
 #define CHAIN_ORDERED(type, value, i, first, end, step, read, use) \
   for (int i = first; i < end; i += step) { const type value = read; use; }
+#define CHAIN_RELAYED(place, at, type, value, i, first, end, step, locate, read, use) \
+  for (int i = first; i < end; i += step) { \
+    const place at = locate; \
+    const type value = read; \
+    use; \
+  }
 #endif

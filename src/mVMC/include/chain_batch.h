@@ -10,16 +10,19 @@ typedef struct { int first, second; } ChainDensity;
 typedef struct { int doubles, staggered; } ChainSquare;
 enum { ChainKineticControl, ChainChargeControl, ChainSpinControl, ChainCurrentControl, ChainControlCount };
 typedef struct { double values[ChainControlCount]; } ChainControl;
+/* Outer products that one tableau collects before it adds them, and partial
+ * sums that one visit forms for its energy and for each control. */
+enum { ChainDelay = 16, ChainGroups = 64, ChainPartial = ChainGroups*(1+ChainControlCount) };
 typedef struct { int accepted, refreshes, complete, bounded; size_t direct; } ChainResult;
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
   int count, samples, interval, warmup, fullGreen, squareSide;
   int localParts, useControls;
   int stored, compact, momentCount, deferred;
-  int orbitalSchedule, recovered, ordered, stageProducts, stageOutputs;
+  int orbitalSchedule, recovered, ordered;
   uint32_t electronFactor, siteFactor;
   double fieldMargin;
-  double *slater, *correlation, *hopping, *onsite, *coupling, *fields;
+  double *pairing, *correlation, *hopping, *onsite, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
   int *gutz, *jastrow, *orbital, *group;
@@ -29,9 +32,9 @@ typedef struct {
   ChainSquare *squareTrace;
   ChainControl *controls;
   double *energy, *green, *moments;
-  double *columns, *inverse, *scratch, *terms;
-  int *cfg, *pivots;
-  size_t inputs, outputStart, outputEnd, bytes, columnBytes, uploaded, downloaded;
+  double *columns, *tableau, *scratch, *terms;
+  int *cfg, *slots, *order;
+  size_t work, inputs, outputStart, outputEnd, bytes, columnBytes, uploaded, downloaded;
 } ChainModel;
 
 enum { ChainStartReady = 2, ChainStartDeclined = -1, ChainRatioDeclined = -2,
@@ -47,21 +50,25 @@ typedef struct {
   int checked, invalid;
 } ChainDevice;
 
-/* Inverses are private scratch. Stored SR columns occupy the tail so the
+/* Tableaus are private scratch. Stored SR columns occupy the tail so the
  * host can bind the solver's own allocation instead of making a copy. */
 static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   size_t bytes = 0;
   const size_t n = m->n, sites = m->sites, count = m->count, total = m->samples;
   const size_t observations = (size_t)m->ng + m->nd, rows = m->rows;
-  if (sizeof(size_t) < 8 || n < 2 || sites < 2 || sites > SIZE_MAX/4/sites || !count || !total ||
-      total % count || n > SIZE_MAX/n/count || n > 2*sites) return 0;
+  if (sizeof(size_t) < 8 || n < 2 || sites < 2 || !count || !total || total % count ||
+      n > 2*sites || sites > SIZE_MAX/64/sites/count) return 0;
+  /* Private work of one walker: the delayed vectors, one matrix over the
+   * electron pairs with its own vectors and its column scales. */
+  const size_t pairs = n/2;
+  m->work = 2*ChainDelay*sites + pairs*(pairs + 2*ChainDelay + 1);
 #define CHAIN_ARRAY(field, type, length) do {                                \
   const size_t entries = (length);                                          \
   if (entries > (SIZE_MAX - bytes - 7) / sizeof(type)) return 0;             \
   m->field = buffer ? (type *)(buffer + bytes) : NULL;                       \
   bytes = (bytes + entries * sizeof(type) + 7) & ~(size_t)7;                 \
 } while (0)
-  CHAIN_ARRAY(slater, double, 4*sites*sites);
+  CHAIN_ARRAY(pairing, double, sites*sites);
   CHAIN_ARRAY(correlation, double, (size_t)m->ngutz + m->nj);
   CHAIN_ARRAY(hopping, double, m->nt);
   CHAIN_ARRAY(onsite, double, sites);
@@ -85,12 +92,13 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   /* A completed ensemble leaves the ordered sum in the first row.
    * The other rows are scratch, including on a full host retry. */
   m->outputEnd = bytes - (count-1)*observations*sizeof(double);
-  CHAIN_ARRAY(inverse, double, count*n*n);
-  CHAIN_ARRAY(scratch, double, count*n*n);
+  CHAIN_ARRAY(tableau, double, count*sites*sites);
+  CHAIN_ARRAY(scratch, double, count*m->work);
   CHAIN_ARRAY(terms, double, count*m->nt);
   CHAIN_ARRAY(fields, double, m->nj ? sites*count : 0);
   CHAIN_ARRAY(cfg, int, 2*sites*count);
-  CHAIN_ARRAY(pivots, int, n*count);
+  CHAIN_ARRAY(slots, int, 2*sites*count);
+  CHAIN_ARRAY(order, int, n*count);
   CHAIN_ARRAY(columns, double, rows*total);
   m->columnBytes = sizeof(double)*rows*total;
 #undef CHAIN_ARRAY

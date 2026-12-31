@@ -71,55 +71,8 @@ static inline int hopIndicesValid(int n, int sites2, const int *occupied,
   return !update || occupied[targets[0].row] == targets[0].dest;
 }
 
-/* Both layouts keep the same electron order. The line begins at
- * the first contracted component, even for a transposed tile. */
-#ifdef __CUDACC__
-__host__ __device__
-#endif
-static inline double orderedHopDot(const double *line, size_t stride, const double *v,
-                                   const int *occupied, HopTarget hop,
-                                   int first, int end, int oppositeOnly) {
-  double sum = 0.0;
-#ifdef __CUDA_ARCH__
-  cudaBurst(first, end, 1, [&](int j) {
-    const double a = line[(j - first) * stride];
-    const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
-    return v ? __dmul_rn(a, v[orbital]) : a;
-  }, [&](int, double term) { sum = __dsub_rn(sum, term); });
-#else
-  for (int j = first; j < end; ++j) {
-    const double a = line[(j - first) * stride];
-    const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
-    /* Keep multiplication and subtraction separate even with contraction enabled. */
-    const volatile double term = v ? a * v[orbital] : a;
-    sum -= term;
-  }
-#endif
-  return sum;
-}
-
 /* Keep the inverse orientation explicit. A stored inverse need not be
  * exactly antisymmetric after a sequence of floating-point updates. */
-#ifdef __CUDACC__
-__host__ __device__
-#endif
-static inline double hopContraction(int n, int sites2, int projections,
-                                const double *slater, const double *inverse,
-                                const int *occupied, const HopTarget *targets,
-                                size_t index, int update, int oppositeOnly) {
-  const size_t q = update ? index / n : index % projections;
-  const HopTarget hop = targets[update ? 0 : index / projections];
-  const double *v = slater + (q * sites2 + hop.dest) * sites2;
-  const double *line = inverse + q * n * n +
-                       (update ? index % n : (size_t)hop.row * n);
-  const size_t stride = update ? n : 1;
-  /* For unrotated fixed-spin chains the entire same-spin Slater
-   * block is zero. All other callers retain the full contraction. */
-  const int first = oppositeOnly && hop.row < n/2 ? n/2 : 0;
-  const int end = first + (oppositeOnly ? n/2 : n);
-  return orderedHopDot(line + first * stride, stride, v, occupied, hop, first, end, oppositeOnly);
-}
-
 #ifdef __CUDACC__
 __host__ __device__
 #endif
@@ -127,8 +80,24 @@ static inline double hopProduct(int n, int sites2, int projections,
                                 const double *slater, const double *inverse,
                                 const int *occupied, const HopTarget *targets,
                                 size_t index, int update) {
-  return hopContraction(n, sites2, projections, slater, inverse, occupied, targets,
-                        index, update, 0);
+  const size_t q = update ? index / n : index % projections;
+  const HopTarget hop = targets[update ? 0 : index / projections];
+  const double *v = slater + (q * sites2 + hop.dest) * sites2;
+  const double *line = inverse + q * n * n +
+                       (update ? index % n : (size_t)hop.row * n);
+  const size_t stride = update ? n : 1;
+  double sum = 0.0;
+#ifdef __CUDA_ARCH__
+  cudaBurst(0, n, 1, [&](int j) { return __dmul_rn(line[j * stride], v[j == hop.row ? hop.dest : occupied[j]]); },
+            [&](int, double term) { sum = __dsub_rn(sum, term); });
+#else
+  for (int j = 0; j < n; ++j) {
+    /* Keep multiplication and subtraction separate even with contraction enabled. */
+    const volatile double term = line[j * stride] * v[j == hop.row ? hop.dest : occupied[j]];
+    sum -= term;
+  }
+#endif
+  return sum;
 }
 
 /* Host reference for the same ordered products, before Pfaffian weighting. */

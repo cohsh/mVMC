@@ -18,9 +18,9 @@
 #define ROW_BARRIER() ((void)0)
 #endif
 
-static ROW_DEVICE inline int PF_PATH(CorrectSingleRow)(
+static ROW_DEVICE inline void PF_PATH(CorrectSingleRow)(
     size_t n, size_t row, PF_VALUE *inverse, const PF_VALUE *product,
-    PF_VALUE *scaled, int paired, int requirePaired) {
+    PF_VALUE *scaled, int paired) {
 #ifdef __CUDACC__
   const size_t lane = threadIdx.x, stride = blockDim.x;
 #else
@@ -42,9 +42,6 @@ static ROW_DEVICE inline int PF_PATH(CorrectSingleRow)(
 #ifdef __CUDACC__
   paired = __syncthreads_and(paired);
 #endif
-  /* A caller that omitted the zero block must rebuild if this check
-   * fails. The general product remains available to other callers. */
-  if (requirePaired && !paired) return 0;
 #ifdef __CUDACC__
   if (paired) {
     /* Write the reverse block by rows too. The two orientations
@@ -87,7 +84,6 @@ static ROW_DEVICE inline int PF_PATH(CorrectSingleRow)(
   /* The same lane owns both operations on the diagonal. */
   for (size_t i = lane; i < n; i += stride) inverse[i*n+row] -= scaled[i];
   for (size_t j = lane; j < n; j += stride) pivot[j] += scaled[j];
-  return 1;
 }
 
 #undef ROW_BARRIER

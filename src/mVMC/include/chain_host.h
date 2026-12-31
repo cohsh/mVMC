@@ -95,8 +95,22 @@ static void chainCheckControlTransfers(const ChainModel *m) {
   }
 }
 
+/* A state of fixed spins uses only the amplitudes between opposite spins.
+ * Check the complete antisymmetric table once per parameter set. */
+static void chainPairing(ChainModel *m) {
+  const size_t sites = m->sites, width = 2*sites;
+  for (size_t i = 0; i < sites; ++i)
+    for (size_t j = 0; j < sites; ++j) {
+      const double value = SlaterElm_real[i*width + sites+j];
+      if (!isfinite(value) || SlaterElm_real[(sites+j)*width + i] != -value ||
+          SlaterElm_real[i*width + j] != 0.0 || SlaterElm_real[(sites+i)*width + sites+j] != 0.0)
+        chainError("requires finite antisymmetric pairs of opposite spins");
+      m->pairing[i*sites+j] = value;
+    }
+}
+
 static void chainOperators(ChainModel *m) {
-  memcpy(m->slater, SlaterElm_real, orbitalEntries()*sizeof(double));
+  chainPairing(m);
   memset(m->onsite, 0, (size_t)Nsite*sizeof(double));
   for (int k = 0; k < NCoulombIntra; ++k)
     m->onsite[chainOrbital(CoulombIntra[k], 0)] += ParaCoulombIntra[k];
@@ -188,10 +202,10 @@ static void initializeChains(ChainModel *m, MPI_Comm comm) {
 
 static int chainPrepareStart(const ChainModel *m, int id, double *pf) {
   const size_t offset = (size_t)id*m->n;
-  double *inverse = m->inverse + offset*m->n;
-  if (!chainFullRebuild(m, m->occupied + offset, inverse, m->scratch + offset*m->n,
-                        m->pivots + offset, pf)) return 0;
-  return chainBlockInverse(m->n, inverse);
+  ChainTableau t;
+  chainOpen(m, id, NULL, &t);
+  return chainFullRebuild(m, m->occupied + offset, &t, m->slots + 2*(size_t)id*m->sites,
+                          m->order + offset, pf);
 }
 
 static int hostChainBatch(ChainModel *m) {
@@ -345,7 +359,7 @@ static int chainParameterGram(const SRActiveSet *set, const double *mean,
   if (!m || !m->deferred) return 0;
   const int n = set->count;
   if (scale && n > 0 && n < m->rows) {
-    int *slots = m->pivots;
+    int *slots = m->order;
     if (n <= (size_t)m->count * m->n) {
       int i = 0;
       for (; i < n; ++i) {
@@ -397,16 +411,16 @@ static int chainActiveProduct(const SRActiveSet *set, double *x, double *z) {
   /* Inactive coordinates are zero. Apply the original full matrix,
    * independent of both the centered matrix and the Gram factor. */
   const size_t rows = m->rows;
-  if (rows > (size_t)m->n*m->n*m->count/2) return 0;
+  if (rows > m->work*m->count/2) return 0;
   double *in = m->scratch, *out = in + rows;
   memset(in, 0, rows*sizeof(double));
-  for (int i = 0; i < set->count; ++i) in[m->pivots[i]] = x[i];
+  for (int i = 0; i < set->count; ++i) in[m->order[i]] = x[i];
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   if (getenv("MVMC_TEST_CHAIN_SR_REPLAY")) return 0;
 #endif
   if (!cudaChainProduct(&chainDevice, m->rows, m->samples, in, out)) return 0;
   chainDevice.checked = 1;
-  for (int i = 0; i < set->count; ++i) z[i] = out[m->pivots[i]];
+  for (int i = 0; i < set->count; ++i) z[i] = out[m->order[i]];
   return 1;
 }
 #endif
@@ -432,7 +446,7 @@ static void finishChainSR(int last) {
 }
 
 /* Bins and SR iterations retain particle labels and the complete SFMT
- * cursor. Refresh the inverse from the current orbitals at every boundary. */
+ * cursor. Rebuild the tableau from the current orbitals at every boundary. */
 static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
   static ChainModel m;
   int world;

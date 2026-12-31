@@ -299,7 +299,7 @@ static void PF_PATH(UpdateSingleRow)(int row, int site, const int *idx,
       PF_PATH(AccumulateRows)(1, n, first, idx, spin, v, inverse, product);
   }
   PF_PATH(PfM)[local] *= -product[row];
-  PF_PATH(CorrectSingleRow)(n, row, inverse, product, scaled, paired, 0);
+  PF_PATH(CorrectSingleRow)(n, row, inverse, product, scaled, paired);
 }
 
 void PF_PATH(updateMAll_child)(int ma, int s, const int *idx, int start,
