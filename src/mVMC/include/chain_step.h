@@ -145,10 +145,13 @@ typedef struct {
  * |ratio| <= |(b X)[row]| + max |b X| rho / (1 - rho).
  * Directed rounding encloses every dot product. This rare check can
  * certify a rejection after a declined determinant, never an acceptance.
- * It cannot stand in for an observable or modify the sampled inverse. */
-static __device__ __noinline__ int chainCertainRejection(const ChainModel *m,
+ * It cannot stand in for an observable or modify the sampled inverse.
+ * A call takes its own copy of the model. The address of the model would
+ * otherwise force every reader in the walker loop to local memory. */
+static __device__ __noinline__ int chainCertainRejection(ChainModel model,
     const int *occupied, const int *cfg, const double *inverse, HopTarget move,
     double draw, double *scratch) {
+  const ChainModel *m = &model;
   const int n = m->n, j = CHAIN_LANE;
   if (draw <= 0 || n > CHAIN_WIDTH) return 0;
   const size_t stride = 2*m->sites;
@@ -599,7 +602,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
 #ifdef __CUDACC__
       if (action == -2) {
         if (!chainDirectValue(m, occupied, move.row, move.dest, scratch, pivots, &s->repair)) {
-          if (chainCertainRejection(m, occupied, cfg, inverse, move, chosen->draw, scratch)) {
+          if (chainCertainRejection(*m, occupied, cfg, inverse, move, chosen->draw, scratch)) {
             if (!CHAIN_LANE) ++result->bounded;
             continue;
           }

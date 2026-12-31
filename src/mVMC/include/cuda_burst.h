@@ -9,17 +9,55 @@
 #ifdef __CUDACC__
 enum { CudaBurst = 8 };
 
+/* One variable per term keeps every value in a register. The compiler can
+ * place an indexed array in the local memory of the lane instead, where
+ * each store waits for its value and the terms are read one by one again. */
+template <class Value, int Count>
+struct CudaGroup {
+  Value head;
+  CudaGroup<Value, Count-1> tail;
+  /* Change every variable. An index past the end repeats the first one. */
+  template <class Change>
+  __device__ __forceinline__ void each(int first, int i, int end, int step, const Change &change) {
+    change(i < end ? i : first, head);
+    tail.each(first, i + step, end, step, change);
+  }
+  template <class Use>
+  __device__ __forceinline__ void drain(int i, int end, int step, const Use &use) const {
+    if (i >= end) return;
+    use(i, head);
+    tail.drain(i + step, end, step, use);
+  }
+};
+
+template <class Value>
+struct CudaGroup<Value, 0> {
+  template <class Change>
+  __device__ __forceinline__ void each(int, int, int, int, const Change &) {}
+  template <class Use>
+  __device__ __forceinline__ void drain(int, int, int, const Use &) const {}
+};
+
+/* Locate every term of a group, then read all of them. The place can come
+ * from device memory as well. */
+template <class Locate, class Read, class Use>
+static __device__ __forceinline__ void cudaRelay(int first, int end, int step,
+                                                 Locate locate, Read read, Use use) {
+  typedef decltype(locate(first)) Place;
+  struct Term { Place place; decltype(read(first, Place())) value; };
+  for (int i = first; i < end; i += CudaBurst*step) {
+    CudaGroup<Term, CudaBurst> group;
+    group.each(i, i, end, step, [&](int k, Term &term) { term.place = locate(k); });
+    group.each(i, i, end, step, [&](int k, Term &term) { term.value = read(k, term.place); });
+    group.drain(i, end, step, [&](int k, const Term &term) { use(k, term.place, term.value); });
+  }
+}
+
 template <class Read, class Use>
 static __device__ __forceinline__ void cudaBurst(int first, int end, int step, Read read, Use use) {
-  for (int i = first; i < end; i += CudaBurst*step) {
-    decltype(read(i)) value[CudaBurst];
-#pragma unroll
-    for (int g = 0; g < CudaBurst; ++g)
-      if (i + g*step < end) value[g] = read(i + g*step);
-#pragma unroll
-    for (int g = 0; g < CudaBurst; ++g)
-      if (i + g*step < end) use(i + g*step, value[g]);
-  }
+  typedef decltype(read(first)) Value;
+  cudaRelay(first, end, step, [](int) { return 0; }, [&](int i, int) { return read(i); },
+            [&](int i, int, const Value &value) { use(i, value); });
 }
 
 /* Visit every entry of a block once. Neighboring lanes hold neighboring
