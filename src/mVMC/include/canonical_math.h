@@ -95,5 +95,14 @@ MVMC_SCALAR static inline MVMCMetropolisDecision realMetropolisDecision(
   return result;
 }
 
+/* The same decision for one hop with a finite ratio of real amplitudes and a
+ * symmetric proposal. No logarithm of a long product enters. Each backend
+ * evaluates the same operations, so even a tie has one answer. A zero draw
+ * accepts a weight that underflows. */
+MVMC_SCALAR static inline int hopAccepted(double ratio, double log_projection_ratio, double draw) {
+  const double weight = orderedChargeExp(log_projection_ratio) * ratio;
+  return ratio != 0.0 && (draw == 0.0 || draw < weight*weight);
+}
+
 #undef MVMC_SCALAR
 #endif

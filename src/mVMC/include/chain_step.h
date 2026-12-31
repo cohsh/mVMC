@@ -398,34 +398,8 @@ static CHAIN_FN inline int chainFirst(int flag, int first) {
   return first;
 }
 
-/* Compare the squared weight ratio with the draw in single precision. The
- * bound is eight times the largest rounding error of both logarithms and of
- * the sum, so an answer never differs from that of the full comparison.
- * Return -1 without one. */
-static CHAIN_FN inline int chainScreen(double ratio, double exponent, double draw) {
-  const float size = (float)fabs(ratio), level = (float)draw, x = (float)exponent;
-  if (!(size > 1e-30f && size < 1e30f && level > 0.0f)) return -1;
-  const float a = logf(size), b = logf(level);
-  const float gap = 2.0f*(x + a) - b;
-  const float bound = 4e-6f*(1.0f + fabsf(x) + fabsf(a) + fabsf(b));
-  return gap > bound ? 1 : gap < -bound ? 0 : -1;
-}
-
-/* The full comparison. A negative result requests the host treatment, which
- * a block also needs for a comparison too close for its precision. */
-static CHAIN_FN inline int chainCompare(double exponent, double pf, double next, double draw) {
-  const double logWeight = log(fabs(pf)), logNext = next == 0 ? -INFINITY : log(fabs(next));
-  const MVMCMetropolisDecision decision = realMetropolisDecision(logWeight, logNext, exponent, 1.0, draw);
-  if (!decision.valid) return -1;
-#ifdef __CUDACC__
-  if (draw > 0 && isfinite(logNext)) {
-    const double scale = 1 + fabs(logWeight) + fabs(logNext) + fabs(exponent);
-    if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale) return -1;
-  }
-#endif
-  return decision.accepted;
-}
-
+/* Decide one proposal. Zero rejects it. A negative value asks for a direct
+ * evaluation of the ratio, or for the host if the caller has done that. */
 static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s, const int *cfg,
     const int *slots, const ChainTableau *t, const double *doublon, const int64_t *field,
     const ChainProposal *p, const double *repaired, ChainOutcome *out) {
@@ -433,7 +407,7 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
   if (!chainOrient(cfg, p->pair, &hop)) return 0;
   const ChainPlace place = chainPlace(slots, m->sites, hop.from, hop.dest);
   const ChainLink link = chainLink(m, slots, t, hop);
-  const double ratio = place.sign * chainOwed(t, place.row, place.col, link.entry);
+  const double ratio = repaired ? *repaired / s->pf : place.sign * chainOwed(t, place.row, place.col, link.entry);
   const double next = repaired ? *repaired : s->pf * ratio;
   out->hop = hop;
   out->label = cfg[hop.from];
@@ -441,9 +415,8 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
   out->ratio = ratio;
   if (repaired ? !isfinite(next) : !chainRegular(fabs(s->pf), fabs(next))) return -2;
   const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, link.pair);
-  int accepted = repaired ? -1 : chainScreen(ratio, exponent, p->draw);
-  if (accepted < 0) accepted = chainCompare(exponent, s->pf, next, p->draw);
-  if (accepted < 1) return accepted;
+  if (!isfinite(exponent)) return -1;
+  if (!hopAccepted(ratio, exponent, p->draw)) return 0;
   /* Once the fast ratio needed repair, never reuse that update even
    * when the direct value itself is well separated from zero. A hop out
    * of a nearly singular state would subtract nearly equal numbers. */

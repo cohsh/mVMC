@@ -365,6 +365,21 @@ static void check_value_only(void) {
       CHECK(fabsl(orderedChargeExp(x)-ref) <= 2*DBL_EPSILON*ref, "ordered charge exponential");
     }
   }
+  /* One hop is accepted below its squared weight and rejected at a tie. */
+  const double ratios[] = {-1.0, 0x1p-20, 0.93, -1e-9, 2.5e8}, exponents[] = {-30.25, -0.7, 0.0, 1.3, 21.0};
+  for (int k = 0; k < 25; ++k) {
+    const double ratio = ratios[k%5], x = exponents[k/5];
+    const long double weight = expl(2*(x + logl(fabsl((long double)ratio))));
+    for (int side = -1; side <= 1; side += 2) {
+      const double draw = (double)(weight * (1 + side*1e-12L));
+      if (draw < 1) CHECK(hopAccepted(ratio, x, draw) == (side < 0), "decision next to a tie");
+    }
+    CHECK(hopAccepted(ratio, x, 0.0) && (weight < 1 || hopAccepted(ratio, x, 1 - DBL_EPSILON/2)),
+          "smallest and largest draw");
+  }
+  CHECK(!hopAccepted(-0.5, 0.0, 0.25) && hopAccepted(-0.5, 0.0, nextafter(0.25, 0.0)), "tie");
+  CHECK(!hopAccepted(0.0, 1.0, 0.0) && hopAccepted(1e-300, -700.0, 0.0) &&
+        !hopAccepted(1e-300, -700.0, 0x1p-53), "node and underflow");
   /* The signed Pfaffian of [0 F; -F^T 0] for two pairs is -det(F).
    * Distinguish an intrinsically small column from unresolved rank. */
   const int occupied[4] = {0, 1, 2, 3};

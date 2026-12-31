@@ -408,12 +408,13 @@ static void test_mixed_hops(int ne, int parts) {
       if (!q[x][y]) continue;
       const int next = y%3 == y/3;
       const double change = gutzExponent(-equal, next, -log(2.0), -log(2.0));
+      const double before = equal ? ne+2.0 : 1.0, after = next ? ne+2.0 : 1.0;
       int accepted = 0;
       for (int k = 0; k < wx; ++k) {
-        const MVMCMetropolisDecision decision = realMetropolisDecision(
-            equal ? log(ne+2.0) : 0.0, next ? log(ne+2.0) : 0.0,
-            change, 1.0, (k+0.5)/wx);
-        CHECK(decision.valid, "invalid Metropolis decision %d -> %d", x, y);
+        const double draw = (k+0.5)/wx;
+        const MVMCMetropolisDecision decision = realMetropolisDecision(log(before), log(after), change, 1.0, draw);
+        CHECK(decision.valid && decision.accepted == hopAccepted(after/before, change, draw),
+              "Metropolis decision %d -> %d", x, y);
         accepted += decision.accepted;
       }
       CHECK(accepted == (equal && next ? wx : 4), "wrong stationary flow %d -> %d", x, y);

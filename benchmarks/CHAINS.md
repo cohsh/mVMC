@@ -298,9 +298,10 @@ parallel work without capping destination retries.
 Up to 64 lanes each decide one proposal against the same configuration.
 Rejected moves preserve that configuration. The first acceptance or
 unresolved ratio ends the group, and only the words through that proposal
-advance the stream. Most decisions follow from a comparison in single
-precision with an error bound. All others use the full comparison, so
-the screening never changes a decision.
+advance the stream. A decision compares the draw with the squared product
+of the projection factor and the ratio. Both backends evaluate this
+product with the same operations, so even a tie has the same answer on
+each of them and needs no recovery.
 
 For a charge field $h_i = \sum_k V_{ik} q_k$ with zero diagonal, the
 exponent of a hop from $a$ to $b$ contains $h_b - h_a - V_{ab}$. The
@@ -418,8 +419,8 @@ The solver checks each chain before using any of the ensemble. A walker
 whose initial block passes structural checks but fails its numerical
 test can use a full skew factorization on the host, which fills its
 tableau. The `host_starts` count and both transfers are recorded. A failed
-device call, an unresolved pivot or a close acceptance decision can
-trigger a full host replay from the saved starting states. On the host,
+device call or an unresolved pivot can trigger a full host replay from
+the saved starting states. On the host,
 unsafe ratios are reevaluated directly and an unresolved determinant can
 use the full skew factorization. An unresolved host calculation fails
 without discarding individual samples. Check the `backend` field in
