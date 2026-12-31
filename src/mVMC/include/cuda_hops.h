@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "cuda_burst.h"
 
 typedef struct CudaHops CudaHops;
 typedef struct { int row, dest; } HopTarget;
@@ -79,17 +80,21 @@ static inline double orderedHopDot(const double *line, size_t stride, const doub
                                    const int *occupied, HopTarget hop,
                                    int first, int end, int oppositeOnly) {
   double sum = 0.0;
+#ifdef __CUDA_ARCH__
+  cudaBurst(first, end, 1, [&](int j) {
+    const double a = line[(j - first) * stride];
+    const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
+    return v ? __dmul_rn(a, v[orbital]) : a;
+  }, [&](int, double term) { sum = __dsub_rn(sum, term); });
+#else
   for (int j = first; j < end; ++j) {
     const double a = line[(j - first) * stride];
     const int orbital = !oppositeOnly && j == hop.row ? hop.dest : occupied[j];
-#ifdef __CUDA_ARCH__
-    sum = __dsub_rn(sum, v ? __dmul_rn(a, v[orbital]) : a);
-#else
     /* Keep multiplication and subtraction separate even with contraction enabled. */
     const volatile double term = v ? a * v[orbital] : a;
     sum -= term;
-#endif
   }
+#endif
   return sum;
 }
 

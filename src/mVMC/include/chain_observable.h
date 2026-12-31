@@ -16,6 +16,18 @@ static CHAIN_FN inline int chainSublattice(int site, int side) {
   return ((site/side + site%side) & 1) ? -1 : 1;
 }
 
+/* Both counts are integers, so any order of the sites is exact. */
+static CHAIN_FN inline ChainSquare chainSquareVisit(const ChainModel *m, const int *cfg) {
+  ChainSquare value = {0, 0};
+  for (int up = CHAIN_LANE; up - CHAIN_LANE < m->sites; up += CHAIN_WIDTH) {
+    const int down = up + m->sites, live = up < m->sites;
+    const int spin = live ? chainSublattice(up, m->squareSide)*((cfg[up] >= 0) - (cfg[down] >= 0)) : 0;
+    value.doubles += CHAIN_COUNT(live && chainDensity(cfg, up, down));
+    value.staggered += CHAIN_COUNT(spin > 0) - CHAIN_COUNT(spin < 0);
+  }
+  return value;
+}
+
 /* Condition on an unordered pair of configurations connected by one
  * transfer. For signed amplitude ratio r, b = r^2 / (1 + r^2) is the
  * conditional probability of the other configuration. Unit hopping
@@ -27,6 +39,12 @@ static CHAIN_FN inline double chainOtherWeight(double term) {
   return (t > 1.0 ? 1.0 : square) / (1.0 + square);
 }
 
+typedef struct { ChainHop hop; double term; } ChainEdge;
+static CHAIN_FN inline ChainEdge chainEdge(const ChainModel *m, const double *terms, int k) {
+  const ChainEdge edge = {m->hop[k], terms[k]};
+  return edge;
+}
+
 /* Each component has zero expectation at a fixed state. Sum over a fixed
  * list of reciprocal edges, including all multiplicities. Never divide by
  * the configuration-dependent number of allowed transfers. The last
@@ -34,46 +52,44 @@ static CHAIN_FN inline double chainOtherWeight(double term) {
  * the double occupancy: every transfer term times the change of the
  * count. The commutator is antisymmetric and has no expectation in a
  * real state. */
+static CHAIN_FN inline void chainControlEdge(const ChainModel *m, const int *cfg,
+                                             ChainEdge edge, int moment, double *sums) {
+  const int sites = m->sites, from = edge.hop.from, dest = edge.hop.dest;
+  if (from == dest || !chainAllowed(cfg, edge.hop)) return;
+  const int spin = from < sites ? 1 : -1;
+  const int i = from % sites, j = dest % sites;
+  const int dm = spin*(chainSublattice(j, m->squareSide) - chainSublattice(i, m->squareSide));
+  const int dd = (cfg[dest + spin*sites] >= 0) - (cfg[from + spin*sites] >= 0);
+  const double term = edge.term, b = chainOtherWeight(term);
+  sums[ChainKineticControl] += term*(2.0*b - 1.0);
+  sums[ChainChargeControl] += b*dd;
+  sums[ChainCurrentControl] += term*dd;
+  /* The squared moment changes by an exact integer. */
+  sums[ChainSpinControl] += b*((2*moment + dm)*dm);
+}
+
+/* The update vector is idle between measurement and the next proposal.
+ * Each control keeps one partial sum per group. Use the same ordered
+ * groups on both backends. */
 static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cfg,
-    const double *terms, double *scratch, size_t index, int changed) {
+    const double *terms, double *partial, size_t index, int moment, int changed) {
   ChainControl *out = m->controls + index;
   if (!changed) {
     if (!CHAIN_LANE) *out = out[-1];
     return;
   }
-  /* The inverse scratch is idle between measurement and the next
-   * proposal. Each control keeps one partial sum per group. Use the
-   * same ordered groups on both backends. */
   const int groups = m->n >= 16 ? 64 : m->n*m->n/4;
-  const int sites = m->sites;
-  /* The first lane has just stored the staggered moment of this visit. */
-  CHAIN_SYNC();
-  const int moment = m->squareTrace[index].staggered;
   for (int g = CHAIN_LANE; g < groups; g += CHAIN_WIDTH) {
     double sums[ChainControlCount] = {0};
-    for (size_t k = g; k < (size_t)m->nt; k += groups) {
-      const ChainHop hop = m->hop[k];
-      if (hop.from == hop.dest || !chainAllowed(cfg, hop)) continue;
-      const int spin = hop.from < sites ? 1 : -1;
-      const int i = hop.from % sites, j = hop.dest % sites;
-      const int dm = spin*(chainSublattice(j, m->squareSide) - chainSublattice(i, m->squareSide));
-      const int dd = (cfg[hop.dest + spin*sites] >= 0) - (cfg[hop.from + spin*sites] >= 0);
-      const double term = terms[k], b = chainOtherWeight(term);
-      sums[ChainKineticControl] += term*(2.0*b - 1.0);
-      sums[ChainChargeControl] += b*dd;
-      sums[ChainCurrentControl] += term*dd;
-      /* The squared moment changes by an exact integer. */
-      sums[ChainSpinControl] += b*((2*moment + dm)*dm);
-    }
-    for (int c = 0; c < ChainControlCount; ++c) scratch[c*groups+g] = sums[c];
+    CHAIN_ORDERED(ChainEdge, edge, k, g, m->nt, groups, chainEdge(m, terms, k),
+                  chainControlEdge(m, cfg, edge, moment, sums));
+    for (int c = 0; c < ChainControlCount; ++c) partial[c*groups+g] = sums[c];
   }
   CHAIN_SYNC();
-  if (!CHAIN_LANE) {
-    for (int c = 0; c < ChainControlCount; ++c) {
-      double sum = 0;
-      for (int g = 0; g < groups; ++g) sum += scratch[c*groups+g];
-      out->values[c] = sum/(c == ChainSpinControl ? 4.0*sites*sites : (double)sites);
-    }
+  for (int c = CHAIN_LANE; c < ChainControlCount; c += CHAIN_WIDTH) {
+    double sum = 0;
+    CHAIN_ORDERED(double, value, g, 0, groups, 1, partial[c*groups+g], sum += value);
+    out->values[c] = sum/(c == ChainSpinControl ? 4.0*m->sites*m->sites : (double)m->sites);
   }
   CHAIN_SYNC();
 }
@@ -175,12 +191,9 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
   if (tile) {
     /* Warp lanes reading different source rows at the same electron
      * index now access adjacent words. Preserve each orientation. */
-    const int half = m->n/2;
-    for (size_t t = CHAIN_LANE; t < (size_t)m->n*half; t += CHAIN_WIDTH) {
-      const int row = t % m->n, j = t / m->n;
-      const size_t base = (size_t)row*m->n + (row < half ? half : 0);
-      tile[t] = inverse[base+j];
-    }
+    const int n = m->n, half = n/2;
+    CHAIN_ORDERED(double, value, t, CHAIN_LANE, n*half, CHAIN_WIDTH,
+                  inverse[(size_t)(t % n)*n + (t % n < half ? half : 0) + t/n], tile[t] = value);
     CHAIN_SYNC();
   }
   size_t transfers = changed ? (size_t)m->nt : 0;
@@ -249,9 +262,9 @@ static CHAIN_FN inline int chainObserve(const ChainModel *m, const int *cfg,
 #endif
   if (CHAIN_LANE == 0 && changed) {
     double sum = 0.0;
-    for (int i = 0; i < m->nu; ++i)
-      sum += m->onsite[i] * chainDensity(cfg, i, i + m->sites);
-    for (size_t t = 0; t < transfers; ++t) sum -= terms[labels ? labels[t] : t];
+    CHAIN_ORDERED(double, term, i, 0, m->nu, 1,
+                  m->onsite[i] * chainDensity(cfg, i, i + m->sites), sum += term);
+    CHAIN_ORDERED(double, term, t, 0, (int)transfers, 1, terms[labels ? labels[t] : t], sum -= term);
     *energy = sum;
     valid = valid && isfinite(sum);
   } else if (CHAIN_LANE == 0) {

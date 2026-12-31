@@ -91,7 +91,7 @@ static CHAIN_FN inline double chainField(const ChainModel *m, const int *cfg, in
   const size_t stride = 1;
 #endif
   double h = 0;
-  for (int k = 0; k < m->sites; ++k) h += chainCharge(cfg, m->sites, k) * v[k*stride];
+  CHAIN_ORDERED(double, term, k, 0, m->sites, 1, chainCharge(cfg, m->sites, k) * v[k*stride], h += term);
   return h;
 }
 
@@ -554,21 +554,18 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       chainDraw(m, s, occupied, cfg, m->interval-k);
       const double *products = NULL;
 #ifdef __CUDACC__
-      /* Distribute the independent terms of each proposed row across
-       * a warp. The deciding lanes still sum in electron order. Reuse
+      /* Distribute the independent terms of the proposed rows over all
+       * lanes. The deciding lanes still sum in electron order. Reuse
        * the measurement tile between visits, including after a rejection. */
       if (m->stageProducts) {
         const int half = n/2, pitch = half | 1;
-        for (int t = CHAIN_LANE/warpSize; t < s->length; t += CHAIN_WIDTH/warpSize) {
+        cudaBlock(half, 0, s->length, [&](int j, int t) {
           const ChainProposal *p = s->proposals + s->start[t];
-          if (!p->valid) continue;
-          const int row = p->move.row;
-          const int first = row < half ? half : 0;
-          const double *line = inverse + (size_t)row*n + first;
-          const double *v = m->slater + (size_t)p->move.dest*(2*m->sites);
-          for (int j = CHAIN_LANE % warpSize; j < half; j += warpSize)
-            tile[t*pitch+j] = __dmul_rn(line[j], v[occupied[first+j]]);
-        }
+          if (!p->valid) return 0.0;
+          const int row = p->move.row, first = row < half ? half : 0;
+          return __dmul_rn(inverse[(size_t)row*n + first+j],
+                           m->slater[(size_t)p->move.dest*(2*m->sites) + occupied[first+j]]);
+        }, [&](int j, int t, double term) { tile[t*pitch+j] = term; });
         CHAIN_SYNC();
         if (CHAIN_LANE < ChainWindow) products = tile + CHAIN_LANE*pitch;
       }
@@ -635,8 +632,11 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         const int i = CHAIN_LANE;
         if (i < m->sites) {
           const size_t src = s->previous % m->sites, dst = move.dest % m->sites;
-          cached[i] -= m->coupling[src*m->sites+i];
-          cached[i] += m->coupling[dst*m->sites+i];
+          const double removed = m->coupling[src*m->sites+i], added = m->coupling[dst*m->sites+i];
+          double value = cached[i];
+          value -= removed;
+          value += added;
+          cached[i] = value;
         }
       } else if (action != 1) chainFields(m, cfg, cached, 0);
       if (action == 1 && chainUpdate(n, 2*m->sites, m->slater, inverse, occupied,
@@ -661,21 +661,15 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
                       green, m->energy + index, &s->repair, scratch, pivots,
                       m->rows ? NULL : outputTile, changed))
       return chainDecline(result, ChainObservationDeclined);
-    if (m->squareSide && !CHAIN_LANE) {
+    ChainSquare square = {0, 0};
+    if (m->squareSide) {
       /* Preserve the weight of every visit. The first visit of each bin
        * always recomputes both counts, including after a host replay. */
-      if (changed) {
-        ChainSquare value = {0, 0};
-        for (int up = 0; up < m->sites; ++up) {
-          const int down = up + m->sites;
-          const int spin = (cfg[up] >= 0) - (cfg[down] >= 0);
-          value.doubles += chainDensity(cfg, up, down);
-          value.staggered += chainSublattice(up, m->squareSide)*spin;
-        }
-        m->squareTrace[index] = value;
-      } else m->squareTrace[index] = m->squareTrace[index-1];
+      if (changed) square = chainSquareVisit(m, cfg);
+      if (!CHAIN_LANE) m->squareTrace[index] = changed ? square : m->squareTrace[index-1];
     }
-    if (m->useControls) chainControlVisit(m, cfg, terms, scratch, index, changed);
+    if (m->useControls)
+      chainControlVisit(m, cfg, terms, product, index, square.staggered, changed);
     if (m->rows) chainColumn(m, occupied, cfg, inverse, m->columns + index*m->rows, outputTile);
   }
 #ifdef __CUDACC__

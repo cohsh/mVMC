@@ -6,6 +6,7 @@
  * real projection. The product is complete before entry. Keep both sides
  * of the inverse, including any roundoff from earlier accepted updates. */
 #ifdef __CUDACC__
+#include "cuda_burst.h"
 #define ROW_DEVICE __device__
 #define ROW_MULTIPLY __dmul_rn
 #define ROW_FINITE isfinite
@@ -22,12 +23,8 @@ static ROW_DEVICE inline int PF_PATH(CorrectSingleRow)(
     PF_VALUE *scaled, int paired, int requirePaired) {
 #ifdef __CUDACC__
   const size_t lane = threadIdx.x, stride = blockDim.x;
-  /* Assign a warp to each row, including the shorter paired block. */
-  const size_t first = lane / warpSize, rows = stride / warpSize;
-  const size_t column = lane % warpSize, columns = warpSize;
 #else
   const size_t lane = 0, stride = 1;
-  const size_t first = 0, rows = 1, column = 0, columns = 1;
 #endif
   PF_VALUE *pivot = inverse + row*n;
   const PF_VALUE reciprocal = 1.0 / -product[row];
@@ -48,32 +45,44 @@ static ROW_DEVICE inline int PF_PATH(CorrectSingleRow)(
   /* A caller that omitted the zero block must rebuild if this check
    * fails. The general product remains available to other callers. */
   if (requirePaired && !paired) return 0;
+#ifdef __CUDACC__
   if (paired) {
-    for (size_t i = same + first; i < same + half; i += rows) {
+    /* Write the reverse block by rows too. The two orientations
+     * retain their own old values and the same operand order. */
+    PF_VALUE *forward = inverse + same*n + opposite, *reverse = inverse + opposite*n + same;
+    cudaBlock(half, 0, half, [&](size_t j, size_t i) {
+      return CudaPair{forward[i*n+j] + ROW_MULTIPLY(product[same+i], scaled[opposite+j]),
+                      reverse[i*n+j] - ROW_MULTIPLY(product[same+j], scaled[opposite+i])};
+    }, [&](size_t j, size_t i, const CudaPair &value) {
+      forward[i*n+j] = value.first;
+      reverse[i*n+j] = value.second;
+    });
+  } else {
+    cudaBlock(n, 0, n, [&](size_t j, size_t i) {
+      return inverse[i*n+j] + (ROW_MULTIPLY(product[i], scaled[j]) - ROW_MULTIPLY(product[j], scaled[i]));
+    }, [&](size_t j, size_t i, PF_VALUE value) { inverse[i*n+j] = value; });
+  }
+#else
+  if (paired) {
+    for (size_t i = same; i < same + half; ++i) {
       PF_VALUE *line = inverse + i*n;
 #pragma omp simd
-      for (size_t j = opposite + column; j < opposite + half; j += columns) {
+      for (size_t j = opposite; j < opposite + half; ++j) {
         const PF_VALUE delta = ROW_MULTIPLY(product[i], scaled[j]);
         line[j] += delta;
-#ifdef __CUDACC__
-        /* Write the reverse block by rows too. The two orientations
-         * retain their own old values and the same operand order. */
-        const size_t r = opposite + (i - same), c = same + (j - opposite);
-        inverse[r*n+c] -= ROW_MULTIPLY(product[c], scaled[r]);
-#else
         inverse[j*n+i] -= delta;
-#endif
       }
     }
   } else {
-    for (size_t i = first; i < n; i += rows) {
+    for (size_t i = 0; i < n; ++i) {
       PF_VALUE *line = inverse + i*n;
       const PF_VALUE a = product[i], b = scaled[i];
 #pragma omp simd
-      for (size_t j = column; j < n; j += columns)
+      for (size_t j = 0; j < n; ++j)
         line[j] += ROW_MULTIPLY(a, scaled[j]) - ROW_MULTIPLY(product[j], b);
     }
   }
+#endif
   ROW_BARRIER();
   /* The same lane owns both operations on the diagonal. */
   for (size_t i = lane; i < n; i += stride) inverse[i*n+row] -= scaled[i];

@@ -22,6 +22,7 @@
 #define PAIR_MAGNITUDE fabs
 #define PAIR_SCALE scalbn
 #ifdef __CUDACC__
+#include "cuda_burst.h"
 #define PAIR_TARGET __host__ __device__
 #else
 #define PAIR_TARGET
@@ -29,7 +30,11 @@
 
 static PAIR_TARGET inline double pairColumnSum(const double *column, int n) {
   double sum = 0;
+#ifdef __CUDA_ARCH__
+  cudaBurst(0, n, 1, [&](int i) { return fabs(column[i]); }, [&](int, double value) { sum += value; });
+#else
   for (int i = 0; i < n; ++i) sum += fabs(column[i]);
+#endif
   return isfinite(sum) ? sum : INFINITY;
 }
 

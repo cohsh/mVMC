@@ -12,13 +12,8 @@ static CHAIN_FN inline int chainPivotRow(const double *column, int k, int m,
                                         int lane, int width) {
   int row = k;
   double peak = fabs(column[k]);
-  for (int i = k + 1 + lane; i < m; i += width) {
-    const double value = fabs(column[i]);
-    if (value > peak) {
-      row = i;
-      peak = value;
-    }
-  }
+  CHAIN_ORDERED(double, value, i, k + 1 + lane, m, width, fabs(column[i]),
+                if (value > peak) { row = i; peak = value; });
 #ifdef __CUDACC__
   for (int d = width / 2; d; d /= 2) {
     const double value = __shfl_down_sync(0xffffffffu, peak, d);
@@ -109,15 +104,27 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
       valid &= isfinite(target[k]);
     }
     CHAIN_SYNC();
-    for (int j = k+1+first; j < columns; j += stride) {
+#ifdef __CUDACC__
+    /* The multiplier row k and the retired column stay fixed here. */
+    cudaBlock(m, k+1, columns, [&](int i, int j) {
+      const double *target = a + (size_t)j * m;
+      return target[i] - column[i] * target[k];
+    }, [&](int i, int j, double value) {
+      if (i == k) return;
+      a[(size_t)j*m+i] = value;
+      valid &= isfinite(value);
+    });
+#else
+    for (int j = k+1; j < columns; ++j) {
       double *target = a + (size_t)j * m;
       const double factor = target[k];
-      for (int i = lane; i < m; i += width) {
+      for (int i = 0; i < m; ++i) {
         if (i == k) continue;
         target[i] -= column[i] * factor;
         valid &= isfinite(target[i]);
       }
     }
+#endif
     CHAIN_SYNC();
   }
 
@@ -146,8 +153,7 @@ static CHAIN_FN inline int chainRefresh(int n, int sites2, const int *occupied,
     const size_t start = (size_t)j * m;
     for (int i = lane; i < m; i += width) {
       double dot = 0.0;
-      for (int k = 0; k < m; ++k)
-        dot += original[(size_t)k*m+i] * x[start+k];
+      CHAIN_ORDERED(double, term, k, 0, m, 1, original[(size_t)k*m+i] * x[start+k], dot += term);
       error[start+i] = dot - (i == j);
     }
   }
