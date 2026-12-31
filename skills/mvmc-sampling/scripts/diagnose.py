@@ -376,25 +376,44 @@ def walker_means(history, sites):
     return means
 
 
-def paired_walker_check(raw, adjusted, label="correction"):
-    """Check the signed change in walker means paired by their random seeds."""
-    if raw["seeds"] != adjusted["seeds"] or raw["observables"].keys() != adjusted["observables"].keys():
-        raise ValueError("Expected paired seeds and quantities")
+def walker_shift_check(first, second, label="correction"):
+    """Check the change of each mean from one set of walkers to another.
+
+    Sets with the same seeds are compared walker by walker. Sets of
+    different sizes have no pairing. Their means are then compared as
+    independent samples with separate variances and the degrees of
+    freedom rounded down.
+    """
+    if first["observables"].keys() != second["observables"].keys():
+        raise ValueError("Expected the same quantities")
+    paired = first["seeds"] == second["seeds"]
+    if not paired and len(first["seeds"]) == len(second["seeds"]):
+        raise ValueError("Expected paired seeds for equal walker counts")
     quantities, structural, local, tests = {}, [], [], {}
-    for name, original in raw["observables"].items():
-        corrected = adjusted["observables"][name]["per_chain"]
-        if any(len(rows) != len(raw["seeds"]) for rows in (original["per_chain"], corrected)):
-            raise ValueError("Unequal paired records")
-        shifts = [b["mean"] - a["mean"] for a, b in zip(original["per_chain"], corrected)]
-        stats = replica_statistics(shifts, raw["seeds"])
+    for name, original in first["observables"].items():
+        sides = ((original["per_chain"], first["seeds"]),
+                 (second["observables"][name]["per_chain"], second["seeds"]))
+        if any(len(rows) != len(seeds) for rows, seeds in sides):
+            raise ValueError("Unequal walker records")
+        if paired:
+            shifts = [b["mean"] - a["mean"] for a, b in zip(sides[0][0], sides[1][0])]
+            stats = replica_statistics(shifts, first["seeds"])
+            dof = stats["n"] - 1
+        else:
+            a, b = (replica_statistics([row["mean"] for row in rows], seeds) for rows, seeds in sides)
+            stats = dict(n=[a["n"], b["n"]], mean=b["mean"] - a["mean"], se=None,
+                         status="inconclusive", reasons=[])
+            if a["se"] and b["se"]:
+                left, right = a["se"]**2, b["se"]**2
+                stats.update(se=math.sqrt(left + right), status="estimated")
+                dof = int((left + right)**2 / (left**2 / (a["n"] - 1) + right**2 / (b["n"] - 1)))
         tests[name] = None
-        if stats["minimum"] == stats["maximum"] == 0:
+        if paired and stats["minimum"] == stats["maximum"] == 0:
             stats.update(status="unchanged", reasons=[])
         elif stats["se"] is None:
             structural.append(f"Unresolved uncertainty in nonzero {label} for {name}")
         else:
-            tests[name] = stats["p"] = student_t_two_sided(stats["mean"] / stats["se"],
-                                                           stats["n"] - 1)
+            tests[name] = stats["p"] = student_t_two_sided(stats["mean"] / stats["se"], dof)
             if abs(stats["mean"]) > 3 * stats["se"]:
                 local.append(f"Mean {label} exceeds three SE for {name}")
         quantities[name] = stats
@@ -443,7 +462,7 @@ def chain_ensemble(work, count, series_tool, *, discard=0, square=None, local_pa
     if controls:
         adjusted = diagnose_ensemble(values, seeds, series_tool, discard=discard)
         report.update(adjusted=adjusted, control_means=observed, fit=fit,
-                      correction_check=paired_walker_check(report, adjusted))
+                      correction_check=walker_shift_check(report, adjusted))
     return dict(report, sites=sites, **settings)
 
 

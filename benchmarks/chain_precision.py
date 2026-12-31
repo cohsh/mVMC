@@ -10,8 +10,8 @@ from campaign import (engine_files, environment, finish, match_conditions, requi
 import numpy as np
 
 from control_variates import QUANTITIES, adjust_means, adjust_observables, cross_fit, fit_dof
-from diagnose import (SIGNIFICANCE, chain_ensemble, combined, paired_walker_check,
-                      replica_statistics, walker_means, walker_quantities)
+from diagnose import (SIGNIFICANCE, chain_ensemble, combined, replica_statistics, walker_means,
+                      walker_quantities, walker_shift_check)
 from ensemble import RHAT_LIMIT, calibrated_tests, reversal_test, split_rhat, structural_reasons
 from environment import hardware, placement
 from metadata_schema import load_unique
@@ -362,7 +362,7 @@ def summarize(args, build, out, targets, pairs):
             structural.extend(structural_reasons(stats["observables"], "Unadjusted "))
             tests.update(calibrated_tests(stats["observables"], "unadjusted."))
             include("correction", stats["correction_check"])
-            shift = paired_walker_check(diagnostics["base"], measured, "adjusted paired shift")
+            shift = walker_shift_check(diagnostics["base"], measured, "adjusted paired shift")
             include("adjusted paired shift", shift)
             corrected = {q: first["adjusted"][q]["mean"] for q in QUANTITIES}
             require(all(abs(measured["observables"][q]["mean"] - corrected[q]) <=
@@ -380,7 +380,7 @@ def summarize(args, build, out, targets, pairs):
                                 adjusted_se={q: first["adjusted"][q]["se"] for q in QUANTITIES},
                                 paired_check=shift)
         structural.extend(f"{k} {r}" for r in assessment["reasons"])
-    shifts = paired_walker_check(diagnostics["base"], diagnostics["candidate"], "paired shift")
+    shifts = walker_shift_check(diagnostics["base"], diagnostics["candidate"], "paired shift")
     include("paired shift", shifts)
     reasons, significance = combined(structural, tests)
     times = [summaries[k]["time"] for k in ARMS]

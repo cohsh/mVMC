@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
 from diagnose import SCREEN
+from student_t import student_t_two_sided
 from ensemble import diagnose_ensemble, reversal_test, structural_reasons
 from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, cross_fit
 from panel_statistics import assess_panel, split_warnings
@@ -258,7 +259,7 @@ def check_batch(estimator):
 
 def check_family():
     from diagnose import (PARTS, SIGNIFICANCE, combined, extreme_replica, familywise,
-                          paired_walker_check, replica_statistics)
+                          replica_statistics, walker_shift_check)
 
     family = familywise(dict(a=.5, b=None, c=.001))
     assert family == dict(tests=2, smallest="c", smallest_p=.001, p=.002)
@@ -272,22 +273,37 @@ def check_family():
     assert reasons == ["late"] and family["p"] == 4 * small
     assert combined([], dict(a=None))[0] == ["No calibrated test is available"]
 
-    def walkers(means):
-        return dict(seeds=[3, 5, 7, 9],
+    def walkers(means, first=3):
+        return dict(seeds=list(range(first, first + 2 * len(means), 2)),
                     observables=dict(energy=dict(per_chain=[dict(mean=m) for m in means])))
 
     still = walkers([0.] * 4)
-    same = paired_walker_check(still, still)
+    same = walker_shift_check(still, still)
     assert same["reasons"] == same["structural"] == [] and same["tests"] == dict(energy=None)
     assert same["quantities"]["energy"]["status"] == "unchanged"
     # A mean of 2 with SE sqrt(1/6). Three degrees of freedom leave p near 0.016.
-    moved = paired_walker_check(still, walkers([1., 2., 3., 2.]), "shift")
+    moved = walker_shift_check(still, walkers([1., 2., 3., 2.]), "shift")
     assert moved["reasons"] == ["Mean shift exceeds three SE for energy"] and not moved["structural"]
     assert moved["tests"]["energy"] == moved["quantities"]["energy"]["p"]
     assert .016 < moved["tests"]["energy"] < .017
-    fixed = paired_walker_check(still, walkers([1.] * 4), "shift")
+    fixed = walker_shift_check(still, walkers([1.] * 4), "shift")
     assert fixed["structural"] == fixed["reasons"] == [
         "Unresolved uncertainty in nonzero shift for energy"] and fixed["tests"] == dict(energy=None)
+    # Four and six walkers share no pairing. Their variances of the mean are
+    # 1/6 and 1/15. The approximate 5.4 degrees of freedom round down to five.
+    few, many = walkers([-1., 0., 0., 1.]), walkers([2., 3., 3., 3., 3., 4.])
+    apart = walker_shift_check(few, many, "shift")
+    item = apart["quantities"]["energy"]
+    assert item["n"] == [4, 6] and item["mean"] == 3 and math.isclose(item["se"], math.sqrt(7 / 30))
+    assert math.isclose(apart["tests"]["energy"], student_t_two_sided(3 / math.sqrt(7 / 30), 5))
+    assert apart["reasons"] == ["Mean shift exceeds three SE for energy"] and not apart["structural"]
+    back = walker_shift_check(many, few, "shift")
+    assert back["quantities"]["energy"]["mean"] == -3 and back["tests"] == apart["tests"]
+    level = walker_shift_check(few, walkers([0.] * 6), "shift")
+    assert level["structural"] == ["Unresolved uncertainty in nonzero shift for energy"]
+    # Equal counts must share their seeds.
+    with np.testing.assert_raises(ValueError):
+        walker_shift_check(still, walkers([0.] * 4, 5))
 
     whole = np.ones(PARTS)
     late = np.repeat([-1., 1.], PARTS // 2)
