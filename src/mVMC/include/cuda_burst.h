@@ -7,7 +7,7 @@
 #ifndef MVMC_CUDA_BURST_H
 #define MVMC_CUDA_BURST_H
 #ifdef __CUDACC__
-enum { CudaBurst = 8 };
+enum { CudaBurst = 4 };
 
 /* One variable per term keeps every value in a register. The compiler can
  * place an indexed array in the local memory of the lane instead, where
@@ -84,27 +84,28 @@ static __device__ __forceinline__ void cudaBlock(int contiguous, int first, int 
 
 /* Add count products of a column vector and a row vector to an n by n array.
  * The vectors lie in shared memory, whose bandwidth limits the block. A
- * lane keeps a tile of the array in registers and reads the factors of its
- * rows and columns once per product. */
-enum { CudaTileRows = 8, CudaTileCols = 4 };
+ * lane keeps a few rows and columns of the array in registers and reads
+ * their factors once per product. The columns of neighboring lanes are
+ * neighbors, so that a warp reads and writes complete lines. */
+enum { CudaTileRows = 4, CudaTileCols = 4 };
 template <class Add>
 static __device__ __forceinline__ void cudaOuter(double *base, const double *left, const double *right,
                                                  int n, int count, const Add &sum) {
   typedef CudaGroup<double, CudaTileCols> Line;
   const int across = (n + CudaTileCols - 1) / CudaTileCols, down = (n + CudaTileRows - 1) / CudaTileRows;
   for (int k = threadIdx.x; k < across*down; k += blockDim.x) {
-    const int row = k / across * CudaTileRows, col = k % across * CudaTileCols;
+    const int row = k / across * CudaTileRows, col = k % across;
     CudaGroup<Line, CudaTileRows> tile;
     tile.each(row, row, n, 1, [&](int i, Line &line) {
-      line.each(col, col, n, 1, [&](int j, double &value) { value = base[(size_t)i*n + j]; });
+      line.each(col, col, n, across, [&](int j, double &value) { value = base[(size_t)i*n + j]; });
     });
     for (int l = 0; l < count; ++l) {
       Line factors;
-      factors.each(col, col, n, 1, [&](int j, double &factor) { factor = right[(size_t)l*n + j]; });
+      factors.each(col, col, n, across, [&](int j, double &factor) { factor = right[(size_t)l*n + j]; });
       tile.each(row, row, n, 1, [&](int i, Line &line) { line.add(left[(size_t)l*n + i], factors, sum); });
     }
     tile.drain(row, n, 1, [&](int i, const Line &line) {
-      line.drain(col, n, 1, [&](int j, double value) { base[(size_t)i*n + j] = value; });
+      line.drain(col, n, across, [&](int j, double value) { base[(size_t)i*n + j] = value; });
     });
   }
 }
