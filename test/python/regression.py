@@ -262,7 +262,8 @@ def require_cuda_unset():
     for key in ("MVMC_CUDA_BATCH", "MVMC_CUDA_SR", "MVMC_SR_ORDERED", "MVMC_SR_UNIT_TOL",
                 "MVMC_CHAINS", "MVMC_CHAIN_TRACE", "MVMC_CHAIN_BACKEND",
                 "MVMC_CHAIN_LOCAL", "MVMC_CHAIN_ATTEMPTS", "MVMC_CHAIN_SQUARE", "MVMC_CHAIN_CONTROL",
-                "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_TEST_CHAIN_SR_REPLAY", "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
+                "MVMC_CUDA_HOPS", "MVMC_TEST_HOP_FAILURE", "MVMC_TEST_CHAIN_REPLAY", "MVMC_TEST_CHAIN_SR_REPLAY",
+                "MVMC_CUDA_GRAM", "MVMC_SR_FIXED_SUM", "MVMC_SR_GRAM_REFINE"):
         if key in os.environ:
             raise ValueError(f"Unset {key} before starting tests or CPU benchmarks")
 
@@ -391,7 +392,7 @@ def _counters(match):
 _CHAIN_RECORD = re.compile(r"MVMC_CHAINS backend=(cpu|cuda|fallback)" + _counter_fields(
     ("chains", "samples", "warmup", "proposals", "accepted", "refreshes", "green", "sr_rows",
      "h2d", "d2h")) + "(?:" + _counter_fields(("host_starts", "ordered")) +
-    "(?:" + _counter_fields(("deferred",)) + ")?)?")
+    "(?:" + _counter_fields(("deferred",)) + "(?:" + _counter_fields(("replayed",)) + ")?)?)?")
 _CHAIN_SR = re.compile(r"MVMC_CHAIN_SR" + _counter_fields(("resident", "h2d", "d2h")))
 _CHAIN_MIX = re.compile(r"MVMC_CHAIN_MIX" + _counter_fields(("local_parts", "attempts")))
 _SERIES = re.compile(r"MVMC_SERIES" + _counter_fields(("chain", "seed", "accepted")) + r" energy=(\S+)")
@@ -502,7 +503,8 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
             if not match or len(reports) >= steps:
                 raise ValueError("Malformed or unexpected chain report")
             row = _counters(match)
-            if (row.get("host_starts", 0) > (count if match[1] == "cuda" else 0) or
+            recovered = max(row.get("host_starts", 0), row.get("replayed", 0))
+            if (recovered > (count if match[1] == "cuda" else 0) or
                     row.get("ordered", 0) > int(bool(row["sr_rows"])) or
                     row.get("deferred", 0) > int(match[1] == "cuda" and bool(row["sr_rows"]))):
                 raise ValueError("Invalid walker initialization or summation mode")

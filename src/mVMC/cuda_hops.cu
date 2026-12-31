@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 #include "include/cuda_hops.h"
 
 #define PF_VALUE double
@@ -243,7 +244,7 @@ int cudaChainRelease(ChainDevice *workspace) {
   return ok;
 }
 
-static int replayWalker(int id, const ChainResult *result) {
+static void reportWalker(int id, const ChainResult *result) {
   const char *reason = "initial-state";
   switch (result->complete) {
     case ChainStartDeclined: reason = "initial-inverse"; break;
@@ -253,7 +254,37 @@ static int replayWalker(int id, const ChainResult *result) {
     case ChainObservationDeclined: reason = "observation"; break;
   }
   fprintf(stderr, "MVMC_CHAIN_REPLAY chain=%d accepted=%d reason=%s\n", id, result->accepted, reason);
-  return 0;
+}
+
+/* A declined walker does not hold up the others. The host repeats it from
+ * its checkpoint with the same arithmetic and returns the results to the
+ * device. The checkpoint itself remains, since a later failure can still
+ * request a replay of the complete ensemble. */
+static int replayWalkers(ChainModel *host, const ChainModel *device, const std::vector<int> &list, ChainWalk walk) {
+  const size_t n = host->n, per = host->samples / host->count;
+  const std::vector<int> occupied(host->occupied, host->occupied + n*host->count);
+  const std::vector<SFMTStream> streams(host->streams, host->streams + host->count);
+  const struct { void *device; const void *host; size_t bytes; } parts[] = {
+    {device->occupied, host->occupied, n*sizeof(int)},
+    {device->streams, host->streams, sizeof(SFMTStream)},
+    {device->energy, host->energy, per*sizeof(double)},
+    {device->squareTrace, host->squareTrace, host->squareSide ? per*sizeof(ChainSquare) : 0},
+    {device->controls, host->controls, host->useControls ? per*sizeof(ChainControl) : 0},
+    {device->green, host->green, ((size_t)host->ng + host->nd)*sizeof(double)},
+    {device->columns, host->columns, host->rows*per*sizeof(double)},
+    {device->result, host->result, sizeof(ChainResult)}};
+  int ok = walk(host, list.data(), (int)list.size());
+  for (const int i : list)
+    for (const auto &part : parts) {
+      if (!ok || !part.bytes) continue;
+      ok = cudaMemcpy((char *)part.device + i*part.bytes, (const char *)part.host + i*part.bytes,
+                      part.bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+      host->uploaded += part.bytes;
+    }
+  std::copy(occupied.begin(), occupied.end(), host->occupied);
+  std::copy(streams.begin(), streams.end(), host->streams);
+  host->replayed += (int)list.size();
+  return ok;
 }
 
 /* Shared bytes for as many delayed products as fit next to the static
@@ -278,8 +309,9 @@ static size_t chainShared(int sites) {
 }
 
 int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspace,
-                   ChainStart prepare) {
+                   ChainStart prepare, ChainWalk walk) {
   host->recovered = 0;
+  host->replayed = 0;
   host->downloaded = 0;
   ChainModel device = *host;
   device.electronFactor = UINT32_MAX / (host->n / 2);
@@ -328,16 +360,31 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
         return 0;
       host->downloaded += length;
     }
-    /* Only an untouched starting configuration can be resumed separately.
-     * Keep completed walkers on the device. A later failure still requests
-     * a full replay from the host snapshot. */
+#ifdef MVMC_ENABLE_FAULT_INJECTION
+    /* Give up on a part of a complete ensemble. The first walker belongs to
+     * it, since the reduction has already replaced its correlations. */
+    if (!starting && !host->replayed && getenv("MVMC_TEST_CHAIN_REPLAY"))
+      for (int i = 0; i < host->count; i += 3) status[i].complete = ChainRefreshDeclined;
+#endif
+    /* Only an untouched starting configuration can be resumed on the device.
+     * Completed walkers keep their results. */
+    std::vector<int> declined;
+    int pending = 0;
     for (int i = 0; i < host->count; ++i) {
       if (status[i].complete == (starting ? ChainStartReady : 1)) continue;
-      if (prepared || status[i].complete != ChainStartDeclined) return replayWalker(i, status+i);
+      ++pending;
+      if (prepared || status[i].complete != ChainStartDeclined) {
+        reportWalker(i, status+i);
+        declined.push_back(i);
+        continue;
+      }
       const size_t elements = (size_t)host->sites * host->sites, orbitals = 2*(size_t)host->sites;
       const size_t bytes = elements * sizeof(double), slots = orbitals * sizeof(int);
       double pf;
-      if (!prepare(host, i, &pf)) return replayWalker(i, status+i);
+      if (!prepare(host, i, &pf)) {
+        reportWalker(i, status+i);
+        return 0;
+      }
       if (cudaMemcpy(device.tableau + i*elements, host->tableau + i*elements,
                      bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
           cudaMemcpy(device.slots + i*orbitals, host->slots + i*orbitals,
@@ -347,7 +394,8 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
       host->uploaded += bytes + slots + sizeof(pf);
       ++host->recovered;
     }
-    if (!starting && (prepared || !host->recovered)) break;
+    if (!starting && !pending) break;
+    if (!declined.empty() && !replayWalkers(host, &device, declined, walk)) return 0;
     starting = 0;
     prepared = 1;
   }

@@ -28,8 +28,9 @@ the test depends on its independence.
 For [batched chains](../../benchmarks/CHAINS.md), start at
 [the host planner](../../src/mVMC/include/chain_host.h), then trace
 [the common chain loop](../../src/mVMC/include/chain_step.h).
-Check the stream cursor before comparing a move. The complete ensemble
-must replay from its original state on a device failure.
+Check the stream cursor before comparing a move. The host repeats a
+declined walker alone. After a device failure the complete ensemble must
+replay from its original state.
 
 ## Work a discrepancy backwards
 

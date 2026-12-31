@@ -19,7 +19,7 @@ typedef struct {
   int count, samples, interval, warmup, fullGreen, squareSide;
   int localParts, useControls;
   int stored, compact, momentCount, deferred;
-  int orbitalSchedule, recovered, ordered;
+  int orbitalSchedule, recovered, replayed, ordered;
   uint32_t electronFactor, siteFactor;
   double *pairing, *correlation, *hopping, *onsite, *doublon;
   /* Pair correlations and their sums over the charges are integers in units
@@ -123,9 +123,11 @@ static inline size_t chainReductionSize(const ChainModel *m) {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* The host solves the start of one walker, or repeats a list of them. */
 typedef int (*ChainStart)(const ChainModel *, int, double *);
+typedef int (*ChainWalk)(const ChainModel *, const int *, int);
 int cudaChainBatch(ChainModel *model, unsigned char *buffer, ChainDevice *workspace,
-                   ChainStart prepare);
+                   ChainStart prepare, ChainWalk walk);
 int cudaChainRelease(ChainDevice *workspace);
 #ifdef MVMC_CUDA_ORDERED
 int cudaChainRestore(ChainDevice *d, double *columns, size_t bytes);

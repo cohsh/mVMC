@@ -437,11 +437,13 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
     np.testing.assert_array_equal(*trapped)
 
     def solve(label, *, count=None, seed=SEED, samples=SAMPLES, sr=False, backend="cpu", cg=0, store=0,
-              transfers=None, shift=0.0, greens=None, bins=1, retry=False):
+              transfers=None, shift=0.0, greens=None, bins=1, fault=None):
         work = directory / ("chains-" + label)
         options = dict(OMP_NUM_THREADS="1")
-        if retry:
-            options["MVMC_TEST_HOP_FAILURE"] = "1"
+        if fault:
+            options[fault] = "1"
+        # The host repeats every third walker of a complete ensemble.
+        replayed = -(-count//3) if fault == "MVMC_TEST_CHAIN_REPLAY" else 0
         if count:
             options.update(MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_TRACE="1")
         with patch.dict(os.environ, **options):
@@ -452,12 +454,15 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
             report = chain_reports(work, count)
             steps = report["steps"]
             for b, step in enumerate(steps):
-                fallback = backend == "cuda" and (no_device or (retry and b == 1))
+                fallback = backend == "cuda" and (
+                    no_device or (fault == "MVMC_TEST_HOP_FAILURE" and b == 1))
                 expected = "fallback" if fallback else backend
                 if step["backend"] != expected or step["sr_rows"] != (5 if sr else 0):
                     raise AssertionError((work.name, step))
+                if step["replayed"] != (replayed if expected == "cuda" else 0):
+                    raise AssertionError((work.name, "Unexpected walker replay", step))
                 if expected == "cuda" and b and not sr:
-                    reused = steps[b-1]["backend"] == "cuda"
+                    reused = steps[b-1]["backend"] == "cuda" and not replayed
                     if (step["h2d"] == 0) != reused:
                         raise AssertionError((work.name, "Unexpected upload", step))
                 if expected == "cuda" and sr and not cg:
@@ -479,8 +484,9 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
                                            atol=dimer.IDENTITY_TOLERANCE)
         return work
 
-    # The exact node requires host replay. The small, nonzero orbital
-    # falls below the same trigger but permits a direct GPU value.
+    # The host repeats a walker that meets the exact node, and the device
+    # continues from its state. The small, nonzero orbital falls below the
+    # same trigger but permits a direct GPU value.
     for label, value in (("node", 0.0), ("small", 2.0**-32)):
         node = dimer.PAIR_MATRIX.copy()
         node[0, 0] = value
@@ -490,15 +496,16 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
             extra = {} if mode == "native" else dict(MVMC_CHAINS="1", MVMC_CHAIN_TRACE="1",
                                                      MVMC_CHAIN_BACKEND=mode)
             with patch.dict(os.environ, OMP_NUM_THREADS="1", **extra):
-                run_case(solver, w, node, None, translations=1)
+                run_case(solver, w, node, None, translations=1, bins=2)
             if mode == "cuda":
-                expected = "fallback" if no_device or not value else "cuda"
-                if chain_reports(w, 1)["steps"][0]["backend"] != expected:
-                    raise AssertionError("Unexpected direct-value backend")
-                if expected == "cuda":
+                expected = ("fallback", 0) if no_device else ("cuda", int(not value))
+                for step in chain_reports(w, 1)["steps"]:
+                    if (step["backend"], step["replayed"]) != expected:
+                        raise AssertionError((w.name, step))
+                if not no_device:
                     direct_values(w)
             outputs.append(w / "output")
-        check_records(outputs, fixed_records(1))
+        check_records(outputs, fixed_records(2))
 
     separate = [solve(f"seed-{i}", samples=SAMPLES // 4, seed=SEED+i) for i in range(4)]
     mean = np.mean([check_observables(w, local) for w in separate], axis=0)
@@ -560,8 +567,19 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
         # Advance on CUDA, roll back the second bin, then resume from
         # the CPU replay and reuse the new snapshot on the fourth bin.
         outputs = [solve(f"recovery-{mode}", count=4, backend=mode, greens=full, bins=4,
-                         retry=mode == "cuda") / "output" for mode in ("cpu", "cuda")]
+                         fault="MVMC_TEST_HOP_FAILURE" if mode == "cuda" else None) / "output"
+                   for mode in ("cpu", "cuda")]
         check_records(outputs, fixed_records(4))
+
+        # The device adopts the results of single walkers from the host in
+        # every bin and in every form of the SR moments.
+        for sr, cg, store, bins in ((False, 0, 0, 3), (True, 0, 0, 1), (True, 0, 1, 1), (True, 1, 1, 1)):
+            outputs = [solve(f"replayed-{mode}-{sr}-{cg}-{store}", count=5, samples=20, backend=mode, sr=sr,
+                             cg=cg, store=store, greens=None if sr else full, bins=bins,
+                             fault="MVMC_TEST_CHAIN_REPLAY" if mode == "cuda" else None) / "output"
+                       for mode in ("cpu", "cuda")]
+            check_records(outputs, ["zvo_out_001.dat", "zvo_var_001.dat", "zvo_SRinfo.dat", "zqp_opt.dat"]
+                          if sr else fixed_records(bins))
 
         # Split each bond into equal dyadic terms. A uniform diagonal
         # transfer of 1/4 shifts every two-electron energy by -1/2.

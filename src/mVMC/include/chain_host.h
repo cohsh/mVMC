@@ -234,22 +234,24 @@ static int chainPrepareStart(const ChainModel *m, int id, double *pf) {
                           m->order + offset, pf);
 }
 
-static int hostChainBatch(ChainModel *m) {
+/* Run the listed walkers from their checkpoints. No list means the first ones. */
+static int hostWalkers(const ChainModel *m, const int *list, int count) {
   int success = 1;
-  const size_t elements = chainReductionSize(m);
-#pragma omp parallel
-  {
-#pragma omp for reduction(&:success)
-    for (int c = 0; c < m->count; ++c) {
-      ChainStep state;
-      success &= runChain(m, c, &state, chainVectors(m, c), ChainDelay, 0.0);
-    }
-    if (success && elements) {
-#pragma omp for
-      for (size_t k = 0; k < elements; ++k) chainReduce(m, k);
-    }
+#pragma omp parallel for reduction(&:success)
+  for (int k = 0; k < count; ++k) {
+    const int c = list ? list[k] : k;
+    ChainStep state;
+    success &= runChain(m, c, &state, chainVectors(m, c), ChainDelay, 0.0);
   }
   return success;
+}
+
+static int hostChainBatch(ChainModel *m) {
+  const size_t elements = chainReductionSize(m);
+  if (!hostWalkers(m, NULL, m->count)) return 0;
+#pragma omp parallel for
+  for (size_t k = 0; k < elements; ++k) chainReduce(m, k);
+  return 1;
 }
 
 static void commitChains(const ChainModel *m, const char *backend) {
@@ -297,11 +299,11 @@ static void commitChains(const ChainModel *m, const char *backend) {
   const int gpu = strcmp(backend, "cuda") == 0;
   fprintf(stderr, "MVMC_CHAINS backend=%s chains=%d samples=%d warmup=%d proposals=%d "
           "accepted=%d refreshes=%zu green=%d sr_rows=%d h2d=%zu d2h=%zu "
-          "host_starts=%d ordered=%d deferred=%d\n",
+          "host_starts=%d ordered=%d deferred=%d replayed=%d\n",
           backend, m->count, m->samples, m->warmup, Counter[0], accepted, refreshes,
           m->ng+m->nd, m->rows, gpu ? m->uploaded : 0,
           gpu ? m->downloaded + chainColumnTransfer(m) : 0, gpu ? m->recovered : 0,
-          m->ordered, gpu && m->deferred);
+          m->ordered, gpu && m->deferred, gpu ? m->replayed : 0);
   if (gpu) fprintf(stderr, "MVMC_CHAIN_DIRECT values=%zu\n", direct);
   if (bounded) fprintf(stderr, "MVMC_CHAIN_BOUND rejections=%zu\n", bounded);
   if (m->localParts >= 0)
@@ -569,7 +571,7 @@ static void sampleChainBatch(MPI_Comm comm, int step, const char *request) {
 #if defined(MVMC_CUDA_ORDERED) && !defined(_DEBUG_DUMP_SROPTO_STORE) && !defined(_DEBUG_STCOPT_CG_PRINT_SMAT)
   m.deferred = gpu && m.compact && NSRCG && !RescaleSmat && srChoice == SR_DIRECT;
 #endif
-  int device = gpu && cudaChainBatch(&m, chainBuffer, &chainDevice, chainPrepareStart);
+  int device = gpu && cudaChainBatch(&m, chainBuffer, &chainDevice, chainPrepareStart, hostWalkers);
 #ifdef MVMC_ENABLE_FAULT_INJECTION
   /* Exercise rollback after the device has advanced every stream. */
   if (step == 1 && getenv("MVMC_TEST_HOP_FAILURE")) device = 0;

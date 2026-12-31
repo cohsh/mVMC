@@ -412,25 +412,34 @@ stand in for a measured matrix element. Other unresolved ratios still
 require replay. For numerical failures, `MVMC_CHAIN_REPLAY` reports the
 walker, accepted count and stage of failure.
 
-A queue overflow or unresolved value requests host recovery.
 The first multi-walker batch checks the starting tableaus together.
 This keeps recovered walkers in the same GPU launch as the rest of the
 ensemble. Later batches check for recovery at the usual bin boundary.
-The solver checks each chain before using any of the ensemble. A walker
-whose initial block passes structural checks but fails its numerical
-test can use a full skew factorization on the host, which fills its
-tableau. The `host_starts` count and both transfers are recorded. A failed
-device call or an unresolved pivot can trigger a full host replay from
-the saved starting states. On the host,
+A walker whose initial block passes structural checks but fails its
+numerical test can use a full skew factorization on the host, which
+fills its tableau. The `host_starts` count and both transfers are
+recorded.
+
+A walker that meets an unresolved value during its walk stops alone. The
+host repeats its bin from the saved labels and random stream. Both
+backends use the same arithmetic, so the repeated walker takes the same
+steps up to that value and evaluates it with the methods of the host. The
+device then receives its measurements and final state and completes the
+sums over all walkers. The `replayed` count gives the number of these
+walkers. Their time belongs to the measured step. The solver checks each
+chain before using any of the ensemble.
+
+A failed device call or a start that the host cannot resolve triggers a
+replay of the complete ensemble from the saved starting states. On the host,
 unsafe ratios are reevaluated directly and an unresolved determinant can
 use the full skew factorization. An unresolved host calculation fails
 without discarding individual samples. Check the `backend` field in
 each `MVMC_CHAINS` record for `cuda`, `cpu` or `fallback`.
 The `h2d` and `d2h` fields give bytes for a completed GPU batch. Failed
 attempts do not contribute to these counters. A fixed-state continuation
-can report zero uploaded bytes after a successful GPU bin. A host replay
-invalidates the workspace. The next device attempt uploads the new host
-checkpoint in full. `MVMC_CHAIN_TRACE=1`
+can report zero uploaded bytes after a successful GPU bin. A replay of
+the complete ensemble invalidates the workspace. The next device attempt
+uploads the new host checkpoint in full. `MVMC_CHAIN_TRACE=1`
 adds per-chain acceptance counts and the ordered local energies.
 
 ## Reproduce a sweep

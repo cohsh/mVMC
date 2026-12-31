@@ -107,6 +107,8 @@ def summarize_chains(plan, pairs):
                              for key in ("samples", "proposals", "accepted", "refreshes", "h2d", "d2h")}
         if case.get("training"):
             summary["chains"]["host_starts"] = sum(s.get("host_starts", 0) for s in rows)
+        if any(step.get("replayed") for step in rows):
+            summary["chains"]["replayed"] = sum(s.get("replayed", 0) for s in rows)
         if any("resident" in step for step in rows):
             summary["chains"]["resident_steps"] = sum(s.get("resident", 0) for s in rows)
         if fixed:

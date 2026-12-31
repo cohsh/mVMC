@@ -33,7 +33,7 @@ Timer 3 includes the device measurement and SR moment kernels.
 For [variational optimization](../../benchmarks/CHAINS.md#optimize-a-square-hubbard-state)
 use `--optimize --ordered-sr parameter` and compare with `cuda` and the
 fastest measured host solve. Check the active method, residuals,
-`host_starts`, `resident_steps`, transfers and solver wall times.
+`host_starts`, `replayed`, `resident_steps`, transfers and solver wall times.
 Parameter-space GPU products require `MVMC_CUDA_ORDERED=ON`.
 Check the reported resident count against all measured updates. Reserve trace output for the warmup.
 Validate with `chain-checkpoints` after timing. A training trajectory
