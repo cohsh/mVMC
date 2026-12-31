@@ -38,11 +38,15 @@ static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cf
     return;
   }
   /* The inverse scratch is idle between measurement and the next
-   * proposal. Use the same ordered groups on both backends. */
+   * proposal. Each control keeps one partial sum per group. Use the
+   * same ordered groups on both backends. */
   const int groups = m->n >= 16 ? 64 : m->n*m->n/4;
   const int sites = m->sites;
+  /* The first lane has just stored the staggered moment of this visit. */
+  CHAIN_SYNC();
+  const int moment = m->squareTrace[index].staggered;
   for (int g = CHAIN_LANE; g < groups; g += CHAIN_WIDTH) {
-    double kinetic = 0, charge = 0, linear = 0, quadratic = 0;
+    double sums[ChainControlCount] = {0};
     for (size_t k = g; k < (size_t)m->nt; k += groups) {
       const ChainHop hop = m->hop[k];
       if (hop.from == hop.dest || !chainAllowed(cfg, hop)) continue;
@@ -51,25 +55,20 @@ static CHAIN_FN inline void chainControlVisit(const ChainModel *m, const int *cf
       const int dm = spin*(chainSublattice(j, m->squareSide) - chainSublattice(i, m->squareSide));
       const int dd = (cfg[hop.dest + spin*sites] >= 0) - (cfg[hop.from + spin*sites] >= 0);
       const double term = terms[k], b = chainOtherWeight(term);
-      kinetic += term*(2.0*b - 1.0);
-      charge += b*dd;
-      linear += b*dm;
-      quadratic += b*(dm*dm);
+      sums[ChainKineticControl] += term*(2.0*b - 1.0);
+      sums[ChainChargeControl] += b*dd;
+      /* The squared moment changes by an exact integer. */
+      sums[ChainSpinControl] += b*((2*moment + dm)*dm);
     }
-    scratch[g] = kinetic;
-    scratch[groups+g] = charge;
-    scratch[2*groups+g] = linear;
-    scratch[3*groups+g] = quadratic;
+    for (int c = 0; c < ChainControlCount; ++c) scratch[c*groups+g] = sums[c];
   }
   CHAIN_SYNC();
   if (!CHAIN_LANE) {
-    double sums[4] = {0};
-    for (int i = 0; i < 4; ++i)
-      for (int g = 0; g < groups; ++g) sums[i] += scratch[i*groups+g];
-    const double moment = m->squareTrace[index].staggered;
-    out->values[ChainKineticControl] = sums[0]/sites;
-    out->values[ChainChargeControl] = sums[1]/sites;
-    out->values[ChainSpinControl] = (2.0*moment*sums[2] + sums[3])/(4.0*sites*sites);
+    for (int c = 0; c < ChainControlCount; ++c) {
+      double sum = 0;
+      for (int g = 0; g < groups; ++g) sum += scratch[c*groups+g];
+      out->values[c] = sum/(c == ChainSpinControl ? 4.0*sites*sites : (double)sites);
+    }
   }
   CHAIN_SYNC();
 }
