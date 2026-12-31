@@ -7,6 +7,84 @@ import sys
 import tempfile
 
 
+def check_controls(check, root, params, estimator):
+    """Adjust six walkers on a plaquette with slopes fitted on the other five."""
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    chains, visits, sites = 6, 8, 4
+    work = root / "controls"
+    work.mkdir()
+    (work / "modpara.def").write_text(params.replace("NVMCSample 8", f"NVMCSample {chains*visits}"))
+    # Eighths add exactly, so every sum below holds in each digit.
+    energy = rng.integers(-16, 17, (chains, visits)) / 8
+    doubles = rng.integers(0, 3, (chains, visits))
+    staggered = 2 * rng.integers(doubles - 2, 3 - doubles)
+    controls = rng.integers(-8, 9, (3, chains, visits)) / 8
+    names = ("kinetic", "charge", "spin")
+    accepted = [5 + i for i in range(chains)]
+
+    def numbers(values):
+        return ",".join(map(repr, np.atleast_1d(values).tolist()))
+
+    def fields(values):
+        return " ".join(f"{name}={numbers(row)}" for name, row in zip(names, values))
+
+    sums = controls.sum(axis=2)
+    lines = [f"MVMC_CHAINS backend=cpu chains={chains} samples={chains*visits} warmup=1 "
+             f"proposals={(chains*visits + chains)*sites} accepted={sum(accepted)} refreshes={chains} "
+             "green=0 sr_rows=0 h2d=0 d2h=0"]
+    lines += [f"MVMC_WALKER chain={i} seed={31+i} accepted={accepted[i]} doubles={doubles[i].sum()} "
+              f"staggered2={(staggered[i]**2).sum()} energy={numbers(energy[i].sum())} {fields(sums[:, i])}"
+              for i in range(chains)]
+    lines.append(f"MVMC_CONTROL_MEAN samples={chains*visits} {fields(sums.sum(axis=1) / (chains*visits))}")
+    for i in range(chains):
+        label = f"chain={i} seed={31+i}"
+        lines += [f"MVMC_SERIES {label} accepted={accepted[i]} energy={numbers(energy[i])}",
+                  f"MVMC_SQUARE {label} side=2 electrons=4 doubles={numbers(doubles[i])} "
+                  f"staggered={numbers(staggered[i])}",
+                  f"MVMC_CONTROL {label} {fields(controls[:, i])}"]
+    log = work / "run.log"
+    text = "\n".join(lines) + "\n"
+    log.write_text(text)
+
+    raw = dict(energy_per_site=energy / sites, double_occupancy=doubles / sites,
+               staggered_z2=staggered**2 / (4 * sites * sites))
+    options = ("ensemble", work, "--chains", chains, "--square", 2, "--series-tool", estimator)
+    for discard in (0, 2):
+        result = check(*options, "--controls", "--discard", discard)
+        assert result["seeds"] == list(range(31, 31 + chains)) == result["fit"]["seeds"]
+        assert result["fit"]["residual_dof"] == 1 and result["visits_per_chain"] == visits - discard
+        kept = controls[:, :, discard:].mean(axis=2).T
+        for name, column in zip(names, kept.T):
+            assert math.isclose(result["control_means"][name], column.mean(), abs_tol=1e-15)
+        for key, trace in raw.items():
+            values = trace[:, discard:].mean(axis=1)
+            assert math.isclose(result["observables"][key]["mean"], values.mean(), abs_tol=1e-15)
+            expected = []
+            for i in range(chains):
+                # An intercept and three slopes from the five other walkers.
+                others = np.arange(chains) != i
+                design = np.column_stack([np.ones(chains - 1), kept[others]])
+                slopes = np.linalg.lstsq(design, values[others], rcond=None)[0][1:]
+                expected.append(values[i] - slopes @ kept[i])
+                fitted = [result["fit"]["coefficients"][key][name][i] for name in names]
+                np.testing.assert_allclose(fitted, slopes, rtol=1e-9, atol=1e-12)
+            adjusted = result["adjusted"]["observables"][key]
+            assert math.isclose(adjusted["mean"], np.mean(expected), rel_tol=1e-9, abs_tol=1e-12)
+            assert not math.isclose(adjusted["mean"], values.mean(), abs_tol=1e-6)
+
+    # The records of a controlled run are not optional.
+    check(*options, fail=True)
+    walker = lines[1]
+    for old, new in ((walker, walker.replace("doubles=", "doubles=1")),
+                     (walker, walker.replace("energy=", "energy=1")), (walker + "\n", ""),
+                     ("\n".join(lines[1:1 + chains]) + "\n", ""), ("MVMC_CONTROL_MEAN", "MVMC_CONTROL_MEANS")):
+        assert old in text and old != new
+        log.write_text(text.replace(old, new, 1))
+        check(*options, "--controls", fail=True)
+
+
 def main(cli, estimator):
     from test_mvmc_ensemble import main as check_ensemble
     check_ensemble(estimator)
@@ -125,13 +203,15 @@ def main(cli, estimator):
         assert "reversal" not in result
         assert "reversal" in check("ensemble", root, "--chains", 2, "--square", 2,
                                    "--series-tool", estimator)
-        check(*ensemble, "--control-pilot", root, fail=True)
-        check(*ensemble, "--square", 2, "--control-pilot", root, fail=True)
+        # Controls need the square observables and the solver's control records.
+        check(*ensemble, "--controls", fail=True)
+        check(*ensemble, "--square", 2, "--controls", fail=True)
         observables = result["observables"]
         assert observables["energy_per_site"]["mean"] == -2.5
         assert observables["double_occupancy"]["mean"] == .25
         assert math.isclose(observables["staggered_z2"]["mean"], 5 / 48)
         check(*ensemble, "--square", 4, fail=True)
+        check_controls(check, root, params.read_text(), estimator)
         params.write_text(params.read_text().replace("NVMCCalMode 1", "NVMCCalMode 0")
                           + "NSROptItrStep 1\n")
         check(*ensemble, fail=True)

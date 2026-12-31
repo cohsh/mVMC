@@ -7,8 +7,11 @@ from time import perf_counter
 
 from campaign import (engine_files, environment, finish, match_conditions, require_solver_unset,
                       solver_command, timed)
-from control_variates import QUANTITIES, adjust_means, adjust_observables, pilot_dof
-from diagnose import chain_ensemble, fit_walker_controls, paired_walker_check, walker_quantities
+import numpy as np
+
+from control_variates import QUANTITIES, adjust_means, adjust_observables, cross_fit, fit_dof
+from diagnose import (chain_ensemble, paired_walker_check, replica_statistics, walker_means,
+                      walker_quantities)
 from ensemble import RHAT_LIMIT, reversal_test, split_rhat
 from environment import hardware, placement
 from metadata_schema import load_unique
@@ -30,8 +33,8 @@ def add_parser(actions):
         p.add_argument("--" + key, type=int, required=True)
     p.add_argument("--visits", type=int, nargs=2, required=True, metavar=("CONTROL", "MIXED"))
     p.add_argument("--targets", type=float, required=True, nargs=3, metavar=("ENERGY", "DOUBLE", "SPIN"))
-    p.add_argument("--control-pilot", type=int, nargs=2, metavar=("SEED", "VISITS"),
-                   help="Fit independent mixed-arm control variates and charge the pilot once per estimate")
+    p.add_argument("--controls", action="store_true",
+                   help="Adjust each mixed-arm walker with control variates fitted on the other walkers")
     p.add_argument("--validation-panel", type=int, nargs=2, metavar=("BLOCKS", "EXTRA"),
                    help="Untimed diagnostic with independent seed blocks and a later observation window")
     p.add_argument("--repeats", type=int, default=6)
@@ -55,22 +58,28 @@ def assess(stats, targets, elapsed):
                 quantities=costs, measured_seconds=None if reasons else elapsed)
 
 
-def _pilot_record(path, history, sites, start, replay):
-    # The journal binds the saved fit and cost to the pilot tree. A
-    # second solve could round differently even for identical traces.
+def _control_record(path, history, sites, replay):
+    # The journal binds the saved slopes and their cost to the trial tree. A
+    # second solve could round differently even for identical walker sums.
     if not replay:
-        fit = fit_walker_controls(history, sites)
-        checkpoint(path, dict(fit=fit, seconds=perf_counter() - start))
+        start = perf_counter()
+        seeds = history["seeds"]
+        means = walker_means(history, sites)
+        fit = cross_fit(means, seeds)
+        estimate = {}
+        for key, values in adjust_means(means, seeds, fit).items():
+            stats = replica_statistics(values.tolist(), seeds)
+            estimate[key] = dict(mean=stats["mean"], se=stats["se"])
+        checkpoint(path, dict(fit=fit, estimate=estimate, seconds=perf_counter() - start))
     saved = load_unique(path)
-    fit = saved["fit"]
-    require(fit["pilot_seeds"] == history["seeds"] and
-            fit["visits_per_chain"] == len(history["energy"][0]), "Changed pilot walkers")
-    return dict(fit=fit, fit_seconds=positive(saved["seconds"], "pilot processing"))
+    require(saved["fit"]["seeds"] == history["seeds"], "Changed walkers")
+    return dict(fit=saved["fit"], adjusted=saved["estimate"],
+                fit_seconds=positive(saved["seconds"], "control fit"))
 
 
-def _trial(args, template, build, arm, work, policy, replay, traced, *, pilot=False, traces=None):
+def _trial(args, template, build, arm, work, policy, replay, traced, *, traces=None):
     local = args.local_parts if arm == "candidate" else None
-    controls = local is not None and args.control_pilot is not None
+    controls = local is not None and args.controls
     env = dict(environment(policy, args.threads), MVMC_CHAINS=str(args.chains), MVMC_CHAIN_BACKEND="cuda")
     if local is not None:
         env["MVMC_CHAIN_LOCAL"] = str(local)
@@ -88,15 +97,15 @@ def _trial(args, template, build, arm, work, policy, replay, traced, *, pilot=Fa
                        policy, dict(complex_arithmetic=False), [])
     require(layout["threads_observed"] == layout["cores_used"] == args.threads,
             "Could not verify OpenMP placement")
-    start = perf_counter()
     history = chain_reports(work, args.chains, trace=traced, counters_only=not traced,
                             local_parts=local, square=args.size if traced or controls else None,
                             control=controls)
     step, = history["steps"]
     require(step["backend"] == "cuda", "GPU batch did not complete")
     result = dict(cost=cost, placement=dict(layout, gpu_assignment=[0], gpu_count=1), counters=step)
-    if pilot:
-        result.update(_pilot_record(work / "fit.json", history, args.size**2, start, replay))
+    if controls and not traced:
+        # A timed run yields its own estimate from the walker sums alone.
+        result.update(_control_record(work / "fit.json", history, args.size**2, replay))
     result["means"] = read_square(work, args.size)
     if traces is not None:
         traces.update(history)
@@ -113,28 +122,15 @@ def _inputs(directory, args, visits, seed):
     return input_files(directory)
 
 
-def pilot_settings(args):
-    if args.control_pilot is None:
-        return None
-    seed, visits = args.control_pilot
-    require(seed > 0 and abs(seed - args.seed) >= args.chains and
-            max(seed, args.seed) + args.chains <= 2**31,
-            "Use disjoint representable pilot and production seeds")
-    pilot_dof(args.chains, visits)
-    return dict(seed=seed, visits=visits)
-
-
-def panel_settings(args, pilot):
-    """Reserve nonoverlapping intervals for pilot and paired production seeds."""
+def panel_settings(args):
+    """Reserve one interval of seeds for each block of paired walkers."""
     if args.validation_panel is None:
         return None
     count, extra = args.validation_panel
-    require(pilot and count >= 2 and extra > 0 and min(args.visits) >= 16,
-            "Validation needs a pilot, at least two blocks and a positive warmup extension")
-    stride = abs(pilot["seed"] - args.seed) + args.chains
-    require(max(pilot["seed"], args.seed) + (count-1)*stride + args.chains <= 2**31,
-            "Seed range exhausted")
-    return dict(blocks=count, extra=extra, stride=stride)
+    require(args.controls and count >= 2 and extra > 0 and min(args.visits) >= 16,
+            "Validation needs controls, at least two blocks and a positive warmup extension")
+    require(args.seed + count*args.chains <= 2**31, "Seed range exhausted")
+    return dict(blocks=count, extra=extra, stride=args.chains)
 
 
 def panel_windows(extra):
@@ -142,22 +138,32 @@ def panel_windows(extra):
     return (("main", slice(None, -extra)), ("late", slice(extra, None)))
 
 
-def panel_values(history, sites, means, fit):
-    """Verify the ordinary density contractions before applying corrections."""
+def panel_values(history, sites, means, extra, controls):
+    """Cut both equal windows of one arm and adjust each one on its own.
+
+    Verify the ordinary density contractions first. Every window is an
+    estimate of its own, so fit its slopes on that window's walker means.
+    """
     raw = walker_quantities(history, sites)
     check_trace({q: float(v.mean()) for q, v in raw.items()}, means)
-    if fit is None:
-        return dict(base=raw)
-    return dict(raw=raw, candidate=adjust_observables(raw, history["controls"], history["seeds"], fit))
+    windows = panel_windows(extra)
+    cut = {key: {q: v[:, window] for q, v in raw.items()} for key, window in windows}
+    if not controls:
+        return dict(base=cut)
+    seeds = history["seeds"]
+    adjusted = {}
+    for key, window in windows:
+        series = {c: np.asarray(v, dtype=float)[:, window] for c, v in history["controls"].items()}
+        fit = cross_fit({k: v.mean(axis=1) for k, v in {**cut[key], **series}.items()}, seeds)
+        adjusted[key] = adjust_observables(cut[key], series, seeds, fit)
+    return dict(raw=cut, candidate=adjusted)
 
 
-def _window_means(values, extra):
+def _window_means(windows):
     """Keep the whole trajectory. Each estimate uses the same visit count."""
-    result, split = {}, {}
-    for key, window in panel_windows(extra):
-        result[key] = {k: v[:, window].mean(axis=1).tolist() for k, v in values.items()}
-        split[key] = {k: split_rhat(v[:, window]) for k, v in values.items()}
-    return result, split
+    return ({key: {k: v.mean(axis=1).tolist() for k, v in values.items()}
+             for key, values in windows.items()},
+            {key: {k: split_rhat(v) for k, v in values.items()} for key, values in windows.items()})
 
 
 def validate_panel(args, plan, builds, templates, out, journal):
@@ -167,33 +173,26 @@ def validate_panel(args, plan, builds, templates, out, journal):
     records, screens = [], []
     layout = None
     for index in range(panel["blocks"]):
-        start = index*panel["stride"]
-        seed = args.seed + start
-        pilot_seed = case["control_pilot"]["seed"] + start
-        block = dict(seed=seed, pilot_seed=pilot_seed)
-        order = ("pilot", *ARMS)
-        paths = [out / f"block-{index}-{k}" for k in order]
-        trial = dict(round=index, order=order, seed=seed, pilot_seed=pilot_seed)
+        seed = args.seed + index*panel["stride"]
+        block = dict(seed=seed)
+        paths = [out / f"block-{index}-{k}" for k in ARMS]
+        trial = dict(round=index, order=ARMS, seed=seed)
         replay = journal.begin(trial, paths)
         screen = {}
-        for key, path in zip(order, paths):
-            pilot = key == "pilot"
-            arm = "candidate" if pilot else key
+        for key, path in zip(ARMS, paths):
             template = templates[key]
-            first = pilot_seed if pilot else seed
-            update_modpara(template / "modpara.def", dict(RndSeed=first), require_existing=True)
+            update_modpara(template / "modpara.def", dict(RndSeed=seed), require_existing=True)
             history = {}
-            trial[key] = _trial(args, template, builds[arm], arm, path, plan["policy"],
-                                replay, True, pilot=pilot, traces=history)
+            trial[key] = _trial(args, template, builds[key], key, path, plan["policy"],
+                                replay, True, traces=history)
             if layout is None:
                 layout = trial[key]["placement"]
-            require(layout == trial[key]["placement"] and history["seeds"][0] == first,
+            require(layout == trial[key]["placement"] and history["seeds"][0] == seed,
                     "Unmatched validation block")
-            fit = trial["pilot"]["fit"] if key == "candidate" else None
-            values = panel_values(history, args.size**2, trial[key]["means"], fit)
-            if not pilot:
-                for name in values:
-                    block[name], screen[name] = _window_means(values[name], panel["extra"])
+            values = panel_values(history, args.size**2, trial[key]["means"], panel["extra"],
+                                  key == "candidate")
+            for name, windows in values.items():
+                block[name], screen[name] = _window_means(windows)
             del history, values
         trial.update(windows=block, split_rhat=screen)
         journal.commit(trial, paths)
@@ -234,8 +233,9 @@ def run(args):
             args.chains >= 4 and 0 <= args.local_parts < 16 and args.repeats >= 2,
             "Invalid chain parameters or insufficient replicas")
     require(os.environ.get("CUDA_VISIBLE_DEVICES") == "0", "Select device zero for both arms")
-    pilot = pilot_settings(args)
-    panel = panel_settings(args, pilot)
+    if args.controls:
+        fit_dof(args.chains)
+    panel = panel_settings(args)
     targets = dict(zip(QUANTITIES, args.targets))
     for value in targets.values():
         positive(value, "target SE")
@@ -260,9 +260,8 @@ def run(args):
         case = dict(size=args.size, seed=args.seed, chains=args.chains, threads=args.threads,
                     warmup=args.warmup, visits=dict(zip(ARMS, args.visits)), local_parts=args.local_parts,
                     targets=targets, files=files)
-        if pilot:
-            templates["pilot"] = Path(tmp) / "pilot"
-            case["control_pilot"] = dict(pilot, files=_inputs(templates["pilot"], args, **pilot))
+        if args.controls:
+            case["controls"] = "leave-one-walker-out"
         if panel:
             case["panel"] = panel
             policy.update(warmups=0, repeats=0)
@@ -276,14 +275,14 @@ def run(args):
         if panel:
             result = validate_panel(args, plan, builds, templates, out, journal)
         else:
-            scored, training = measure_budgets(args, plan, builds, templates, out, journal)
+            scored = measure_budgets(args, plan, builds, templates, out, journal)
         journal.finish()
         require(system == hardware() and desc == identify(), "Changed build or measurement environment")
         if not verify:
             finish(out, plan)
         if not panel:
             require(observer == _observer(builds["candidate"]), "Changed estimator during timing")
-            result = summarize(args, builds["candidate"], out, targets, scored, training)
+            result = summarize(args, builds["candidate"], out, targets, scored)
             require(observer == _observer(builds["candidate"]), "Changed estimator during analysis")
         path = out / ("panel.json" if panel else "precision.json")
         if path.exists():
@@ -295,38 +294,30 @@ def run(args):
 
 def measure_budgets(args, plan, builds, templates, out, journal):
     policy = plan["policy"]
-    pilot = args.control_pilot
     scored, anchors = [], {}
     layout = None
     # An additional current-binary replay provides the independent
     # density contraction and ordered diagnostics for both schedules.
     schedule = [*opportunities(plan), ("trace", ARMS)]
-    training = None
-    if pilot:
-        schedule.insert(0, ("pilot", ("candidate",)))
     for turn, order in schedule:
-        traced = turn in ("trace", "pilot")
+        traced = turn == "trace"
         paths = [out / f"{turn}-{k}" for k in order]
         pair = dict(round=turn, order=order)
         replay = journal.begin(pair, paths)
         for k, path in zip(order, paths):
             build = builds["candidate" if traced else k]
-            template = templates["pilot" if turn == "pilot" else k]
-            v = _trial(args, template, build, k, path, policy, replay, traced, pilot=turn == "pilot")
+            v = _trial(args, templates[k], build, k, path, policy, replay, traced)
             if layout is None:
                 layout = v["placement"]
-            if turn == "pilot":
-                training = v
             history = (v["counters"]["accepted"], v["counters"]["refreshes"], v["means"],
-                       v["counters"].get("control_means"))
-            key = "pilot" if turn == "pilot" else k
-            require(layout == v["placement"] and anchors.setdefault(key, history) == history,
+                       v["counters"].get("control_means"), v["counters"].get("walkers"))
+            require(layout == v["placement"] and anchors.setdefault(k, history) == history,
                     "Changed placement, counters or numerical results on replay")
             pair[k] = v
         journal.commit(pair, paths)
         if not traced and turn >= 0:
             scored.append(pair)
-    return scored, training
+    return scored
 
 
 def reversal_warning(test):
@@ -334,46 +325,52 @@ def reversal_warning(test):
     return test["p"] is not None and 2*test["p"] <= 0.0027
 
 
-def summarize(args, build, out, targets, pairs, training=None):
+def summarize(args, build, out, targets, pairs):
     require(len(pairs) == args.repeats, "Unexpected number of measured pairs")
     summaries, diagnostics = {}, {}
     reasons = []
     for k in ARMS:
-        pilot = training if k == "candidate" else None
-        overhead = pilot["cost"]["wall_seconds"] + pilot["fit_seconds"] if pilot else 0
-        pilot_rss = pilot["cost"]["max_rss_bytes"] if pilot else 0
-        wall = dispersion([p[k]["cost"]["wall_seconds"] + overhead for p in pairs])
-        memory = dispersion([max(p[k]["cost"]["max_rss_bytes"], pilot_rss) for p in pairs])
+        controls = k == "candidate" and args.controls
+        first = pairs[0][k]
+        # Every estimate pays for its own fit.
+        fits = [p[k]["fit_seconds"] if controls else 0 for p in pairs]
+        wall = dispersion([p[k]["cost"]["wall_seconds"] + fit for p, fit in zip(pairs, fits)])
+        memory = dispersion([p[k]["cost"]["max_rss_bytes"] for p in pairs])
+        if controls:
+            require(all(p[k]["fit"] == first["fit"] and p[k]["adjusted"] == first["adjusted"]
+                        for p in pairs), "Changed control fit between repeated measurements")
         work = out / f"trace-{k}"
         stats = chain_ensemble(work, args.chains, build / "tool/mvmc_series", square=args.size,
                                local_parts=args.local_parts if k == "candidate" else None,
-                               fit=pilot["fit"] if pilot else None)
-        check_trace({q: stats["observables"][q]["mean"] for q in QUANTITIES}, pairs[0][k]["means"])
+                               fit=first["fit"] if controls else None)
+        check_trace({q: stats["observables"][q]["mean"] for q in QUANTITIES}, first["means"])
         diagnostics[k] = stats
         # A single bin at constant spacing is time symmetric.
         reversal = reversal_test(stats)
         if reversal_warning(reversal):
             reasons.append(f"{k} coherent shift in the joint reversal test")
         measured = stats
-        if pilot:
-            require(stats["control_means"] == pairs[0][k]["counters"]["control_means"],
+        if controls:
+            require(stats["control_means"] == first["counters"]["control_means"],
                     "Changed control means between timing and replay")
             measured = stats["adjusted"]
             reasons.extend(f"Unadjusted {r}" for r in stats["reasons"])
             reasons.extend(stats["correction_check"]["reasons"])
             shift = paired_walker_check(diagnostics["base"], measured, "adjusted paired shift")
             reasons.extend(shift["reasons"])
-            corrected = adjust_means(pairs[0][k]["means"], stats["control_means"], stats["seeds"], pilot["fit"])
+            corrected = {q: first["adjusted"][q]["mean"] for q in QUANTITIES}
             require(all(abs(measured["observables"][q]["mean"] - corrected[q]) <=
                         protocol("v2")["absolute_tolerance"] for q in QUANTITIES),
                     "Adjusted traces differ from the corrected production output")
         assessment = assess(measured, targets, wall["median"])
-        summaries[k] = dict(time=wall, rss=memory, means=pairs[0][k]["means"],
+        summaries[k] = dict(time=wall, rss=memory, means=first["means"],
                             precision=assessment, reversal=reversal)
-        if pilot:
-            summaries[k].update(pilot_seconds=overhead, fit=pilot["fit"],
+        if controls:
+            summaries[k].update(fit_seconds=dispersion(fits),
                                 production_time=dispersion([p[k]["cost"]["wall_seconds"] for p in pairs]),
-                                adjusted_means=corrected, paired_check=shift)
+                                adjusted_means=corrected,
+                                adjusted_se={q: first["adjusted"][q]["se"] for q in QUANTITIES},
+                                paired_check=shift)
         reasons.extend(f"{k} {r}" for r in assessment["reasons"])
     shifts = paired_walker_check(diagnostics["base"], diagnostics["candidate"], "paired shift")
     reasons.extend(shifts["reasons"])
@@ -381,6 +378,6 @@ def summarize(args, build, out, targets, pairs, training=None):
     ratio = times[0]["median"] / times[1]["median"]
     return dict(status="inconclusive" if reasons else "reached", reasons=reasons,
                 arms=summaries, diagnostics=diagnostics, paired_check=shifts,
-                fixed_visits=training is None and args.visits[0] == args.visits[1],
+                fixed_visits=not args.controls and args.visits[0] == args.visits[1],
                 raw_elapsed_ratio=ratio, qualified_budget_ratio=None if reasons else ratio,
                 paired_timing=None if reasons else budget(*(t["values"] for t in times), .5, paired=True))

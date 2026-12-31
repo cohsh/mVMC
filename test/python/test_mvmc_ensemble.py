@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
 from ensemble import diagnose_ensemble, reversal_test
-from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, fit_controls
+from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, cross_fit
 from panel_statistics import assess_panel, split_warnings
 
 
@@ -27,7 +27,7 @@ def check_panel():
             return {window: {k: (walkers + offset + shift).tolist() for k in QUANTITIES}
                     for window, shift in (("main", 0), ("late", delta))}
 
-        blocks.append(dict(seed=1 + 16*i, pilot_seed=9 + 16*i, base=windows(0),
+        blocks.append(dict(seed=1 + 8*i, base=windows(0),
                            candidate=windows(delta), raw=windows(-delta)))
     screens = [{arm: {window: dict.fromkeys(QUANTITIES, 1.5)
                       for window in ("main", "late")} for arm in ("base", "raw", "candidate")}]
@@ -55,7 +55,8 @@ def check_panel():
     assert assess_panel(blocks[:2], targets)["status"] == "inconclusive"
     assert assess_panel(blocks, dict(targets, energy_per_site=.08))["status"] == "inconclusive"
 
-    for change in [dict(seed=2), dict(pilot_seed=8), dict(seed=16), dict(seed=True)]:
+    # The second block starts where the eight walkers of the first one end.
+    for change in [dict(seed=2), dict(seed=8), dict(seed=True), dict(pilot_seed=17)]:
         with np.testing.assert_raises(ValueError):
             assess_panel([blocks[0], dict(blocks[1], **change)], targets)
     # Constant paired changes and a reproducible late-window bias both veto
@@ -75,55 +76,124 @@ def check_panel():
 
 
 def check_controls():
-    # Orthogonal walker contrasts with a known residual orthogonal to the
-    # three design columns. The large within-walker fluctuations cancel only
-    # when each walker contributes one mean to the regression.
-    seeds = np.arange(11, 19)
-    signs = 2 * ((np.arange(8)[:, None] >> np.arange(3)) & 1) - 1
-    means = signs * [.25, 4, 2] + [2, -3, 1]
-    residual = signs[:, 0] * signs[:, 1]
+    # Eight walkers. Each fit on seven of them keeps three independent controls.
+    seeds = list(range(11, 19))
+    rng = np.random.default_rng(7)
+    x = rng.standard_normal((8, 3)) * [.25, 4, 2] + [2, -3, 1]
     slopes = np.array([[2., .5, 0.], [-1., 0., 1.], [0., .25, -3.]])
-    noise = np.tile([8., -8.], 8)
-    controls = {k: x[:, None] + noise for k, x in zip(CONTROLS, means.T)}
-    pilot = {k: np.repeat((y + residual + 7)[:, None], len(noise), axis=1)
-             for k, y in zip(QUANTITIES, (means @ slopes).T)}
-    fit = json.loads(json.dumps(fit_controls(pilot, controls, seeds), allow_nan=False))
-    assert fit["pilot_seeds"] == seeds.tolist() and fit["residual_dof"] == 4
-    assert fit["rank"] == 3 and math.isclose(fit["condition_number"], 1)
-    for k, column in zip(QUANTITIES, slopes.T):
-        np.testing.assert_allclose([fit["coefficients"][k][c] for c in CONTROLS],
-                                   column, atol=1e-12)
+    offsets = np.array([7., -2., .5])
 
-    # Independent production data have nonzero empirical control means.
-    fresh = [21, 22, 23, 24]
-    x = np.arange(4 * 16 * 3).reshape(4, 16, 3) / 16
-    baseline = np.arange(64).reshape(4, 16) / 32
-    new_controls = {k: x[:, :, j] for j, k in enumerate(CONTROLS)}
-    raw = {k: baseline + x @ slopes[:, j] for j, k in enumerate(QUANTITIES)}
-    adjusted = adjust_observables(raw, new_controls, fresh, json.loads(json.dumps(fit, sort_keys=True)))
+    def table(y):
+        return {**dict(zip(QUANTITIES, y.T)), **dict(zip(CONTROLS, x.T))}
+
+    def rows(fit, walker):
+        return [[fit["coefficients"][k][c][walker] for k in QUANTITIES] for c in CONTROLS]
+
+    # Every fit recovers an exact linear relation and leaves its offsets.
+    exact = table(offsets + x @ slopes)
+    fit = json.loads(json.dumps(cross_fit(exact, np.array(seeds)), allow_nan=False))
+    assert fit["seeds"] == seeds and fit["residual_dof"] == 3 and fit["condition_number"] >= 1
+    for i in range(8):
+        np.testing.assert_allclose(rows(fit, i), slopes, atol=1e-10)
+    for k, values in adjust_means(exact, seeds, fit).items():
+        np.testing.assert_allclose(values, offsets[QUANTITIES.index(k)], atol=1e-10)
+
+    # With residuals the slopes of a walker solve the normal equations of the others.
+    y = offsets + x @ slopes + rng.standard_normal((8, 3))
+    noisy = table(y)
+    fit = cross_fit(noisy, seeds)
+    for i in range(8):
+        keep = np.arange(8) != i
+        xc = x[keep] - x[keep].mean(axis=0)
+        expected = np.linalg.solve(xc.T @ xc, xc.T @ (y[keep] - y[keep].mean(axis=0)))
+        np.testing.assert_allclose(rows(fit, i), expected, rtol=1e-10, atol=1e-12)
+    adjusted = adjust_means(noisy, seeds, json.loads(json.dumps(fit, sort_keys=True)))
     assert tuple(adjusted) == QUANTITIES
-    summary = adjust_means({k: float(v.mean()) for k, v in raw.items()},
-                           {k: float(v.mean()) for k, v in new_controls.items()}, fresh, fit)
-    for k in QUANTITIES:
-        np.testing.assert_allclose(summary[k], adjusted[k].mean(), atol=1e-12)
-        np.testing.assert_allclose(adjusted[k], baseline, atol=1e-12)
-        assert not np.shares_memory(raw[k], adjusted[k])
-    for ids in ([11, 22, 23, 24], [21, 22, 23, 23]):
-        with np.testing.assert_raises(ValueError):
-            adjust_observables(raw, new_controls, ids, fit)
+    for j, k in enumerate(QUANTITIES):
+        own = np.array([np.asarray(rows(fit, i))[:, j] @ x[i] for i in range(8)])
+        np.testing.assert_allclose(adjusted[k], y[:, j] - own, atol=1e-12)
+    # The values of a walker never enter its own slopes.
+    moved = {k: v.copy() for k, v in noisy.items()}
+    for values in moved.values():
+        values[3] += 5
+    other = cross_fit(moved, seeds)
+    assert rows(other, 3) == rows(fit, 3)
+    assert all(not np.isclose(rows(other, i), rows(fit, i)).any() for i in range(8) if i != 3)
+
+    # A trace is adjusted at every visit with the slopes of its walker.
+    wiggle = rng.standard_normal((8, 6))
+    wiggle -= wiggle.mean(axis=1, keepdims=True)
+    traces = {k: v[:, None] + (j + 1) * wiggle for j, (k, v) in enumerate(noisy.items())}
+    raw = {k: traces[k] for k in QUANTITIES}
+    controls = {k: traces[k] for k in CONTROLS}
+    series = adjust_observables(raw, controls, seeds, fit)
+    for j, k in enumerate(QUANTITIES):
+        np.testing.assert_allclose(series[k].mean(axis=1), adjusted[k], atol=1e-12)
+        own = sum(b * controls[c][2] for b, c in zip(np.asarray(rows(fit, 2))[:, j], CONTROLS))
+        np.testing.assert_allclose(series[k][2], raw[k][2] - own, atol=1e-12)
+        assert not np.shares_memory(raw[k], series[k])
+
+    # The square of a skewed control has a true mean of one. Slopes fitted on
+    # all walkers follow each control mean and bias the adjusted mean. Slopes
+    # fitted on the other walkers do not. For Gaussian controls and residuals
+    # of unit variance, m walkers and p controls give each adjusted walker the
+    # variance 1 + p/(m - p - 3), and the walker scatter reports it.
+    rng = np.random.default_rng(23)
+    count, trials = 16, 400
+    ids = list(range(count))
+    crossed, shared, linear, reported = np.empty((4, trials))
+    for t in range(trials):
+        skewed = rng.exponential(size=(count, 3)) - 1
+        square = skewed[:, 0]**2
+        means = {**dict.fromkeys(QUANTITIES, square), **dict(zip(CONTROLS, skewed.T))}
+        crossed[t] = adjust_means(means, ids, cross_fit(means, ids))["energy_per_site"].mean()
+        centered = skewed - skewed.mean(axis=0)
+        common = np.linalg.lstsq(centered, square - square.mean(), rcond=None)[0]
+        shared[t] = square.mean() - skewed.mean(axis=0) @ common
+        normal = rng.standard_normal((count, 3))
+        response = 2 + normal @ [1., -2., .5] + rng.standard_normal(count)
+        means = {**dict.fromkeys(QUANTITIES, response), **dict(zip(CONTROLS, normal.T))}
+        walkers = adjust_means(means, ids, cross_fit(means, ids))["double_occupancy"]
+        linear[t], reported[t] = walkers.mean(), walkers.var(ddof=1) / count
+
+    def error(estimates):
+        return estimates.std(ddof=1) / math.sqrt(trials)
+
+    assert abs(crossed.mean() - 1) < 3 * error(crossed)
+    assert shared.mean() - 1 < -5 * error(shared)
+    assert abs(linear.mean() - 2) < 3 * error(linear)
+    variance = (1 + 3 / (count - 6)) / count
+    assert abs(reported.mean() / variance - 1) < .05
+    assert abs(reported.mean() / linear.var(ddof=1) - 1) < .15
+
+    # One fit needs six walkers and three independent controls in every subset.
     with np.testing.assert_raises(ValueError):
-        adjust_observables(raw, new_controls, fresh, dict(fit, rank=2))
-    for invalid in [controls["charge"], np.full((8, 16), np.nan),
-                    np.ones((8, 16)), np.ones((8, 15)), controls["spin"].astype(complex)]:
+        cross_fit({k: v[:5] for k, v in noisy.items()}, seeds[:5])
+    assert cross_fit({k: v[:6] for k, v in noisy.items()}, seeds[:6])["residual_dof"] == 1
+    lone = np.zeros(8)
+    lone[0] = 1
+    for invalid in [noisy["charge"], 2 * noisy["charge"] - noisy["kinetic"], np.ones(8), lone,
+                    np.full(8, np.nan), noisy["spin"].astype(complex), noisy["spin"][:7],
+                    np.tile(noisy["spin"], (2, 1)).T]:
         with np.testing.assert_raises(ValueError):
-            fit_controls(pilot, dict(controls, spin=invalid), seeds)
-    for walkers, visits in [(4, 16), (8, 8)]:
+            cross_fit(dict(noisy, spin=invalid), seeds)
+    for bad in [{k: v for k, v in noisy.items() if k != "spin"}, dict(noisy, other=noisy["spin"])]:
         with np.testing.assert_raises(ValueError):
-            fit_controls({k: v[:walkers, :visits] for k, v in pilot.items()},
-                         {k: v[:walkers, :visits] for k, v in controls.items()}, seeds[:walkers])
-    fit["coefficients"]["energy_per_site"]["spin"] = float("inf")
+            cross_fit(bad, seeds)
+    for ids in (seeds[::-1], [21, *seeds[1:]], [seeds[1], *seeds[1:]]):
+        with np.testing.assert_raises(ValueError):
+            adjust_means(noisy, ids, fit)
+    for change in [dict(residual_dof=4), dict(condition_number=.5), dict(condition_number=1e9),
+                   dict(condition_number=None), dict(coefficients={})]:
+        with np.testing.assert_raises(ValueError):
+            adjust_means(noisy, seeds, dict(fit, **change))
+    for slopes in [1., [1.] * 7, [1.] * 7 + [float("inf")], [1.] * 7 + [True], np.ones(8)]:
+        broken = json.loads(json.dumps(fit))
+        broken["coefficients"]["energy_per_site"]["spin"] = slopes
+        with np.testing.assert_raises(ValueError):
+            adjust_observables(raw, controls, seeds, broken)
     with np.testing.assert_raises(ValueError):
-        adjust_observables(raw, new_controls, fresh, fit)
+        adjust_observables(raw, dict(controls, spin=controls["spin"][:, :5]), seeds, fit)
 
 
 def check_reversals():

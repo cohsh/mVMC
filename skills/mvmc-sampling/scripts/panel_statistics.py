@@ -5,12 +5,11 @@ from numbers import Real
 
 import numpy as np
 
-from control_variates import CONTROLS, QUANTITIES
+from control_variates import QUANTITIES, fit_dof
 from diagnose import replica_statistics
 from ensemble import walker_seeds
 
 
-MIN_WALKERS = len(CONTROLS) + 2
 MIN_BLOCKS = 32
 _GUARD = 4
 _ARMS = ("base", "candidate", "raw")
@@ -55,7 +54,7 @@ def _validate(blocks, targets):
                 or not math.isfinite(value) or value <= 0):
             raise ValueError("Expected a positive finite target per quantity")
     for block in blocks:
-        _keys(block, ("seed", "pilot_seed", *_ARMS))
+        _keys(block, ("seed", *_ARMS))
         for arm in _ARMS:
             _keys(block[arm], _WINDOWS)
             for window in _WINDOWS:
@@ -63,13 +62,15 @@ def _validate(blocks, targets):
     if not blocks:
         return 0
     first = np.asarray(blocks[0]["base"]["main"][QUANTITIES[0]])
-    if first.ndim != 1 or first.size < MIN_WALKERS:
-        raise ValueError(f"Expected at least {MIN_WALKERS} walkers per block")
+    if first.ndim != 1:
+        raise ValueError("Expected one mean per walker")
+    # The candidate means come from slopes fitted across the walkers of a block.
+    fit_dof(first.size)
     count = first.size
-    starts = sorted(walker_seeds(b[k] for b in blocks for k in ("seed", "pilot_seed")))
+    starts = sorted(walker_seeds(b["seed"] for b in blocks))
     if (starts[0] <= 0 or starts[-1] + count > 2**31
             or any(b - a < count for a, b in zip(starts, starts[1:]))):
-        raise ValueError("Overlapping or invalid pilot and production seed ranges")
+        raise ValueError("Overlapping or invalid seed ranges")
     return count
 
 
@@ -127,7 +128,7 @@ def _quantity(blocks, seeds, count, name, target):
 
 
 def assess_panel(blocks, targets):
-    """Check one fixed state using independent production and pilot blocks.
+    """Check one fixed state using independent blocks of paired walkers.
 
     The four-SE guards are descriptive normal approximations. This panel
     cannot certify a speedup or clear warnings on individual trajectories.

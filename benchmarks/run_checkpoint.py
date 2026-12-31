@@ -71,40 +71,6 @@ def tree_digest(directory, roots=None):
     return digest(files)
 
 
-def verified_pilot(path, trial, key, seeds):
-    """Bind the original slopes to the pilot tree and its journal entry."""
-    require(tree_digest(path) == trial["artifacts"][key], "Changed pilot artifacts")
-    saved = load_unique(path / "fit.json")
-    arm = trial[key]
-    fit = saved["fit"]
-    require(fit == arm["fit"] and saved["seconds"] == arm["fit_seconds"] and
-            fit["pilot_seeds"] == list(seeds) and
-            fit["visits_per_chain"] * len(seeds) == arm["counters"]["samples"],
-            "Mismatched archived pilot coefficients")
-    return fit
-
-
-def archived_pilot(path, seeds):
-    """Use frozen coefficients on replay even when a new LAPACK rounds differently."""
-    from results import recorded_pairs, recorded_plan
-    root = path.parent
-    if not (root / "plan.json").exists() and not (path / "fit.json").exists():
-        return None
-    plan = recorded_plan(root)
-    require(plan["suite"] in ("chain-precision", "chain-panel"), "Not a walker study")
-    for trial in recorded_pairs(root):
-        if plan["suite"] == "chain-precision":
-            key = "candidate"
-            if trial["round"] != "pilot" or path.name != "pilot-candidate":
-                continue
-        else:
-            key = "pilot"
-            if path.name != f"block-{trial['round']}-pilot":
-                continue
-        return verified_pilot(path, trial, key, seeds)
-    raise ValueError("Pilot absent from the completed journal")
-
-
 class Journal:
     """Replay a strict prefix, then append only complete paired measurements."""
 

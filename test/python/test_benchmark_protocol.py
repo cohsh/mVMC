@@ -354,52 +354,84 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["wall_ratio"], 2)
 
     def test_validation_panel_inputs(self):
-        from chain_precision import panel_settings, _window_means
-        args = SimpleNamespace(seed=292, chains=8, visits=[32, 16], validation_panel=(4, 2))
-        pilot = dict(seed=300)
-        plan = panel_settings(args, pilot)
-        self.assertEqual(plan, dict(blocks=4, extra=2, stride=16))
-        with self.assertRaises(ValueError):
-            panel_settings(args, None)
-        with self.assertRaises(ValueError):
-            panel_settings(args, dict(seed=2**31-8))
+        from chain_precision import QUANTITIES, panel_settings, panel_values, _window_means
+        from control_variates import CONTROLS, adjust_observables, cross_fit
+        args = SimpleNamespace(seed=292, chains=8, visits=[32, 16], validation_panel=(4, 2), controls=True)
+        self.assertEqual(panel_settings(args), dict(blocks=4, extra=2, stride=8))
+        for change in (dict(controls=False), dict(seed=2**31-31), dict(validation_panel=(1, 2)),
+                       dict(validation_panel=(4, 0)), dict(visits=[32, 15])):
+            with self.assertRaises(ValueError):
+                panel_settings(SimpleNamespace(**dict(vars(args), **change)))
+        self.assertIsNone(panel_settings(SimpleNamespace(**dict(vars(args), validation_panel=None))))
         values = np.arange(8*18.).reshape(8, 18)
-        means, ratios = _window_means(dict(value=values), 2)
+        means, ratios = _window_means(dict(main=dict(value=values[:, :-2]), late=dict(value=values[:, 2:])))
         np.testing.assert_equal(means["main"]["value"], values[:, :-2].mean(axis=1))
         np.testing.assert_equal(means["late"]["value"], values[:, 2:].mean(axis=1))
         self.assertEqual(ratios["late"], ratios["main"])
 
-    def test_pilot_resume_without_refitting(self):
-        from chain_precision import _observer, _pilot_record
+        # Eight walkers, eighteen visits and four sites. Each window is
+        # adjusted with slopes fitted on its own walker means.
+        rng = np.random.default_rng(5)
+        controls = {c: rng.standard_normal((8, 18)) for c in CONTROLS}
+        energy = 4 * (rng.standard_normal((8, 18)) + controls["kinetic"])
+        history = dict(seeds=list(range(292, 300)), energy=energy.tolist(), controls=controls,
+                       double_occupancy=(.25 + .125 * controls["charge"]).tolist(),
+                       staggered_z2=rng.random((8, 18)).tolist())
+        raw = dict(energy_per_site=energy / 4, double_occupancy=np.asarray(history["double_occupancy"]),
+                   staggered_z2=np.asarray(history["staggered_z2"]))
+        totals = {q: float(v.mean()) for q, v in raw.items()}
+        plain = panel_values(history, 4, totals, 2, False)
+        self.assertEqual(set(plain), {"base"})
+        np.testing.assert_equal(plain["base"]["late"]["staggered_z2"], raw["staggered_z2"][:, 2:])
+        both = panel_values(history, 4, totals, 2, True)
+        self.assertEqual(set(both), {"raw", "candidate"})
+        np.testing.assert_equal(both["raw"]["main"]["energy_per_site"], raw["energy_per_site"][:, :-2])
+        for label, window in (("main", slice(None, -2)), ("late", slice(2, None))):
+            cut = {k: v[:, window] for k, v in {**raw, **controls}.items()}
+            fit = cross_fit({k: v.mean(axis=1) for k, v in cut.items()}, history["seeds"])
+            expected = adjust_observables({q: cut[q] for q in QUANTITIES}, {c: cut[c] for c in CONTROLS},
+                                          history["seeds"], fit)
+            for q in QUANTITIES:
+                np.testing.assert_equal(both["candidate"][label][q], expected[q])
+            # The exact double occupancy relation leaves no walker scatter.
+            np.testing.assert_allclose(both["candidate"][label]["double_occupancy"], .25, atol=1e-12)
+        self.assertFalse(np.array_equal(both["candidate"]["main"]["energy_per_site"][:, 2:],
+                                        both["candidate"]["late"]["energy_per_site"][:, :-2]))
+        with self.assertRaises(ValueError):
+            panel_values(history, 4, dict(totals, energy_per_site=totals["energy_per_site"] + 1), 2, True)
+
+    def test_control_fit_resume_without_refitting(self):
+        from chain_precision import QUANTITIES, _control_record, _observer
+        from control_variates import CONTROLS, adjust_means, cross_fit
+        from diagnose import walker_means
         work = self.workspace()
         with self.assertRaises(ValueError):
             _observer(work)
         path = work / "fit.json"
-        history = dict(seeds=[31, 32], energy=[[1.0, 2.0], [2.0, 3.0]])
-        fit = dict(pilot_seeds=[31, 32], visits_per_chain=2)
-        save(path, dict(fit=fit, seconds=.25))
-        with patch("chain_precision.fit_walker_controls", side_effect=AssertionError):
-            self.assertEqual(_pilot_record(path, history, 4, 0., True), dict(fit=fit, fit_seconds=.25))
+        rng = np.random.default_rng(3)
+        seeds = list(range(31, 39))
+        sums = dict(visits=16, doubles=rng.integers(0, 32, 8).tolist(),
+                    staggered2=(4 * rng.integers(0, 64, 8)).tolist(),
+                    **{key: rng.standard_normal(8).tolist() for key in ("energy", *CONTROLS)})
+        history = dict(seeds=seeds, walkers=sums)
+        first = _control_record(path, history, 4, False)
+        means = walker_means(history, 4)
+        self.assertEqual(means["double_occupancy"].tolist(), [d / 64 for d in sums["doubles"]])
+        self.assertEqual(means["staggered_z2"].tolist(), [m / 1024 for m in sums["staggered2"]])
+        self.assertEqual(means["energy_per_site"].tolist(), [e / 64 for e in sums["energy"]])
+        self.assertEqual(means["spin"].tolist(), [c / 16 for c in sums["spin"]])
+        fit = cross_fit(means, seeds)
+        self.assertEqual(first["fit"], fit)
+        adjusted = adjust_means(means, seeds, fit)
+        for q in QUANTITIES:
+            self.assertAlmostEqual(first["adjusted"][q]["mean"], adjusted[q].mean(), places=14)
+            self.assertAlmostEqual(first["adjusted"][q]["se"], adjusted[q].std(ddof=1) / 8**.5, places=14)
+        self.assertGreater(first["fit_seconds"], 0)
+        # A replay keeps the recorded slopes and cost.
+        with patch("chain_precision.cross_fit", side_effect=AssertionError):
+            self.assertEqual(_control_record(path, history, 4, True), first)
             with self.assertRaises(ValueError):
-                _pilot_record(path, dict(history, seeds=[21, 22]), 4, 0., True)
-
-    def test_frozen_control_coefficients(self):
-        from run_checkpoint import tree_digest, verified_pilot
-        work = self.workspace()
-        fit = dict(pilot_seeds=[11, 12], visits_per_chain=16)
-        save(work / "fit.json", dict(fit=fit, seconds=.25))
-        item = dict(fit=fit, fit_seconds=.25, counters=dict(samples=32))
-        trial = dict(pilot=item, artifacts=dict(pilot=tree_digest(work)))
-        self.assertEqual(verified_pilot(work, trial, "pilot", [11, 12]), fit)
-        with self.assertRaises(ValueError):
-            verified_pilot(work, trial, "pilot", [12, 11])
-        item["fit_seconds"] += 1
-        with self.assertRaises(ValueError):
-            verified_pilot(work, trial, "pilot", [11, 12])
-        item["fit_seconds"] = .25
-        (work / "run.log").write_text("changed")
-        with self.assertRaises(ValueError):
-            verified_pilot(work, trial, "pilot", [11, 12])
+                _control_record(path, dict(history, seeds=list(range(21, 29))), 4, True)
 
     def test_panel_warning_overlap(self):
         from panel_diagnostics import _counts
@@ -407,40 +439,55 @@ class Protocol(BenchmarkCase):
                    dict(flags=dict(raw=dict(main=dict(spin=[4]), late=dict(spin=[]))))]
         self.assertEqual(_counts(records, "raw", "spin"), dict(main=3, late=2, both=1))
 
-    def test_control_pilot_charge(self):
-        from chain_precision import QUANTITIES, pilot_settings, summarize
-        args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, control_pilot=(192, 16),
+    def test_control_fit_charge(self):
+        from chain_precision import QUANTITIES, summarize
+        args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, controls=True,
                                size=4, local_parts=8, repeats=2)
-        self.assertEqual(pilot_settings(args), dict(seed=192, visits=16))
-        for seed, visits in [(193, 16), (207, 16), (212, 15), (2**31-7, 16)]:
-            with self.assertRaises(ValueError):
-                pilot_settings(SimpleNamespace(**dict(vars(args), control_pilot=(seed, visits))))
         targets = dict.fromkeys(QUANTITIES, .1)
         stats = dict(seeds=list(range(200, 208)), reasons=[], observables={
             q: dict(mean=0., per_chain=[dict(mean=0., seed=s, late_minus_early=0.) for s in range(200, 208)],
                     se=.08, within_chain_se=.07)
             for q in QUANTITIES})
-        training = dict(cost=dict(wall_seconds=1., max_rss_bytes=50), fit_seconds=.5, fit=dict(rank=3))
         means = dict.fromkeys(QUANTITIES, 0.)
         controls = dict(kinetic=0., charge=0., spin=0.)
-        mixed = dict(stats, adjusted=deepcopy(stats), control_means=controls,
+        fit = dict(seeds=stats["seeds"])
+        mixed = dict(stats, adjusted=deepcopy(stats), control_means=controls, fit=fit,
                      correction_check=dict(reasons=[]))
         trial = dict(means=means, counters=dict(control_means=controls))
-        pair = {k: dict(trial, cost=dict(wall_seconds=w, max_rss_bytes=40))
-                for k, w in (("base", 8.), ("candidate", 2.))}
+        estimate = {q: dict(mean=0., se=.08) for q in QUANTITIES}
+        # Each repeated estimate pays for its own fit.
+        pairs = [dict(base=dict(trial, cost=dict(wall_seconds=8., max_rss_bytes=40)),
+                      candidate=dict(trial, cost=dict(wall_seconds=2., max_rss_bytes=50),
+                                     fit=fit, adjusted=estimate, fit_seconds=cost))
+                 for cost in (.5, 1.5)]
 
-        def replay():
-            with patch("chain_precision.chain_ensemble", side_effect=[stats, mixed]), \
-                    patch("chain_precision.adjust_means", return_value=means):
-                return summarize(args, Path("."), Path("."), targets, [pair]*2, training)
+        def replay(pairs=pairs):
+            with patch("chain_precision.chain_ensemble", side_effect=[stats, mixed]) as ensemble:
+                result = summarize(args, Path("."), Path("."), targets, pairs)
+            self.assertIsNone(ensemble.call_args_list[0].kwargs["fit"])
+            self.assertIs(ensemble.call_args_list[1].kwargs["fit"], fit)
+            return result
         result = replay()
         self.assertFalse(result["fixed_visits"])
-        self.assertEqual(result["qualified_budget_ratio"], 8 / 3.5)
+        self.assertEqual(result["arms"]["candidate"]["time"]["values"], [2.5, 3.5])
+        self.assertEqual(result["qualified_budget_ratio"], 8 / 3)
         self.assertEqual(result["arms"]["candidate"]["rss"]["median"], 50)
+        self.assertEqual(result["arms"]["candidate"]["production_time"]["median"], 2)
+        self.assertEqual(result["arms"]["candidate"]["fit_seconds"]["median"], 1)
+        self.assertEqual(result["arms"]["candidate"]["adjusted_se"], dict.fromkeys(QUANTITIES, .08))
+        self.assertNotIn("fit_seconds", result["arms"]["base"])
         for record in (mixed, mixed["adjusted"], mixed["correction_check"]):
             record["reasons"] = ["drift"]
             self.assertIsNone(replay()["qualified_budget_ratio"])
             record["reasons"] = []
+        # The traced replay and every repeat must describe the same estimate.
+        for key, value in (("fit", dict(seeds=[1])), ("adjusted", {q: dict(mean=1., se=.08) for q in QUANTITIES})):
+            changed = [pairs[0], dict(pairs[1], candidate=dict(pairs[1]["candidate"], **{key: value}))]
+            with self.assertRaises(ValueError):
+                replay(changed)
+        shifted = {q: dict(mean=1., se=.08) for q in QUANTITIES}
+        with self.assertRaises(ValueError):
+            replay([dict(p, candidate=dict(p["candidate"], adjusted=shifted)) for p in pairs])
         mixed["control_means"] = dict(controls, charge=1.)
         with self.assertRaises(ValueError):
             replay()

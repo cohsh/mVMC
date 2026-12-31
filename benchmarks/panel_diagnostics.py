@@ -4,7 +4,7 @@ from itertools import repeat
 
 import numpy as np
 
-from chain_precision import panel_report, panel_values, panel_windows, reversal_warning
+from chain_precision import panel_report, panel_values, reversal_warning
 from control_variates import QUANTITIES
 from diagnose import SIGNIFICANCE, familywise
 from ensemble import calibrated_tests, diagnose_ensemble, reversal_test
@@ -12,7 +12,7 @@ from metadata_schema import load_unique
 from provenance import check_toolkit, digest, protocol, require
 from regression import chain_reports, sha256_file
 from results import ARMS, recorded_pairs, recorded_plan
-from run_checkpoint import checkpoint, tree_digest, verified_pilot
+from run_checkpoint import checkpoint, tree_digest
 
 
 def _audit_block(item, root, case, tool, out):
@@ -20,16 +20,14 @@ def _audit_block(item, root, case, tool, out):
     panel = case["panel"]
     offset = index * panel["stride"]
     block = trial["windows"]
-    require(trial["round"] == index and trial["order"] == ["pilot", *ARMS] and
+    require(trial["round"] == index and trial["order"] == list(ARMS) and
             trial["seed"] == block["seed"] == case["seed"] + offset and
-            trial["pilot_seed"] == block["pilot_seed"] == case["control_pilot"]["seed"] + offset,
-            "Unexpected validation block or seeds")
+            case.get("controls") == "leave-one-walker-out",
+            "Unexpected validation block, seeds or estimator")
     paths = {key: root / f"block-{index}-{key}" for key in trial["order"]}
     for key in ARMS:
         require(tree_digest(paths[key]) == trial["artifacts"][key], "Changed validation artifacts")
     count = case["chains"]
-    fit = verified_pilot(paths["pilot"], trial, "pilot",
-                         range(block["pilot_seed"], block["pilot_seed"] + count))
     stats, flags = {}, {}
     atol = protocol("v2")["absolute_tolerance"]
     for key in ARMS:
@@ -40,11 +38,10 @@ def _audit_block(item, root, case, tool, out):
         require(seeds == list(range(block["seed"], block["seed"] + count)) and
                 r["steps"] == [trial[key]["counters"]] and r["steps"][0]["backend"] == "cuda",
                 "Unexpected walker identities or counters")
-        arms = panel_values(r, case["size"]**2, trial[key]["means"], fit if mixed else None)
-        for arm, data in arms.items():
+        arms = panel_values(r, case["size"]**2, trial[key]["means"], panel["extra"], mixed)
+        for arm, windows in arms.items():
             stats[arm], flags[arm] = {}, {}
-            for label, window in panel_windows(panel["extra"]):
-                sample = {q: a[:, window] for q, a in data.items()}
+            for label, sample in windows.items():
                 report = diagnose_ensemble(sample, seeds, tool)
                 require(report["visits_per_chain"] == case["visits"][key],
                         "Changed validation budget")
@@ -55,7 +52,7 @@ def _audit_block(item, root, case, tool, out):
                             "Ordered walker means disagree with validation panel")
                     flags[arm][label][q] = row["diagnostic"]["drift_seeds"]
                 stats[arm][label] = report
-        del r, arms, sample, data
+        del r, arms, windows, sample
     tests = {}
     for arm in ARMS:
         for label, report in stats[arm].items():
