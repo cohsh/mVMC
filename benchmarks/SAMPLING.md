@@ -13,13 +13,11 @@ still applies, even when a separate diagnostic finds no coherent drift.
 
 ## Conditional hopping controls
 
-For a fixed square state, append `--control-pilot SEED VISITS` to
-`chain-precision` to fit the mixed estimator on independent walkers.
-For example, use `--control-pilot 9302000 256` with production seed
-9300000 and 144 walkers. The pilot uses the same number of walkers, the candidate schedule,
-wave function, warmup and density requests. The solver requires
-reciprocal off-diagonal transfers with equal multiplicities for each
-sign and unit hopping magnitude. This includes real boundary signs.
+For a fixed square state, append `--controls` to `chain-precision` to
+adjust the mixed estimator with conditional hopping controls. No
+separate run is needed. The solver requires reciprocal off-diagonal
+transfers with equal multiplicities for each sign and unit hopping
+magnitude. This includes real boundary signs.
 
 Suppose a transfer connects configurations $x$ and $y$ with real
 wave function ratio $r=\Psi(y)/\Psi(x)$. Conditional on the unordered
@@ -34,32 +32,41 @@ direct evaluations. It sums changes over the fixed transfer list for
 the kinetic term, double occupancy and squared longitudinal order.
 There is no normalization by the number of available moves.
 
-The [fit](../skills/mvmc-sampling/scripts/control_variates.py) uses
-one mean per independent pilot walker. It centers and scales the
-regression columns, checks the rank and freezes the slopes. Each
-production estimate subtracts the corresponding linear combination
-of **uncentered** controls. The zero expectations hold in equilibrium.
-A fitted coefficient can increase the variance on new data. Compare
-the adjusted and ordinary records on the same visits and keep their
-paired shifts. The adjustment does not change the transition kernel
-or establish thermalization.
+With controls the solver reports one line per walker. It holds the
+sums of the energy, the double occupancy count, the squared order and
+the three controls over the visits of that walker. The
+[fit](../skills/mvmc-sampling/scripts/control_variates.py) uses one
+mean per walker. For each walker it regresses the means of the
+**other** walkers on their control means with an intercept, after
+centering and scaling the columns and checking the rank. It then
+subtracts these slopes times the walker's own **uncentered** control
+means. The slopes of a walker are independent of its own visits. For
+independent walkers and controls of zero expectation the adjusted mean
+is therefore unbiased at any number of walkers. Slopes fitted once on
+all walkers would follow each control mean and bias the result at
+order 1/walkers. The scatter of the adjusted walker means estimates
+the SE and includes the uncertainty of the slopes. For Gaussian walker
+means, $m$ walkers and $p$ controls this adds a fraction $p/(m-p-3)$
+to the variance, about 2% for 144 walkers. At least six walkers are
+required. The zero expectations hold in equilibrium. Compare the
+adjusted and ordinary records on the same visits and keep their paired
+shifts. The adjustment does not change the transition kernel or
+establish thermalization.
 
-The candidate total includes a single pilot solver run and the time
-to read its walker records and fit the slopes. The same pilot cost is
-charged to each timing comparison, without treating the repetitions
-as additional fits. On replay, the journal binds the original slopes
-to the archived pilot instead of relying on a second least-squares
-solve to round identically. The reported RSS is the larger solver peak and
-excludes the separate Python analysis process. The ordinary Green
-function outputs remain available. The production run returns three
-extra control means. A separate replay verifies the adjusted result
-from individual visits. Unresolved mixing in the raw or adjusted
-walkers, or a large paired correction, blocks a qualified comparison.
+Every timed candidate run is charged the time to read its walker sums
+and fit its slopes. A separate replay with traces checks each walker
+sum and control mean in every digit and reuses the recorded slopes
+instead of relying on a second least-squares solve to round
+identically. The reported RSS is the solver peak and excludes the
+separate Python analysis process. The ordinary Green function outputs
+remain available. Unresolved mixing in the raw or adjusted walkers, or
+a large paired correction, blocks a qualified comparison.
 
-A separate 16 × 16 check used the
-[conditional estimator](https://github.com/cohsh/mVMC/tree/f33e50bdc3824f568e70335a3f820ffd2cd9a32a)
+A separate 16 × 16 check used an
+[earlier conditional estimator](https://github.com/cohsh/mVMC/tree/f33e50bdc3824f568e70335a3f820ffd2cd9a32a)
 on the first training state with 144 walkers, 12 local parts and 512
-warmup intervals. Pilot seed 9100000 and production seed 9110000 each
+warmup intervals. That revision fitted one set of slopes on separate
+pilot walkers. Pilot seed 9100000 and production seed 9110000 each
 used 1,024 visits per walker. The two columns below use exactly the
 same production draws. This diagnostic compares the scatter of walker
 means before and after adjustment. It gives no speed ratio.
@@ -95,7 +102,7 @@ exclude trapping, a single outlier or shifts of opposite signs.
 
 ## Independent precision and warmup validation
 
-Use `--validation-panel BLOCKS EXTRA` with `--control-pilot` to run a
+Use `--validation-panel BLOCKS EXTRA` with `--controls` to run a
 separate statistical experiment. No solver time from this mode qualifies
 a speed comparison. For example, for the first 16 × 16 frozen state,
 
@@ -104,19 +111,18 @@ CUDA_VISIBLE_DEVICES=0 python3 benchmarks/bench.py chain-precision frozen \
   --control-build control --build candidate --out validation \
   --size 16 --chains 144 --threads 48 --warmup 512 --seed 12000000 \
   --local-parts 6 --visits 16384 2304 --targets 0.000055 0.000100 0.000125 \
-  --control-pilot 12000856 256 --validation-panel 32 512
+  --controls --validation-panel 32 512
 ~~~
 
-Each block fits new coefficients with independent seeds. The two
-production schedules share the same seed range within a block.
-The next block advances both starting seeds by the distance between
-the two ranges' starts plus the number of walkers. Both executables
-must support the requested square traces. The main and late means use
-equal-length windows offset by `EXTRA` visits of the same chain. Only
-the first window estimates the original budget. The overlap is
-intentional for a paired warmup check. Never treat the two windows as
-independent measurements. The journal binds every complete block to
-its input, pilot, outputs and measured placement.
+The two schedules share the same seed range within a block. The next
+block advances the starting seed by the number of walkers. Both
+executables must support the requested square traces. The main and
+late means use equal-length windows offset by `EXTRA` visits of the
+same chain. Each window of the candidate fits its own slopes on its
+own walker means. Only the first window estimates the original budget.
+The overlap is intentional for a paired warmup check. Never treat the
+two windows as independent measurements. The journal binds every
+complete block to its input, outputs and measured placement.
 
 The [panel analysis](../skills/mvmc-sampling/scripts/panel_statistics.py)
 uses at least 32 independent blocks per state. Compare the sample
@@ -162,6 +168,9 @@ memory. The audit does not modify the measured directory or run decisions.
 These trials compare the [earlier GPU solver](https://github.com/cohsh/mVMC/tree/7960fbbc8d96be14e32ae75fcc1fb004244e2c44)
 and the [mixed sampler with conditional controls](https://github.com/cohsh/mVMC/tree/f0501cfc93b29e0b5189f82d320a054c780ec2cb)
 on 30 December 2026. Both support concurrent initialization repairs.
+The candidate revision predates the slopes fitted on the other
+walkers. It fitted one set of slopes on a separate pilot run with
+`--control-pilot SEED VISITS` and charged that run to the candidate.
 Use the [hardware, software and three training groups](CHAINS.md#measured-training-runs)
 of the 16 × 16 Hubbard experiment, with one NVIDIA GH200 120GB, 48 host
 threads, one OpenBLAS thread and 144 walkers. Each input is the frozen
@@ -174,7 +183,7 @@ candidate uses 6 local parts in 16 and keeps 2,304 visits after fitting
 on separate 256-visit walkers. Each pilot seed range starts 2,000 above
 the listed observation seed. The target SEs are 0.000055, 0.000100 and
 0.000125 for the energy per site, double occupancy and squared
-longitudinal order. For the first state, use
+longitudinal order. For the first state and the linked revisions, use
 
 ~~~sh
 CUDA_VISIBLE_DEVICES=0 python3 benchmarks/bench.py chain-precision frozen \

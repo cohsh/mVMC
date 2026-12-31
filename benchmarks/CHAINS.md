@@ -151,7 +151,7 @@ and cannot estimate its variational bias or establish SR convergence.
 
 For [conditional hopping controls, the independent validation panel
 and its trace audit](SAMPLING.md), see the fixed-state accuracy study.
-It also reports [timings with the pilot included](SAMPLING.md#timings-with-independent-pilot-fits).
+It also reports [timings of an earlier revision with a separate pilot](SAMPLING.md#timings-with-independent-pilot-fits).
 
 ### Paired sampler trials
 

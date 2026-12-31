@@ -93,10 +93,10 @@ The first two sizes are in standard deviations of a walker mean. The
 last is the resulting bias in standard errors of the ensemble mean.
 
 For [conditional hopping controls](../../benchmarks/SAMPLING.md#conditional-hopping-controls),
-use separate pilot and production runs with `MVMC_CHAIN_CONTROL=1`,
-`MVMC_CHAIN_TRACE=1` and the same `MVMC_CHAIN_SQUARE`. Add
-`--control-pilot PILOT_DIR` to the ensemble command. Match the frozen
-inputs and move schedule and use disjoint seed ranges. Check both
+run with `MVMC_CHAIN_CONTROL=1`, `MVMC_CHAIN_TRACE=1` and
+`MVMC_CHAIN_SQUARE`. Add `--controls` to the ensemble command. It
+adjusts each walker with slopes fitted on the other walkers and needs
+at least six. Check both
 `observables` and `adjusted.observables`, then `correction_check`.
 Keep a warning on either estimate. The joint `reversal` test retains
 correlations between observables. Its p-value addresses a common drift.

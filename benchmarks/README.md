@@ -401,8 +401,8 @@ numbers of chains in each CPU/GPU pair. Check the warmup cost, accepted
 moves and per-chain mixing before comparing different counts.
 
 For [precision at fixed measurement budgets](SAMPLING.md), use
-`chain-precision`. The optional `--control-pilot` fits independent
-control variates. Use `--validation-panel` separately for run-to-run
+`chain-precision`. The optional `--controls` adjusts each walker with
+control slopes fitted on the other walkers. Use `--validation-panel` separately for run-to-run
 scatter and warmup checks. Run `chain-audit` on the saved panel to
 inspect every ordered series without rerunning the GPU solver.
 
