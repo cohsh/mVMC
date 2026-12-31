@@ -56,19 +56,33 @@ static PAIR_TARGET inline PAIR_SCALAR PAIR_ARITH(pairMantissa)(PAIR_SCALAR z, lo
   return PAIR_SCALE(z,-shift);
 }
 
-/* The pivot sequence uses LAPACK's one-based row indices. */
-static PAIR_TARGET inline PAIR_SCALAR PAIR_ARITH(BFStablePf)(const PAIR_SCALAR *lu, const int *pivot, int block) {
-  PAIR_SCALAR value=((block&3)==2 || (block&3)==3) ? -1.0 : 1.0;
-  long long power=0;
-  for(int i=0;i<block;i++) {
-    if(pivot[i]!=i+1) value=-value;
-    const PAIR_SCALAR diag=PAIR_ARITH(pairMantissa)(lu[(size_t)i*block+i],&power);
-    value=PAIR_ARITH(pairMantissa)(value,&power)*diag;
-  }
+/* The Pfaffian of [0 F; -F^T 0] is the determinant of F times this sign.
+ * Multiply it by one pivot at a time and collect the scales separately. */
+static PAIR_TARGET inline double PAIR_ARITH(pairPfSign)(int block) {
+  return ((block&3)==2 || (block&3)==3) ? -1.0 : 1.0;
+}
+
+static PAIR_TARGET inline PAIR_SCALAR PAIR_ARITH(pairPfStep)(PAIR_SCALAR value, PAIR_SCALAR pivot,
+                                                             int interchanged, long long *power) {
+  if(interchanged) value=-value;
+  pivot=PAIR_ARITH(pairMantissa)(pivot,power);
+  return PAIR_ARITH(pairMantissa)(value,power)*pivot;
+}
+
+static PAIR_TARGET inline PAIR_SCALAR PAIR_ARITH(pairPfScale)(PAIR_SCALAR value, long long power) {
   if(!power || !PAIR_IS_FINITE(value) || value==0) return value;
   if(power>INT_MAX) return NAN;
   if(power<INT_MIN) return 0;
   return PAIR_SCALE(value,(int)power);
+}
+
+/* The pivot sequence uses LAPACK's one-based row indices. */
+static PAIR_TARGET inline PAIR_SCALAR PAIR_ARITH(BFStablePf)(const PAIR_SCALAR *lu, const int *pivot, int block) {
+  PAIR_SCALAR value=PAIR_ARITH(pairPfSign)(block);
+  long long power=0;
+  for(int i=0;i<block;i++)
+    value=PAIR_ARITH(pairPfStep)(value,lu[(size_t)i*block+i],pivot[i]!=i+1,&power);
+  return PAIR_ARITH(pairPfScale)(value,power);
 }
 
 /* Expand column-major F^-1 into the two opposite-spin blocks of
