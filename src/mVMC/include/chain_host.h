@@ -185,19 +185,48 @@ static void chainOperators(ChainModel *m) {
   if (m->rows && !m->orbitalSchedule) m->orbitalSchedule = chainOrbitalSchedule(m);
 }
 
+/* Every further chain starts like a separate solver invocation. */
+static void chainSeed(int c) {
+  init_gen_rand((uint32_t)RndSeed + c);
+  initializeRealSlater(NULL);
+}
+
+static void chainKeepStart(ChainModel *m, int c) {
+  for (int i = 0; i < Nsize; ++i)
+    m->occupied[(size_t)c*Nsize+i] = mvmc_occupied_orbital(i, Nsite, Ne, TmpEleIdx, NULL);
+  sfmtExport(m->streams + c);
+}
+
+/* Draw until a configuration has an amplitude. */
+static void chainSearchStart(ChainModel *m, int c, MPI_Comm comm) {
+  CanonicalProposal state = PartitionProjections(comm, 1);
+  StartCanonicalChain(&state);
+  FreeCanonicalBlocks(&state);
+  chainKeepStart(m, c);
+}
+
+/* The first draw has an amplitude in almost every chain. Factorize these
+ * draws together and leave only the others to the serial search, which
+ * repeats the draw. The usual input reader has already positioned the
+ * first stream. */
 static void initializeChains(ChainModel *m, MPI_Comm comm) {
-  for (int c = 0; c < m->count; ++c) {
-    /* The first stream is already positioned by the usual input reader. */
-    if (c) {
-      init_gen_rand((uint32_t)RndSeed + c);
-      initializeRealSlater(NULL);
-    }
-    CanonicalProposal state = PartitionProjections(comm, 1);
-    StartCanonicalChain(&state);
-    FreeCanonicalBlocks(&state);
-    for (int i = 0; i < Nsize; ++i)
-      m->occupied[(size_t)c*Nsize+i] = mvmc_occupied_orbital(i, Nsite, Ne, TmpEleIdx, NULL);
-    sfmtExport(m->streams + c);
+  chainSearchStart(m, 0, comm);
+  for (int c = 1; c < m->count; ++c) {
+    chainSeed(c);
+    DrawInitialConfiguration(TmpEleIdx, TmpEleCfg, TmpEleNum, TmpEleProjCnt);
+    chainKeepStart(m, c);
+  }
+#pragma omp parallel for schedule(dynamic)
+  for (int c = 1; c < m->count; ++c) {
+    const size_t offset = (size_t)c*m->n;
+    double pf, *inverse = chainFullInverse(m, m->occupied + offset, m->order + offset, &pf);
+    m->result[c].complete = inverse != NULL;
+    free(inverse);
+  }
+  for (int c = 1; c < m->count; ++c) {
+    if (m->result[c].complete) continue;
+    chainSeed(c);
+    chainSearchStart(m, c, comm);
   }
 }
 

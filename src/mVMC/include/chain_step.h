@@ -595,18 +595,27 @@ static int chainAssemble(const ChainModel *m, const int *occupied, const double 
   return valid;
 }
 
-/* Retry a declined configuration using the original full skew
- * factorization, with private buffers for this OpenMP worker. */
-static int chainFullRebuild(const ChainModel *m, const int *occupied, ChainTableau *t, int *slots,
-                            int *pivots, double *pf) {
+/* Invert the complete skew matrix of one configuration in private buffers.
+ * A singular state returns nothing. The caller releases the inverse. */
+static double *chainFullInverse(const ChainModel *m, const int *occupied, int *pivots, double *pf) {
   const size_t square = (size_t)m->n*m->n;
   int *idx = chainSites(m, occupied);
   double *inverse = malloc((2*square + LapackLWork) * sizeof(double));
   const int ok = idx && inverse &&
       !rebuildProjection(idx, NULL, 0, 0, 0, pivots, inverse + 2*square, inverse + square,
-                         pf, inverse, NULL, NULL) &&
-      isnormal(*pf) && chainAssemble(m, occupied, inverse, t, slots);
+                         pf, inverse, NULL, NULL) && isnormal(*pf);
   free(idx);
+  if (ok) return inverse;
+  free(inverse);
+  return NULL;
+}
+
+/* Retry a declined configuration using the original full skew
+ * factorization. */
+static int chainFullRebuild(const ChainModel *m, const int *occupied, ChainTableau *t, int *slots,
+                            int *pivots, double *pf) {
+  double *inverse = chainFullInverse(m, occupied, pivots, pf);
+  const int ok = inverse && chainAssemble(m, occupied, inverse, t, slots);
   free(inverse);
   return ok;
 }
