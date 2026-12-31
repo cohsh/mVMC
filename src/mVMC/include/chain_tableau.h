@@ -82,23 +82,7 @@ static CHAIN_FN inline double chainEntry(const ChainTableau *t, int row, int col
 static CHAIN_FN inline void chainApply(double *base, const double *left, const double *right,
                                        size_t n, int count) {
 #ifdef __CUDACC__
-  /* Neighboring lanes hold neighboring columns. A lane keeps the factors
-   * of its column and a group of rows in registers. */
-  const int rows = n, span = rows < CHAIN_WIDTH ? rows : CHAIN_WIDTH;
-  const int team = CHAIN_LANE / span, teams = CHAIN_WIDTH / span;
-  if (team >= teams) return;
-  for (int j = CHAIN_LANE % span; j < rows; j += span) {
-    CudaGroup<double, ChainDelay> factors;
-    factors.each(0, 0, count, 1, [&](int l, double &factor) { factor = right[l*n + j]; });
-    for (int first = team; first < rows; first += CudaBurst*teams) {
-      CudaGroup<double, CudaBurst> values;
-      values.each(first, first, rows, teams, [&](int i, double &value) { value = base[i*n + j]; });
-      factors.drain(0, count, 1, [&](int l, double factor) {
-        values.each(first, first, rows, teams, [&](int i, double &value) { value += left[l*n + i] * factor; });
-      });
-      values.drain(first, rows, teams, [&](int i, double value) { base[i*n + j] = value; });
-    }
-  }
+  cudaOuter(base, left, right, n, count);
 #else
   for (size_t i = 0; i < n; ++i) {
     double *line = base + i*n;

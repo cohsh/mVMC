@@ -28,6 +28,10 @@ struct CudaGroup {
     use(i, head);
     tail.drain(i + step, end, step, use);
   }
+  __device__ __forceinline__ void add(Value scale, const CudaGroup &term) {
+    head += scale * term.head;
+    tail.add(scale, term.tail);
+  }
 };
 
 template <class Value>
@@ -36,6 +40,7 @@ struct CudaGroup<Value, 0> {
   __device__ __forceinline__ void each(int, int, int, int, const Change &) {}
   template <class Use>
   __device__ __forceinline__ void drain(int, int, int, const Use &) const {}
+  __device__ __forceinline__ void add(Value, const CudaGroup &) {}
 };
 
 /* Locate every term of a group, then read all of them. The place can come
@@ -72,6 +77,32 @@ static __device__ __forceinline__ void cudaBlock(int contiguous, int first, int 
   for (int i = threadIdx.x % span; i < contiguous; i += span)
     cudaBurst(first + team, end, teams, [&](int j) { return read(i, j); },
               [&](int j, const decltype(read(i, first)) &value) { use(i, j, value); });
+}
+
+/* Add count products of a column vector and a row vector to an n by n array.
+ * The vectors lie in shared memory, whose bandwidth limits the block. A
+ * lane keeps a tile of the array in registers and reads the factors of its
+ * rows and columns once per product. */
+enum { CudaTileRows = 8, CudaTileCols = 4 };
+static __device__ __forceinline__ void cudaOuter(double *base, const double *left, const double *right,
+                                                 int n, int count) {
+  typedef CudaGroup<double, CudaTileCols> Line;
+  const int across = (n + CudaTileCols - 1) / CudaTileCols, down = (n + CudaTileRows - 1) / CudaTileRows;
+  for (int k = threadIdx.x; k < across*down; k += blockDim.x) {
+    const int row = k / across * CudaTileRows, col = k % across * CudaTileCols;
+    CudaGroup<Line, CudaTileRows> tile;
+    tile.each(row, row, n, 1, [&](int i, Line &line) {
+      line.each(col, col, n, 1, [&](int j, double &value) { value = base[(size_t)i*n + j]; });
+    });
+    for (int l = 0; l < count; ++l) {
+      Line factors;
+      factors.each(col, col, n, 1, [&](int j, double &factor) { factor = right[(size_t)l*n + j]; });
+      tile.each(row, row, n, 1, [&](int i, Line &line) { line.add(left[(size_t)l*n + i], factors); });
+    }
+    tile.drain(row, n, 1, [&](int i, const Line &line) {
+      line.drain(col, n, 1, [&](int j, double value) { base[(size_t)i*n + j] = value; });
+    });
+  }
 }
 
 /* The two orientations of one updated entry. */
