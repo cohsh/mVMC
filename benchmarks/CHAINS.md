@@ -140,11 +140,11 @@ and ordered output labels. This identity gives no transverse spin
 components.
 
 Each solver process includes startup, equilibration and output. The
-driver alternates the order after a warmup pair. A separate candidate
-replay of each schedule checks both density contractions against the
-per-visit counts. It also checks the energy, total acceptance and
-rebuild count against the timed runs. Timing repetitions add no
-independent statistical evidence. Compare the elapsed medians and host
+driver alternates the order after a warmup pair. Afterwards each build
+repeats its own schedule with traces. This run checks both density
+contractions against the per-visit counts. It also checks the energy,
+total acceptance and rebuild count against the timed runs of the same
+build. Timing repetitions add no independent statistical evidence. Compare the elapsed medians and host
 peak RSS separately. The raw time ratio remains diagnostic whenever
 a target or mixing check fails. The larger of the between-walker SE
 and the autocorrelation-based SE must meet each target. Projected

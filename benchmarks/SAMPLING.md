@@ -141,6 +141,41 @@ resolves p-values down to 1/65,536. It can decide a comparison and
 cannot decide an audit alone. The four-SE bands of the validation
 panel are separate requirements and stay unchanged.
 
+### False alarms and detection on synthetic walkers
+
+[calibrate.py](../skills/mvmc-sampling/scripts/calibrate.py) runs the
+complete screen on autoregressive walkers of known statistical
+inefficiency. The first series contained 75,000 stationary ensembles of
+120 walkers with 3,072 visits and three observables. Two were Gaussian
+with inefficiencies of 4 and 14 visits. The third had the skewed
+distribution of a squared order parameter and an inefficiency of 21.
+They give nine calibrated tests.
+
+| Decision at 0.0027 | Fraction of stationary ensembles held |
+|:---|---:|
+| One given test | 0.0025–0.0035 |
+| Any of the nine tests on its own | 0.0272 ± 0.0006 |
+| All nine judged together | 0.0031 ± 0.0002 |
+
+The joint decision held 10 of 4,000 stationary ensembles of 144 walkers
+with 16,384 visits and inefficiencies of 6, 58 and 100.
+
+The second series contained 1,000 ensembles per entry with a defect in
+every observable. The table gives the fraction that the joint decision
+found among 120 walkers with 3,072 visits.
+
+| Defect | 3 | 4 | 5 | 6 | 8 |
+|:---|---:|---:|---:|---:|---:|
+| One walker displaced throughout, SD of a walker mean | | 0.41 | 0.87 | 0.99 | 1.00 |
+| One walker displaced after the midpoint, SD of a walker mean | | 0.52 | 0.94 | 1.00 | 1.00 |
+| All walkers displaced before the midpoint, SE of the ensemble mean | 0.58 | 0.94 | 1.00 | | |
+
+A displacement of one walker by five SD moves the mean of 120 walkers by
+less than half of its SE. The screen therefore finds a stray walker
+before it matters. A common drift needs more care. The screen misses 42%
+of the drifts of three SE. The validation panel below bounds such a bias
+with many independent ensembles.
+
 ## Independent precision and warmup validation
 
 Use `--validation-panel BLOCKS EXTRA` with `--controls` to run a
