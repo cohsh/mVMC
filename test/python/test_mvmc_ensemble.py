@@ -424,9 +424,12 @@ def check_calibration(estimator):
     assert clean["trials"] == 3 and clean["settings"]["defect"] is None
     assert set(clean["observables"]) == {"gaussian-3", "square-3"}
     stuck = calibrate.main(options + ["--defect", "offset", "40"])
-    assert stuck["inconclusive"] == stuck["family"] == 3
+    # Every trial falls below every level for the displaced walker only.
+    levels = len(calibrate.LEVELS)
+    assert stuck["inconclusive"] == 3 and stuck["family"] == [3] * levels
     for item in stuck["observables"].values():
-        assert item["tests"]["extreme_mean"] == 3 and item["tests"]["extreme_shift"] == 0
+        assert item["tests"]["extreme_mean"] == [3] * levels
+        assert item["tests"]["extreme_shift"] == [0] * levels
     for bad in (["--chains", "0"], ["--observable", "1", "gaussian"], ["--defect", "tilt", "1"],
                 ["--observable", "3", "gaussian"]):
         with np.testing.assert_raises(ValueError):

@@ -11,6 +11,9 @@ import numpy as np
 from diagnose import SIGNIFICANCE
 from ensemble import diagnose_ensemble
 
+# A report with many tests asks more of each of them than three sigma.
+LEVELS = (SIGNIFICANCE, 1e-4, 1e-5, 1e-6)
+
 
 def walkers(rng, chains, visits, inefficiency, shape):
     """Draw stationary autoregressive traces with a known statistical inefficiency.
@@ -66,9 +69,10 @@ def trial(job):
 
 
 def summarize(results):
-    """Reduce the trials to counts at the three-sigma level."""
+    """Reduce the trials to counts of p-values below each level."""
     def below(values):
-        return sum(p is not None and p < SIGNIFICANCE for p in values)
+        known = [p for p in values if p is not None]
+        return [sum(p < level for p in known) for level in LEVELS]
 
     observables = {}
     for name in results[0]["observables"]:
@@ -82,7 +86,7 @@ def summarize(results):
             split_rhat=dict(mean=float(rhat.mean()), sd=float(rhat.std()), maximum=float(rhat.max())),
             # Between-chain scatter relative to the exact value for clean traces.
             se_ratio=float(np.mean([row["se"] for row in rows])))
-    return dict(trials=len(results), level=SIGNIFICANCE,
+    return dict(trials=len(results), levels=list(LEVELS),
                 inconclusive=sum(r["status"] != "estimated" for r in results),
                 family=below(r["p"] for r in results),
                 # Trials in which some walker exceeds three of its own errors.
