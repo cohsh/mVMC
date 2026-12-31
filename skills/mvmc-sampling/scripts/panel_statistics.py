@@ -60,28 +60,32 @@ def _validate(blocks, targets):
             for window in _WINDOWS:
                 _keys(block[arm][window], QUANTITIES)
     if not blocks:
-        return 0
-    first = np.asarray(blocks[0]["base"]["main"][QUANTITIES[0]])
-    if first.ndim != 1:
+        return dict.fromkeys(_ARMS, 0)
+    firsts = {arm: np.asarray(blocks[0][arm]["main"][QUANTITIES[0]]) for arm in _ARMS}
+    if any(first.ndim != 1 for first in firsts.values()):
         raise ValueError("Expected one mean per walker")
-    # The candidate means come from slopes fitted across the walkers of a block.
-    fit_dof(first.size)
-    count = first.size
+    # The control may use its own number of walkers. The adjusted means
+    # come from slopes fitted across the same walkers as the raw ones.
+    counts = {arm: first.size for arm, first in firsts.items()}
+    if counts["raw"] != counts["candidate"]:
+        raise ValueError("Expected the same walkers before and after adjustment")
+    fit_dof(counts["candidate"])
+    width = max(counts.values())
     starts = sorted(walker_seeds(b["seed"] for b in blocks))
-    if (starts[0] <= 0 or starts[-1] + count > 2**31
-            or any(b - a < count for a, b in zip(starts, starts[1:]))):
+    if (starts[0] <= 0 or starts[-1] + width > 2**31
+            or any(b - a < width for a, b in zip(starts, starts[1:]))):
         raise ValueError("Overlapping or invalid seed ranges")
-    return count
+    return counts
 
 
-def _block_statistics(block, name, count):
+def _block_statistics(block, name, counts):
     first = int(block["seed"])
-    seeds = range(first, first + count)
     stats = {}
     for arm in _ARMS:
+        seeds = range(first, first + counts[arm])
         for window in _WINDOWS:
             values = np.asarray(block[arm][window][name])
-            if values.shape != (count,) or values.dtype.kind not in "iuf":
+            if values.shape != (counts[arm],) or values.dtype.kind not in "iuf":
                 raise ValueError("Expected one real mean per walker")
             stats[f"{arm}.{window}"] = replica_statistics(values, seeds)
     return stats
@@ -96,8 +100,8 @@ def _guarded(values, seeds):
     return dict(mean=center, se=se, upper=upper)
 
 
-def _quantity(blocks, seeds, count, name, target):
-    rows = [_block_statistics(block, name, count) for block in blocks]
+def _quantity(blocks, seeds, counts, name, target):
+    rows = [_block_statistics(block, name, counts) for block in blocks]
     reasons, arms, comparisons = [], {}, {}
     means = {key: [row[key]["mean"] for row in rows] for key in rows[0]}
     for key in means:
@@ -134,15 +138,19 @@ def assess_panel(blocks, targets):
     cannot certify a speedup or clear warnings on individual trajectories.
     """
     blocks = list(blocks)
-    count = _validate(blocks, targets)
+    counts = _validate(blocks, targets)
     reasons, quantities = [], {}
     if len(blocks) < MIN_BLOCKS:
         reasons.append(f"At least {MIN_BLOCKS} independent blocks required")
     seeds = [block["seed"] for block in blocks]
     if blocks:
         for name in QUANTITIES:
-            result = _quantity(blocks, seeds, count, name, float(targets[name]))
+            result = _quantity(blocks, seeds, counts, name, float(targets[name]))
             quantities[name] = result
             reasons.extend(f"{name}: {reason}" for reason in result["reasons"])
-    return dict(status="inconclusive" if reasons else "consistent", reasons=reasons,
-                blocks=len(blocks), walkers=count, guard_se=_GUARD, quantities=quantities)
+    report = dict(status="inconclusive" if reasons else "consistent", reasons=reasons,
+                  blocks=len(blocks), walkers=counts["candidate"], guard_se=_GUARD,
+                  quantities=quantities)
+    if counts["base"] != counts["candidate"]:
+        report["control_walkers"] = counts["base"]
+    return report

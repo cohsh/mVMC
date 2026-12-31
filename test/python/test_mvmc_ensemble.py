@@ -56,6 +56,27 @@ def check_panel():
     assert math.isclose(contrasts["candidate_minus_raw"]["upper"], 4 / (32 * math.sqrt(31)))
     assert assess_panel(blocks[:2], targets)["status"] == "inconclusive"
     assert assess_panel(blocks, dict(targets, energy_per_site=.08))["status"] == "inconclusive"
+    assert "control_walkers" not in report and assess_panel([], targets)["walkers"] == 0
+
+    # A control with six of the walkers. Its variance of the mean is scale²/5.
+    def fewer(block):
+        return {window: {k: v[:6] for k, v in values.items()} for window, values in block["base"].items()}
+
+    uneven = [dict(block, base=fewer(block)) for block in blocks]
+    mixed = assess_panel(uneven, targets)
+    assert mixed["status"] == "consistent" and (mixed["walkers"], mixed["control_walkers"]) == (8, 6)
+    narrow = mixed["quantities"]["energy_per_site"]
+    variances = scales**2 / 5
+    assert math.isclose(narrow["arms"]["base"]["predicted_se_upper"]**2,
+                        variances.mean() + 4 * variances.std(ddof=1) / math.sqrt(32))
+    assert narrow["arms"]["candidate"] == energy["arms"]["candidate"]
+    assert narrow["comparisons"] == energy["comparisons"]
+    # The seed ranges follow the larger count. The slopes need the candidate's walkers.
+    wide = [dict(block, seed=1 + 6*i) for i, block in enumerate(uneven)]
+    short = [dict(block, raw=fewer(block)) for block in blocks]
+    for invalid in (wide, short):
+        with np.testing.assert_raises(ValueError):
+            assess_panel(invalid, targets)
 
     # The second block starts where the eight walkers of the first one end.
     for change in [dict(seed=2), dict(seed=8), dict(seed=True), dict(pilot_seed=17)]:
