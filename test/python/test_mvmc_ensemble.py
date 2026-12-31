@@ -288,8 +288,11 @@ def check_family():
                       for step in (1, 5, 7, 11, 13, 17, 19, 23)], axis=1)
     free = extreme_replica(table, seeds, whole)
     assert free["p"] > .5 and abs(free["standardized"]) < 3
-    # Take the replica whose last six parts are the most ordinary.
-    plain = int(np.argsort(table[:, 2:].sum(axis=1))[count // 2])
+    # Take the replica whose largest part is the smallest. No other replica
+    # comes close, so the choice does not depend on how a platform rounds.
+    spread = np.abs(table).max(axis=1)
+    plain = int(spread.argmin())
+    assert np.sort(spread)[1] - spread[plain] > .1
     # A persistent offset of 1.75 part deviations is five deviations of the
     # replica mean. The same total in two parts could be anyone's draw.
     for parts, flagged in ((8, True), (4, True), (2, False)):
