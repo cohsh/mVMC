@@ -20,6 +20,16 @@
 #define CHAIN_SHARED
 #endif
 
+/* Delayed products. Both backends round a product and its sum together if
+ * the host has an instruction for it, and separately otherwise. */
+static CHAIN_FN inline double chainFused(double a, double b, double sum) {
+#ifdef MVMC_CHAIN_FUSED
+  return fma(a, b, sum);
+#else
+  return sum + a * b;
+#endif
+}
+
 /* Use the value read at each index in ascending order. A device lane
  * reads ahead by a group of indices, so the read must not depend on the
  * use of an earlier index. A relayed read first locates its data. */

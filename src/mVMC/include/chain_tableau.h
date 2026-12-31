@@ -66,10 +66,18 @@ static CHAIN_FN inline ChainPeak chainPeak(double value, int index) {
   return peak;
 }
 
+typedef struct { double first, second; } ChainPair;
+
+/* Factors of one entry of product l. */
+static CHAIN_FN inline ChainPair chainFactors(const ChainTableau *t, int l, int row, int col) {
+  const ChainPair factors = {t->left[(size_t)l*t->extent + row], t->right[(size_t)l*t->extent + col]};
+  return factors;
+}
+
 /* Add the pending products to an entry that has been read already. */
 static CHAIN_FN inline double chainOwed(const ChainTableau *t, int row, int col, double value) {
-  const size_t n = t->extent;
-  CHAIN_ORDERED(double, term, l, 0, t->pending, 1, t->left[l*n+row] * t->right[l*n+col], value += term);
+  CHAIN_ORDERED(ChainPair, term, l, 0, t->pending, 1, chainFactors(t, l, row, col),
+                value = chainFused(term.first, term.second, value));
   return value;
 }
 
@@ -82,14 +90,14 @@ static CHAIN_FN inline double chainEntry(const ChainTableau *t, int row, int col
 static CHAIN_FN inline void chainApply(double *base, const double *left, const double *right,
                                        size_t n, int count) {
 #ifdef __CUDACC__
-  cudaOuter(base, left, right, n, count);
+  cudaOuter(base, left, right, n, count, [](double a, double b, double sum) { return chainFused(a, b, sum); });
 #else
   for (size_t i = 0; i < n; ++i) {
     double *line = base + i*n;
     for (int l = 0; l < count; ++l) {
       const double a = left[l*n + i], *b = right + l*n;
 #pragma omp simd
-      for (size_t j = 0; j < n; ++j) line[j] += a * b[j];
+      for (size_t j = 0; j < n; ++j) line[j] = chainFused(a, b[j], line[j]);
     }
   }
 #endif
@@ -101,8 +109,6 @@ static CHAIN_FN inline void chainSettle(ChainTableau *t) {
   t->pending = 0;
   CHAIN_SYNC();
 }
-
-typedef struct { double first, second; } ChainPair;
 
 /* Position of the entry that gives the ratio of one hop. */
 typedef struct { int row, col; double sign; } ChainPlace;
@@ -124,14 +130,15 @@ static CHAIN_FN inline void chainRowVector(const ChainTableau *t, int k, int row
 #ifdef __CUDACC__
   for (int j = CHAIN_LANE; j < (int)n; j += CHAIN_WIDTH) {
     double value = across[j];
-    CHAIN_ORDERED(double, term, l, 0, k, 1, t->left[l*n + row] * t->right[l*n + j], value += term);
+    CHAIN_ORDERED(ChainPair, term, l, 0, k, 1, chainFactors(t, l, row, j),
+                  value = chainFused(term.first, term.second, value));
     across[j] = -(j == col ? value - 1.0 : value) / pivot;
   }
 #else
   for (int l = 0; l < k; ++l) {
     const double a = t->left[l*n + row], *b = t->right + l*n;
 #pragma omp simd
-    for (size_t j = 0; j < n; ++j) across[j] += a * b[j];
+    for (size_t j = 0; j < n; ++j) across[j] = chainFused(a, b[j], across[j]);
   }
   across[col] -= 1.0;
 #pragma omp simd
@@ -164,7 +171,7 @@ static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, doub
   for (size_t l = 0; l < k; ++l) {
     const double *a = t->left + l*n, b = t->right[l*n + col];
 #pragma omp simd
-    for (size_t i = 0; i < n; ++i) down[i] += a[i] * b;
+    for (size_t i = 0; i < n; ++i) down[i] = chainFused(a[i], b, down[i]);
   }
   memcpy(across, t->base + row*n, n*sizeof(double));
 #endif
@@ -235,13 +242,13 @@ static CHAIN_FN inline int chainEliminate(ChainTableau *t, int pairs, const int 
       for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
         const double factor = column[i];
         CHAIN_ORDERED(ChainPair, term, j, k+1, count, 1, (ChainPair{left[j*n + i], ratios[j]}),
-                      left[j*n + i] = term.first + factor * term.second);
+                      left[j*n + i] = chainFused(factor, term.second, term.first));
       }
 #else
       for (int j = k+1; j < count; ++j) {
         double *other = left + j*n;
 #pragma omp simd
-        for (size_t i = 0; i < n; ++i) other[i] += column[i] * ratios[j];
+        for (size_t i = 0; i < n; ++i) other[i] = chainFused(column[i], ratios[j], other[i]);
       }
 #endif
     }

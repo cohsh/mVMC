@@ -155,6 +155,16 @@ if(MVMC_CUDA)
       set_source_files_properties(src/mVMC/cuda_hops.cu PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     endif()
     target_compile_definitions(mvmc_cuda PUBLIC MVMC_CUDA_HOPS)
+    # Batched chains use fused products on both backends if the host has them.
+    include(CheckCSourceCompiles)
+    check_c_source_compiles("#include <math.h>
+      #ifndef FP_FAST_FMA
+      #error
+      #endif
+      int main(void) { return 0; }" MVMC_FAST_FMA)
+    if(MVMC_FAST_FMA)
+      target_compile_definitions(mvmc_cuda PUBLIC MVMC_CHAIN_FUSED)
+    endif()
   endif()
   target_link_libraries(mvmc_cuda PRIVATE CUDA::cudart CUDA::cublas)
 endif()
