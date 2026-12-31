@@ -102,56 +102,56 @@ static CHAIN_FN inline void chainSettle(ChainTableau *t) {
   CHAIN_SYNC();
 }
 
-/* Write the current values of a column and of a row to the next pair of
- * vectors. A negative index skips that part. */
-static CHAIN_FN inline void chainFactors(const ChainTableau *t, int row, int col) {
+typedef struct { double first, second; } ChainPair;
+
+/* Finish the row vector of product k. It holds the values of its row before
+ * all pending products. The products up to k follow in their order. */
+static CHAIN_FN inline void chainRowVector(const ChainTableau *t, int k, int row, int col, double pivot) {
   const size_t n = t->extent;
-  double *down = t->left + t->pending*n, *across = t->right + t->pending*n;
+  double *across = t->right + k*n;
 #ifdef __CUDACC__
-  for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
-    CudaPair value = {0.0, 0.0};
-    if (col >= 0) value.first = t->base[i*n + col];
-    if (row >= 0) value.second = t->base[(size_t)row*n + i];
-    CHAIN_ORDERED(CudaPair, term, l, 0, t->pending, 1,
-                  (CudaPair{col < 0 ? 0.0 : t->left[l*n+i] * t->right[l*n+col],
-                            row < 0 ? 0.0 : t->left[l*n+row] * t->right[l*n+i]}),
-                  { if (col >= 0) value.first += term.first; if (row >= 0) value.second += term.second; });
-    if (col >= 0) down[i] = value.first;
-    if (row >= 0) across[i] = value.second;
+  for (int j = CHAIN_LANE; j < (int)n; j += CHAIN_WIDTH) {
+    double value = across[j];
+    CHAIN_ORDERED(double, term, l, 0, k, 1, t->left[l*n + row] * t->right[l*n + j], value += term);
+    across[j] = -(j == col ? value - 1.0 : value) / pivot;
   }
 #else
-  if (col >= 0) {
-    for (size_t i = 0; i < n; ++i) down[i] = t->base[i*n + col];
-    for (int l = 0; l < t->pending; ++l) {
-      const double *a = t->left + l*n, b = t->right[l*n + col];
+  for (int l = 0; l < k; ++l) {
+    const double a = t->left[l*n + row], *b = t->right + l*n;
 #pragma omp simd
-      for (size_t i = 0; i < n; ++i) down[i] += a[i] * b;
-    }
+    for (size_t j = 0; j < n; ++j) across[j] += a * b[j];
   }
-  if (row >= 0) {
-    memcpy(across, t->base + (size_t)row*n, n*sizeof(double));
-    for (int l = 0; l < t->pending; ++l) {
-      const double a = t->left[l*n + row], *b = t->right + l*n;
+  across[col] -= 1.0;
 #pragma omp simd
-      for (size_t i = 0; i < n; ++i) across[i] += a * b[i];
-    }
-  }
+  for (size_t j = 0; j < n; ++j) across[j] = -across[j] / pivot;
 #endif
 }
 
-/* Exchange the sites of a row and a column whose current values are in the
- * next pair of vectors. The tableau keeps its old value on failure. */
-static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col) {
-  const int n = t->extent;
-  double *down = t->left + (size_t)t->pending*n, *across = t->right + (size_t)t->pending*n;
-  CHAIN_SYNC();
-  const double pivot = down[row];
-  int valid = isfinite(pivot) && fabs(pivot) >= DBL_MIN;
-  CHAIN_SYNC();
-  if (CHAIN_LANE == row % CHAIN_WIDTH) down[row] += 1.0;
-  if (CHAIN_LANE == col % CHAIN_WIDTH) across[col] -= 1.0;
-  for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
-    across[i] = -across[i] / pivot;
+/* Exchange the sites of a row and a column. The caller knows the current
+ * value of their entry. The tableau keeps its old value on failure. */
+static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, double pivot) {
+  const size_t n = t->extent, k = t->pending;
+  double *down = t->left + k*n, *across = t->right + k*n;
+  if (!isfinite(pivot) || fabs(pivot) < DBL_MIN) return 0;
+#ifdef __CUDACC__
+  for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
+    const ChainPair entry = {t->base[i*n + col], t->base[row*n + i]};
+    down[i] = chainOwed(t, i, col, entry.first);
+    across[i] = entry.second;
+  }
+#else
+  for (size_t i = 0; i < n; ++i) down[i] = t->base[i*n + col];
+  for (size_t l = 0; l < k; ++l) {
+    const double *a = t->left + l*n, b = t->right[l*n + col];
+#pragma omp simd
+    for (size_t i = 0; i < n; ++i) down[i] += a[i] * b;
+  }
+  memcpy(across, t->base + row*n, n*sizeof(double));
+#endif
+  chainRowVector(t, k, row, col, pivot);
+  int valid = 1;
+  for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
+    if (i == (size_t)row) down[i] += 1.0;
     valid &= isfinite(down[i]) && isfinite(across[i]);
   }
   if (!CHAIN_ALL(valid)) return 0;
@@ -163,50 +163,100 @@ static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col) {
  * the remaining electrons for the largest pivot and keep the order of the
  * interchanges, so that the signed product of the pivots is the Pfaffian of
  * the electrons in their original order. Null tables number the rows and
- * columns by electron. Only lane zero returns the value. */
+ * columns by electron. Only lane zero returns the value.
+ *
+ * The next ChainDelay columns stay in the column vectors until each has its
+ * turn, and every exchange reaches those that still wait. The rows follow
+ * together, since each lane can finish its own columns without the others. */
 static CHAIN_FN inline int chainEliminate(ChainTableau *t, int pairs, const int *up, const int *down,
                                           int offset, int *order, const double *scale, double *pf) {
+  CHAIN_SHARED double pivots[ChainDelay], ratios[ChainDelay];
+  CHAIN_SHARED int rows[ChainDelay];
+  const size_t n = t->extent;
+  double *left = t->left, *right = t->right;
   double value = pairPfSign_real(pairs);
   long long power = 0;
   for (int a = CHAIN_LANE; a < pairs; a += CHAIN_WIDTH) order[a] = a;
-  CHAIN_SYNC();
-  for (int k = 0; k < pairs; ++k) {
-    const int col = down ? down[k] - offset : k;
-    const double *column = t->left + (size_t)t->pending*t->extent;
-    chainFactors(t, -1, col);
+  for (int first = 0; first < pairs; first += ChainDelay) {
+    const int count = pairs - first < ChainDelay ? pairs - first : ChainDelay;
+    const int *site = down ? down + first : NULL;
+#define CHAIN_COLUMN(k) (site ? site[k] - offset : first + (k))
     CHAIN_SYNC();
-    double peak = -1.0;
-    int place = pairs;
-    for (int r = k + CHAIN_LANE; r < pairs; r += CHAIN_WIDTH) {
-      const double size = fabs(column[up ? up[order[r]] : order[r]]);
-      if (size > peak) {
-        peak = size;
-        place = r;
+    for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH)
+      CHAIN_ORDERED(double, entry, k, 0, count, 1, t->base[i*n + CHAIN_COLUMN(k)], left[k*n + i] = entry);
+    for (int k = 0; k < count; ++k) {
+      double *column = left + k*n, peak = -1.0;
+      int place = pairs;
+      CHAIN_SYNC();
+      for (int r = first + k + CHAIN_LANE; r < pairs; r += CHAIN_WIDTH) {
+        const double size = fabs(column[up ? up[order[r]] : order[r]]);
+        if (size > peak) {
+          peak = size;
+          place = r;
+        }
       }
+      const ChainPeak best = chainPeak(peak, place);
+      if (!(best.value > 0.0) || best.index >= pairs) return 0;
+      if (scale && !(best.value > (pairs*DBL_EPSILON) * scale[first+k])) return 0;
+      const int a = order[best.index], row = up ? up[a] : a;
+      const double pivot = column[row];
+      if (!isfinite(pivot) || fabs(pivot) < DBL_MIN) return 0;
+      for (int j = k + 1 + CHAIN_LANE; j < count; j += CHAIN_WIDTH) ratios[j] = -left[j*n + row] / pivot;
+      CHAIN_SYNC();
+      if (CHAIN_LANE == 0) {
+        order[best.index] = order[first+k];
+        order[first+k] = a;
+        rows[k] = row;
+        pivots[k] = pivot;
+        value = pairPfStep_real(value, pivot, best.index != first+k, &power);
+      }
+      if (CHAIN_LANE == row % CHAIN_WIDTH) column[row] += 1.0;
+#ifdef __CUDACC__
+      for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
+        const double factor = column[i];
+        CHAIN_ORDERED(ChainPair, term, j, k+1, count, 1, (ChainPair{left[j*n + i], ratios[j]}),
+                      left[j*n + i] = term.first + factor * term.second);
+      }
+#else
+      for (int j = k+1; j < count; ++j) {
+        double *other = left + j*n;
+#pragma omp simd
+        for (size_t i = 0; i < n; ++i) other[i] += column[i] * ratios[j];
+      }
+#endif
     }
-    const ChainPeak best = chainPeak(peak, place);
-    if (!(best.value > 0.0) || best.index >= pairs) return 0;
-    if (scale && !(best.value > (pairs*DBL_EPSILON) * scale[k])) return 0;
-    const int a = order[best.index], row = up ? up[a] : a;
     CHAIN_SYNC();
-    if (CHAIN_LANE == 0) {
-      order[best.index] = order[k];
-      order[k] = a;
-      value = pairPfStep_real(value, column[row], best.index != k, &power);
+    for (size_t j = CHAIN_LANE; j < n; j += CHAIN_WIDTH)
+      CHAIN_ORDERED(double, entry, k, 0, count, 1, t->base[rows[k]*n + j], right[k*n + j] = entry);
+    int valid = 1;
+    for (int k = 0; k < count; ++k) {
+      chainRowVector(t, k, rows[k], CHAIN_COLUMN(k), pivots[k]);
+      for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) valid &= isfinite(left[k*n + i]) && isfinite(right[k*n + i]);
     }
-    chainFactors(t, row, -1);
-    if (!chainExchange(t, row, col)) return 0;
+    if (!CHAIN_ALL(valid)) return 0;
+    t->pending = count;
+    chainSettle(t);
+#undef CHAIN_COLUMN
   }
   if (CHAIN_LANE == 0) *pf = pairPfScale_real(value, power);
   CHAIN_SYNC();
   return 1;
 }
 
+/* One entry of the inverse and of F for an up and a down electron. */
+static CHAIN_FN inline ChainPair chainResidualTerm(const ChainModel *m, const int *occupied, const int *slots,
+                                                   const ChainTableau *t, int a, int b) {
+  const size_t sites = m->sites;
+  const int up = occupied[a], down = occupied[m->n/2 + b];
+  const ChainPair term = {t->base[slots[down]*sites + slots[up]], m->pairing[up*sites + down - m->sites]};
+  return term;
+}
+
 /* Check the one-norm of F X - I and the condition of F, where X is the
  * inverse held by a settled tableau. The idle vectors stage both factors. */
 static CHAIN_FN inline int chainResolved(const ChainModel *m, const int *occupied, const int *slots,
                                          const ChainTableau *t, double *scratch, double pf) {
-  const int pairs = m->n/2, sites = m->sites;
+  const int pairs = m->n/2;
   double *error = scratch, *sums = scratch + (size_t)pairs*pairs;
   for (int k = CHAIN_LANE; k < pairs*pairs; k += CHAIN_WIDTH) error[k] = k % (pairs+1) ? 0.0 : -1.0;
   for (int a = CHAIN_LANE; a < pairs; a += CHAIN_WIDTH) sums[a] = 0.0;
@@ -214,11 +264,11 @@ static CHAIN_FN inline int chainResolved(const ChainModel *m, const int *occupie
   for (int first = 0; first < pairs; first += ChainDelay) {
     const int count = pairs - first < ChainDelay ? pairs - first : ChainDelay;
     CHAIN_SYNC();
-    for (int k = CHAIN_LANE; k < count*pairs; k += CHAIN_WIDTH) {
-      const int up = occupied[k % pairs], down = occupied[pairs + first + k/pairs] - sites;
-      t->left[k] = t->base[(size_t)slots[sites+down]*sites + slots[up]];
-      t->right[k] = m->pairing[(size_t)up*sites + down];
-    }
+    CHAIN_ORDERED(ChainPair, term, k, CHAIN_LANE, count*pairs, CHAIN_WIDTH,
+                  chainResidualTerm(m, occupied, slots, t, k % pairs, first + k/pairs), {
+      t->left[k] = term.first;
+      t->right[k] = term.second;
+    });
     CHAIN_SYNC();
     for (int l = CHAIN_LANE; l < count; l += CHAIN_WIDTH)
       norm = fmax(norm, pairColumnSum(t->right + (size_t)l*pairs, pairs));
@@ -258,7 +308,6 @@ static CHAIN_FN inline int chainRefresh(const ChainModel *m, const int *occupied
   CHAIN_SYNC();
   double value = 0.0;
   if (!chainEliminate(t, pairs, occupied, occupied + pairs, sites, order, NULL, &value)) return 0;
-  chainSettle(t);
   for (int i = CHAIN_LANE; i < 2*sites; i += CHAIN_WIDTH) slots[i] = i % sites;
   CHAIN_SYNC();
   /* Each pair of a pivot now holds the slots of the other one. */

@@ -9,6 +9,7 @@
 #define CHAIN_SYNC() __syncthreads()
 #define CHAIN_ALL(x) __syncthreads_and(x)
 #define CHAIN_COUNT(x) __syncthreads_count(x)
+#define CHAIN_SHARED __shared__
 #else
 #define CHAIN_FN
 #define CHAIN_LANE 0
@@ -16,6 +17,7 @@
 #define CHAIN_SYNC() ((void)0)
 #define CHAIN_ALL(x) (x)
 #define CHAIN_COUNT(x) ((x) != 0)
+#define CHAIN_SHARED
 #endif
 
 /* Use the value read at each index in ascending order. A device lane

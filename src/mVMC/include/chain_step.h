@@ -273,7 +273,7 @@ enum { ChainWindow = 1, ChainStarts = 1 };
 typedef struct {
   HopTarget move;
   int valid, after, action;
-  double draw, logNext;
+  double draw, ratio, logNext;
 } ChainProposal;
 
 typedef struct {
@@ -364,7 +364,8 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
   if (!p->valid) return 0;
   const ChainHop hop = {occupied[p->move.row], p->move.dest};
   const ChainLink link = chainLink(m, slots, t, hop);
-  const double next = repaired ? *repaired : s->pf * chainRatio(m, slots, t, hop, link.entry);
+  p->ratio = chainRatio(m, slots, t, hop, link.entry);
+  const double next = repaired ? *repaired : s->pf * p->ratio;
   if (repaired ? !isfinite(next) : !chainRegular(fabs(s->pf), fabs(next))) return -2;
   const double draw = p->draw;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
@@ -689,16 +690,13 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         }
       } else chainFields(m, cfg, cached);
       if (action == 1) {
-        chainFactors(&t, place.row, place.col);
-        CHAIN_SYNC();
-        if (CHAIN_LANE == 0) s->pf *= place.sign * t.left[(size_t)t.pending*sites + place.row];
-        const int exchanged = chainExchange(&t, place.row, place.col);
         if (CHAIN_LANE == 0) {
+          s->pf *= chosen->ratio;
           const int slot = slots[from];
           slots[from] = slots[move.dest];
           slots[move.dest] = slot;
         }
-        CHAIN_SYNC();
+        const int exchanged = chainExchange(&t, place.row, place.col, place.sign * chosen->ratio);
         if (exchanged && isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
       if (!chainRebuild(m, s, occupied, &t, slots, work, order, 0.0))
