@@ -120,7 +120,7 @@ static CHAIN_FN inline ChainPlace chainPlace(const int *slots, int sites, int fr
 
 /* A hop subtracts the couplings of the site that it leaves from the charge
  * fields and adds those of its destination. A null field stays unused. */
-typedef struct { double *field; const double *removed, *added; } ChainShift;
+typedef struct { int64_t *field; const int64_t *removed, *added; } ChainShift;
 
 /* Finish the row vector of product k. It holds the values of its row before
  * all pending products. The products up to k follow in their order. */
@@ -156,17 +156,13 @@ static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, doub
 #ifdef __CUDACC__
   for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
     const ChainPair entry = {t->base[i*n + col], t->base[row*n + i]};
-    ChainPair change = {0.0, 0.0};
-    if (shift.field) {
-      change.first = shift.removed[i];
-      change.second = shift.added[i];
-    }
+    const int64_t removed = shift.field ? shift.removed[i] : 0, added = shift.field ? shift.added[i] : 0;
     down[i] = chainOwed(t, i, col, entry.first);
     across[i] = entry.second;
-    if (shift.field) shift.field[i] = shift.field[i] - change.first + change.second;
+    if (shift.field) shift.field[i] += added - removed;
   }
 #else
-  for (size_t i = 0; shift.field && i < n; ++i) shift.field[i] = shift.field[i] - shift.removed[i] + shift.added[i];
+  for (size_t i = 0; shift.field && i < n; ++i) shift.field[i] += shift.added[i] - shift.removed[i];
   for (size_t i = 0; i < n; ++i) down[i] = t->base[i*n + col];
   for (size_t l = 0; l < k; ++l) {
     const double *a = t->left + l*n, b = t->right[l*n + col];

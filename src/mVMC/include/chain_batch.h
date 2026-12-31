@@ -21,8 +21,10 @@ typedef struct {
   int stored, compact, momentCount, deferred;
   int orbitalSchedule, recovered, ordered;
   uint32_t electronFactor, siteFactor;
-  double fieldMargin;
-  double *pairing, *correlation, *hopping, *onsite, *doublon, *coupling, *fields;
+  double *pairing, *correlation, *hopping, *onsite, *doublon;
+  /* Pair correlations and their sums over the charges are integers in units
+   * of DBL_EPSILON, so that no order of the terms changes a sum. */
+  int64_t *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
   int *gutz, *jastrow, *orbital, *group;
@@ -78,7 +80,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(gutz, int, m->ngutz ? sites : 0);
   CHAIN_ARRAY(doublon, double, m->ngutz ? sites : 0);
   CHAIN_ARRAY(jastrow, int, m->nj && rows ? sites*sites : 0);
-  CHAIN_ARRAY(coupling, double, m->nj ? sites*sites : 0);
+  CHAIN_ARRAY(coupling, int64_t, m->nj ? sites*sites : 0);
   CHAIN_ARRAY(orbital, int, rows ? sites*sites : 0);
   CHAIN_ARRAY(group, int, rows ? sites : 0);
   m->outputStart = bytes;
@@ -97,7 +99,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(tableau, double, count*sites*sites);
   CHAIN_ARRAY(scratch, double, count*m->work);
   CHAIN_ARRAY(terms, double, count*m->nt);
-  CHAIN_ARRAY(fields, double, m->nj ? sites*count : 0);
+  CHAIN_ARRAY(fields, int64_t, m->nj ? sites*count : 0);
   CHAIN_ARRAY(cfg, int, 2*sites*count);
   CHAIN_ARRAY(slots, int, 2*sites*count);
   CHAIN_ARRAY(order, int, n*count);

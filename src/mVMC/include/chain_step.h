@@ -49,13 +49,13 @@ static int *chainSites(const ChainModel *m, const int *occupied) {
 /* One hop needs one entry of the tableau. A transfer of charge also needs
  * the coupling between its sites. Both addresses are valid for any two
  * orbitals of one spin, so a lane can read them before it checks the hop. */
-typedef struct { double entry, pair; } ChainLink;
+typedef struct { double entry; int64_t pair; } ChainLink;
 static CHAIN_FN inline ChainLink chainLink(const ChainModel *m, const int *slots,
                                            const ChainTableau *t, ChainHop hop) {
   const size_t sites = m->sites;
   const ChainPlace place = chainPlace(slots, m->sites, hop.from, hop.dest);
   const ChainLink link = {t->base[place.row*sites + place.col],
-                          m->nj ? m->coupling[(hop.from % sites)*sites + hop.dest % sites] : 0.0};
+                          m->nj ? m->coupling[(hop.from % sites)*sites + hop.dest % sites] : 0};
   return link;
 }
 
@@ -141,43 +141,26 @@ static CHAIN_FN inline const unsigned short *chainCharged(const ChainModel *m, c
 }
 #endif
 
-/* Sum over the charged sites in the original site order. A neutral site
- * adds exactly zero. The diagonal is zero and the table is populated once
- * per parameter set, including shared Jastrow indices. A null list visits
- * every site. */
-static CHAIN_FN inline double chainField(const ChainModel *m, const int *cfg, int i,
-                                         const unsigned short *charged, int count) {
-#ifdef __CUDACC__
-  /* pairIndex fills both orientations identically. Adjacent lanes can
-   * read adjacent sites without changing the summation order. */
-  const double *v = m->coupling + i;
-  const size_t stride = m->sites;
-#else
-  const double *v = m->coupling + (size_t)i*m->sites;
-  const size_t stride = 1;
-#endif
-  double h = 0;
-  CHAIN_RELAYED(int, site, double, value, k, 0, count, 1, charged ? charged[k] : k, v[site*stride],
-                { const int charge = chainCharge(cfg, m->sites, site); if (charge) h += charge * value; });
-  return h;
-}
-
-static CHAIN_FN inline void chainFields(const ChainModel *m, const int *cfg, double *field) {
+/* Sum the couplings of every site over the charges. The table is symmetric,
+ * so neighboring lanes read neighboring entries. */
+static CHAIN_FN inline void chainFields(const ChainModel *m, const int *cfg, int64_t *field) {
   if (!field) return;
-  const unsigned short *charged = NULL;
-  int count = m->sites;
-#ifdef __CUDACC__
-  charged = chainCharged(m, cfg, &count);
-#endif
-  for (int i = CHAIN_LANE; i < m->sites; i += CHAIN_WIDTH)
-    field[i] = chainField(m, cfg, i, charged, count);
+  const int sites = m->sites;
+  for (int i = CHAIN_LANE; i < sites; i += CHAIN_WIDTH) {
+    int64_t sum = 0;
+    CHAIN_ORDERED(int64_t, pair, j, 0, sites, 1, m->coupling[(size_t)j*sites + i],
+                  sum += chainCharge(cfg, sites, j) * pair);
+    field[i] = sum;
+  }
   CHAIN_SYNC();
 }
 
-/* Contract only the affected fields. The input planner admits the same
- * bounded charge channel as the ordinary transfer estimator. */
+/* A transfer changes the charge channel by the difference of two fields and
+ * the coupling between its sites. The input planner admits the same bounded
+ * channel as the ordinary transfer estimator, so the integers cannot
+ * overflow. */
 static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg, int from, int dest,
-                                            const double *doublon, const double *field, double pair) {
+                                            const double *doublon, const int64_t *field, int64_t pair) {
   const int sites = m->sites;
   const int i = from % sites, j = dest % sites;
   double exponent = 0;
@@ -185,11 +168,7 @@ static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg,
     const int other = from < sites ? sites : 0;
     exponent = gutzExponent(-(cfg[i+other] >= 0), cfg[j+other] >= 0, doublon[i], doublon[j]);
   }
-  if (m->nj) {
-    const double fi = field ? field[i] : chainField(m, cfg, i, NULL, sites);
-    const double fj = field ? field[j] : chainField(m, cfg, j, NULL, sites);
-    exponent += chargeFieldChange(fi, fj, pair);
-  }
+  if (m->nj) exponent += (double)(field[j] - field[i] - pair) * DBL_EPSILON;
   return exponent;
 }
 
@@ -206,11 +185,11 @@ static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg,
  * address would otherwise force every reader in the walker loop to local
  * memory. */
 static __device__ __noinline__ int chainCertainRejection(ChainModel model,
-    const int *occupied, const int *cfg, const int *slots, const double *base, HopTarget move,
-    double draw, double *work) {
+    const int *occupied, const int *cfg, const int *slots, const double *base, const int64_t *field,
+    HopTarget move, double draw, double *work) {
   const ChainModel *m = &model;
   const int pairs = m->n/2, sites = m->sites, j = CHAIN_LANE, up = move.row < pairs;
-  if (draw <= 0 || pairs > CHAIN_WIDTH || (m->nj && !m->fieldMargin)) return 0;
+  if (draw <= 0 || pairs > CHAIN_WIDTH) return 0;
   const int *rows = occupied + (up ? 0 : pairs), *cols = occupied + (up ? pairs : 0);
   int valid = 1;
   if (j < pairs) {
@@ -241,15 +220,15 @@ static __device__ __noinline__ int chainCertainRejection(ChainModel model,
       peak = fmax(peak, work[pairs+k]);
     }
     const int from = occupied[move.row];
-    const double pair = m->nj ? m->coupling[(size_t)(from % sites)*sites + move.dest % sites] : 0.0;
-    const double exponent = __dadd_ru(chainExponent(m, cfg, from, move.dest, m->doublon, NULL, pair),
-                                      m->fieldMargin);
+    const int64_t pair = m->nj ? m->coupling[(size_t)(from % sites)*sites + move.dest % sites] : 0;
+    const double exponent = chainExponent(m, cfg, from, move.dest, m->doublon, field, pair);
     reject = 0;
     if (rho < 1.0 && isfinite(exponent) && exponent < 128.0) {
       const double error = __ddiv_ru(__dmul_ru(peak, rho), __dsub_rd(1.0, rho));
       const double upper = __dadd_ru(work[pairs + move.row % pairs], error);
-      /* exp(2x) <= 8^ceil(max(x,0)). Leave another factor of two
-       * between the outward bound and the actual acceptance draw. */
+      /* exp(2x) <= 8^ceil(max(x,0)). Leave another factor of two between
+       * the outward bound and the actual acceptance draw. It also covers
+       * the rounding of the exponent. */
       const int shift = 3*(int)ceil(fmax(0.0, exponent));
       reject = __dmul_ru(upper, __dmul_ru(upper, scalbn(1.0, shift))) < 0.5*draw;
     }
@@ -288,7 +267,8 @@ typedef struct {
   /* Keep the cooperative working arrays close to the block. The
    * original allocations cover larger states without truncation. */
   int labels[512], cfg[512], slots[512], order[256];
-  double field[256], doublon[256];
+  int64_t field[256];
+  double doublon[256];
   uint64_t marks[512];
 #endif
   ChainProposal proposals[ChainStarts];
@@ -422,45 +402,32 @@ static CHAIN_FN inline int chainFirst(int flag, int first) {
  * bound is eight times the largest rounding error of both logarithms and of
  * the sum, so an answer never differs from that of the full comparison.
  * Return -1 without one. */
-static CHAIN_FN inline int chainScreen(double ratio, double exponent, double draw, double margin) {
+static CHAIN_FN inline int chainScreen(double ratio, double exponent, double draw) {
   const float size = (float)fabs(ratio), level = (float)draw, x = (float)exponent;
   if (!(size > 1e-30f && size < 1e30f && level > 0.0f)) return -1;
   const float a = logf(size), b = logf(level);
   const float gap = 2.0f*(x + a) - b;
-  const float bound = 4e-6f*(1.0f + fabsf(x) + fabsf(a) + fabsf(b)) + (float)margin;
+  const float bound = 4e-6f*(1.0f + fabsf(x) + fabsf(a) + fabsf(b));
   return gap > bound ? 1 : gap < -bound ? 0 : -1;
 }
 
-/* The full comparison. A negative result requests the host treatment. */
-static CHAIN_FN inline int chainCompare(const ChainModel *m, const int *cfg, ChainHop hop,
-    const double *doublon, const double *field, double pair, double pf, double next, double draw) {
+/* The full comparison. A negative result requests the host treatment, which
+ * a block also needs for a comparison too close for its precision. */
+static CHAIN_FN inline int chainCompare(double exponent, double pf, double next, double draw) {
   const double logWeight = log(fabs(pf)), logNext = next == 0 ? -INFINITY : log(fabs(next));
-  for (;;) {
-    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, pair);
-    if (!isfinite(exponent)) return -1;
-    const MVMCMetropolisDecision decision =
-        realMetropolisDecision(logWeight, logNext, exponent, 1.0, draw);
-    if (!decision.valid) return -1;
+  const MVMCMetropolisDecision decision = realMetropolisDecision(logWeight, logNext, exponent, 1.0, draw);
+  if (!decision.valid) return -1;
 #ifdef __CUDACC__
-    if (draw > 0 && isfinite(logNext)) {
-      const double scale = 1 + fabs(logWeight) + fabs(logNext) + fabs(exponent);
-      const double margin = field ? m->fieldMargin : 0.0;
-      if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale + margin) {
-        /* Rebuild only the two affected fields in the original order
-         * and retry the same draw. A close log comparison with the
-         * rebuilt values still requires extended precision on the host. */
-        if (!margin) return -1;
-        field = NULL;
-        continue;
-      }
-    }
-#endif
-    return decision.accepted;
+  if (draw > 0 && isfinite(logNext)) {
+    const double scale = 1 + fabs(logWeight) + fabs(logNext) + fabs(exponent);
+    if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale) return -1;
   }
+#endif
+  return decision.accepted;
 }
 
 static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s, const int *cfg,
-    const int *slots, const ChainTableau *t, const double *doublon, const double *field,
+    const int *slots, const ChainTableau *t, const double *doublon, const int64_t *field,
     const ChainProposal *p, const double *repaired, ChainOutcome *out) {
   ChainHop hop;
   if (!chainOrient(cfg, p->pair, &hop)) return 0;
@@ -473,12 +440,9 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
   out->place = place;
   out->ratio = ratio;
   if (repaired ? !isfinite(next) : !chainRegular(fabs(s->pf), fabs(next))) return -2;
-  int accepted = -1;
-  if (!repaired) {
-    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, link.pair);
-    accepted = chainScreen(ratio, exponent, p->draw, field ? m->fieldMargin : 0.0);
-  }
-  if (accepted < 0) accepted = chainCompare(m, cfg, hop, doublon, field, link.pair, s->pf, next, p->draw);
+  const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, link.pair);
+  int accepted = repaired ? -1 : chainScreen(ratio, exponent, p->draw);
+  if (accepted < 0) accepted = chainCompare(exponent, s->pf, next, p->draw);
   if (accepted < 1) return accepted;
   /* Once the fast ratio needed repair, never reuse that update even
    * when the direct value itself is well separated from zero. A hop out
@@ -664,7 +628,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   const size_t offset = (size_t)id*n, orbitals = 2*(size_t)id*sites;
   int *occupied = m->occupied + offset, *order = m->order + offset;
   int *cfg = m->cfg + orbitals, *slots = m->slots + orbitals;
-  double *field = m->nj ? m->fields + (size_t)id*sites : NULL;
+  int64_t *field = m->nj ? m->fields + (size_t)id*sites : NULL;
   const double *doublon = m->doublon;
   uint64_t *marks = m->marks + orbitals;
   SFMTBlock *blocks = s->words + SFMT_BLOCKS;
@@ -707,12 +671,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
    * cursor and the occupations untouched. */
   if (!chainRebuild(m, s, occupied, &t, slots, work, order, initial))
     return chainFinish(m, id, s, ChainStartDeclined);
-  /* A block keeps the ordered fields of its configuration. Rejections,
-   * direct ratio checks and observations preserve the charges. A scalar
-   * worker needs only two fields per hop. */
-  double *cached = CHAIN_WIDTH > 1 ? field : NULL;
-  chainFields(m, cfg, cached);
-  const int incremental = cached && m->fieldMargin > 0.0;
+  /* The fields follow the configuration through every accepted hop. */
+  chainFields(m, cfg, field);
   for (int sample = -m->warmup; sample < per; ++sample) {
     int changed = sample <= 0;
     for (int k = 0; k < m->interval;) {
@@ -720,7 +680,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       int status = 0;
       if (CHAIN_LANE < length) {
         ChainOutcome *own = s->outcomes + CHAIN_LANE;
-        status = chainDecision(m, s, cfg, slots, &t, doublon, cached,
+        status = chainDecision(m, s, cfg, slots, &t, doublon, field,
                                chainProposal(m, s, &feed, CHAIN_LANE), NULL, own);
         own->action = status;
       }
@@ -741,7 +701,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         if (!chainRepairValue(m, occupied, move, work, order, &s->repair)) {
 #ifdef __CUDACC__
           chainSettle(&t);
-          if (chainCertainRejection(*m, occupied, cfg, slots, t.base, move, chosen->draw, work)) {
+          if (chainCertainRejection(*m, occupied, cfg, slots, t.base, field, move, chosen->draw, work)) {
             if (!CHAIN_LANE) ++s->tally.bounded;
             continue;
           }
@@ -749,7 +709,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
           return chainFinish(m, id, s, ChainRatioDeclined);
         }
         if (!CHAIN_LANE)
-          s->outcomes[last].action = chainDecision(m, s, cfg, slots, &t, doublon, cached, chosen,
+          s->outcomes[last].action = chainDecision(m, s, cfg, slots, &t, doublon, field, chosen,
                                                    &s->repair.pf, s->outcomes + last);
         CHAIN_SYNC();
         result.action = s->outcomes[last].action;
@@ -773,27 +733,20 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         }
       }
       /* No lane reads the configuration again before the exchange has
-       * joined them. The shifted fields serve only proposals. A borderline
-       * decision still requests full host replay. */
+       * joined them. */
       if (result.action == 1) {
-        const ChainShift shift = {incremental ? cached : NULL, m->coupling + (size_t)(hop.from % sites)*sites,
+        const ChainShift shift = {field, m->coupling + (size_t)(hop.from % sites)*sites,
                                   m->coupling + (size_t)(hop.dest % sites)*sites};
-        if (chainExchange(&t, result.place.row, result.place.col, result.place.sign * result.ratio, shift)) {
-          if (!incremental) chainFields(m, cfg, cached);
-          if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
-        }
+        if (chainExchange(&t, result.place.row, result.place.col, result.place.sign * result.ratio, shift) &&
+            isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
       CHAIN_SYNC();
-      chainFields(m, cfg, cached);
+      chainFields(m, cfg, field);
       if (!chainRebuild(m, s, occupied, &t, slots, work, order, 0.0))
         return chainFinish(m, id, s, ChainRefreshDeclined);
     }
-    /* Restore the original summation order before every measurement
-     * and keep the same error bound during discarded warmup intervals. */
-    if (incremental && changed) chainFields(m, cfg, cached);
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
-    if (!cached && changed) chainFields(m, cfg, field);
     ChainView view = {cfg, occupied, slots, &t, doublon, field, s->pf, m->terms + (size_t)id*m->nt,
                       green, work, order, &s->repair, 0};
     if (!chainObserve(m, &view, index, changed))

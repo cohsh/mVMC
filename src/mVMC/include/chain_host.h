@@ -137,6 +137,8 @@ static void chainOperators(ChainModel *m) {
     }
     m->density[k] = (ChainDensity){chainNumber(a), chainNumber(b)};
   }
+  /* Borrow the first tableau for the couplings until the input is admitted. */
+  double *charge = m->tableau;
   double peak = 0;
   for (int i = 0; i < NProj; ++i) {
     const double v = projectionParameter(i);
@@ -145,7 +147,7 @@ static void chainOperators(ChainModel *m) {
     peak = fmax(peak, fabs(v));
   }
   for (int i = 0; i < Nsite; ++i) {
-    if (m->nj) m->coupling[(size_t)i*Nsite+i] = 0;
+    if (m->nj) charge[(size_t)i*Nsite+i] = 0;
     if (m->ngutz) {
       const int g = GutzwillerIdx[i];
       if (g < 0 || g >= m->ngutz) chainError("invalid Gutzwiller index");
@@ -161,7 +163,7 @@ static void chainOperators(ChainModel *m) {
         const int p = pairIndex(JastrowIdx, i, j);
         if (p < 0 || p >= m->nj) chainError("invalid Jastrow index");
         if (m->rows) m->jastrow[pos] = p;
-        m->coupling[pos] = m->correlation[m->ngutz + p];
+        charge[pos] = m->correlation[m->ngutz + p];
       }
       if (m->rows) {
         const int p = OrbitalIdx[i][j], sign = OrbitalSgn[i][j];
@@ -171,16 +173,10 @@ static void chainOperators(ChainModel *m) {
       }
     }
   }
-  if (m->nj && !projectionFieldSize(peak, m->coupling))
-    chainError("correlation field exceeds its error bound");
-  /* An ordered rebuild contains at most sites terms. Every proposal
-   * interval adds at most two terms per accepted charge transfer. Bound
-   * the difference from rebuilding each field separately using the sum
-   * of absolute terms and the standard gamma(k) addition error bound.
-   * Include both fields, both histories and the squared amplitude. */
-  if (m->nj && m->interval <= m->sites) {
-    const double k = m->sites + 2.0*m->interval + 8.0;
-    m->fieldMargin = 16.0 * DBL_EPSILON * k * k * (1.0 + peak);
+  if (m->nj) {
+    if (!projectionFieldSize(peak, charge)) chainError("correlation field exceeds its error bound");
+    /* The admitted sums lie far inside the range of the integers. */
+    for (size_t k = 0; k < (size_t)Nsite*Nsite; ++k) m->coupling[k] = llrint(charge[k] / DBL_EPSILON);
   }
   if (m->rows && !m->orbitalSchedule) m->orbitalSchedule = chainOrbitalSchedule(m);
 }

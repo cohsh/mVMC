@@ -98,7 +98,7 @@ static CHAIN_FN inline int chainOutputSlot(const ChainModel *m, const int *occup
 
 /* The same matrix element enters kinetic energy and one-body output. */
 static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
-    const double *doublon, const double *field, ChainHop hop, double ratio, double pair) {
+    const double *doublon, const int64_t *field, ChainHop hop, double ratio, int64_t pair) {
   const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, pair);
   if (!isfinite(exponent) || !isfinite(ratio)) return NAN;
   /* A local-energy rounding difference feeds every later SR step.
@@ -110,7 +110,8 @@ static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
 typedef struct {
   const int *cfg, *occupied, *slots;
   const ChainTableau *t;
-  const double *doublon, *field;
+  const double *doublon;
+  const int64_t *field;
   double pf, *terms, *green, *work;
   int *order;
   ChainRepair *repair;
@@ -132,7 +133,7 @@ static CHAIN_FN inline int chainRepairTerm(const ChainModel *m, const ChainView 
   const HopTarget move = {v->cfg[hop.from], hop.dest};
   if (!chainRepairValue(m, v->occupied, move, v->work, v->order, v->repair)) return 0;
   if (CHAIN_LANE) return 1;
-  const double pair = chainLink(m, v->slots, v->t, hop).pair;
+  const int64_t pair = chainLink(m, v->slots, v->t, hop).pair;
   const double value = chainOneBody(m, v->cfg, v->doublon, v->field, hop, v->repair->pf / v->pf, pair);
   if (!isfinite(value)) return 0;
   if (label < m->nt) v->terms[label] = m->hopping[label] * value;
@@ -161,7 +162,7 @@ typedef struct { ChainLink link; double amplitude; } ChainTransfer;
 static CHAIN_FN inline ChainTransfer chainTransfer(const ChainModel *m, const ChainView *v,
                                                    ChainHop hop, int k, int stored) {
   if (stored) {
-    const ChainTransfer edge = {{v->terms[k], 0.0}, 1.0};
+    const ChainTransfer edge = {{v->terms[k], 0}, 1.0};
     return edge;
   }
   const ChainTransfer edge = {chainLink(m, v->slots, v->t, hop), m->hopping[k]};
