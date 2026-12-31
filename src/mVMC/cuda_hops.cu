@@ -151,14 +151,18 @@ int cudaHopsRun(CudaHops *h, const double *inverse, const int *occupied,
   return 1;
 }
 
-/* Check random initial states together before starting the long walks.
+/* The dynamic shared memory of a block holds the delayed vectors of its
+ * walker. The compiler addresses it directly, without a generic pointer.
+ *
+ * Check random initial states together before starting the long walks.
  * The first energy slot is free until the first observation. The tableau
  * and signed value are consumed together, even after a host repair. */
-static __global__ void startChains(ChainModel m) {
+static __global__ void startChains(ChainModel m, int limit) {
   __shared__ ChainStep state;
+  extern __shared__ double vectors[];
   const size_t id = blockIdx.x, offset = id*m.n;
   ChainTableau t;
-  double *work = chainOpen(&m, id, NULL, &t);
+  double *work = chainOpen(&m, id, vectors, limit, &t);
   chainReset(&state);
   const int ready = chainRebuild(&m, &state, m.occupied + offset, &t, m.slots + 2*id*m.sites,
                                  work, m.order + offset, 0.0);
@@ -167,14 +171,16 @@ static __global__ void startChains(ChainModel m) {
 }
 
 /* Completed walkers survive a retry. Every block reads the same initial
- * value before any lane can reach the first measurement. */
-static __global__ __launch_bounds__(hopThreads, 2) void sampleChains(ChainModel m, int shared, int prepared) {
+ * value before any lane can reach the first measurement. One block may use
+ * all registers of its processor. A second one would halve them and send
+ * the state of both to memory. */
+static __global__ __launch_bounds__(hopThreads, 1) void sampleChains(ChainModel m, int limit, int prepared) {
   __shared__ ChainStep state;
-  extern __shared__ double tile[];
+  extern __shared__ double vectors[];
   const int id = blockIdx.x;
   if (prepared && __syncthreads_or(threadIdx.x == 0 && m.result[id].complete == 1)) return;
   const double initial = prepared ? m.energy[id*(m.samples/m.count)] : 0.0;
-  runChain(&m, id, &state, shared ? tile : NULL, initial);
+  runChain(&m, id, &state, vectors, limit, initial);
 }
 
 /* Stage short panels of consecutive visits for compact SR. Read each
@@ -250,6 +256,27 @@ static int replayWalker(int id, const ChainResult *result) {
   return 0;
 }
 
+/* Shared bytes for as many delayed products as fit next to the static
+ * variables of both kernels. */
+static size_t chainShared(int sites) {
+  const void *const kernels[] = {(const void *)startChains, (const void *)sampleChains};
+  const size_t one = 2*(size_t)sites*sizeof(double);
+  size_t products = ChainDelay;
+  int id, limit;
+  if (cudaGetDevice(&id) != cudaSuccess ||
+      cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, id) != cudaSuccess) return 0;
+  for (const void *kernel : kernels) {
+    cudaFuncAttributes attrs;
+    if (cudaFuncGetAttributes(&attrs, kernel) != cudaSuccess || attrs.sharedSizeBytes > (size_t)limit) return 0;
+    const size_t fit = (limit - attrs.sharedSizeBytes) / one;
+    if (fit < products) products = fit;
+  }
+  for (const void *kernel : kernels)
+    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(products*one)) != cudaSuccess)
+      return 0;
+  return products*one;
+}
+
 int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspace,
                    ChainStart prepare) {
   host->recovered = 0;
@@ -259,22 +286,13 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   device.siteFactor = UINT32_MAX / host->sites;
   const size_t length = host->outputEnd - host->outputStart;
   const int fresh = !workspace->data;
-  /* The delayed vectors of a tableau belong next to the block. */
-  const size_t vectors = 2*ChainDelay*(size_t)host->sites*sizeof(double);
   if (fresh) {
     workspace->out = (unsigned char *)malloc(length);
-    if (!workspace->out || cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess)
-      return 0;
-    int id, limit;
-    cudaFuncAttributes attrs;
-    if (cudaGetDevice(&id) == cudaSuccess &&
-        cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, id) == cudaSuccess &&
-        cudaFuncGetAttributes(&attrs, sampleChains) == cudaSuccess &&
-        attrs.sharedSizeBytes < (size_t)limit && vectors <= (size_t)limit - attrs.sharedSizeBytes &&
-        cudaFuncSetAttribute(sampleChains, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                             (int)vectors) == cudaSuccess)
-      workspace->shared = vectors;
+    workspace->shared = chainShared(host->sites);
+    if (!workspace->out || !workspace->shared ||
+        cudaMalloc((void **)&workspace->data, host->bytes) != cudaSuccess) return 0;
   }
+  const int limit = (int)(workspace->shared / (2*(size_t)host->sites*sizeof(double)));
   /* Successful bins leave the exact occupations and SFMT states in place.
    * Only SR changes the parameters in the prefix before that snapshot. */
   unsigned char *data = workspace->data, *out = workspace->out;
@@ -292,13 +310,13 @@ int cudaChainBatch(ChainModel *host, unsigned char *buffer, ChainDevice *workspa
   int prepared = 0;
   while (ok) {
     if (starting) {
-      startChains<<<host->count, hopThreads>>>(device);
+      startChains<<<host->count, hopThreads, workspace->shared>>>(device, limit);
       const size_t bytes = host->count*sizeof(ChainResult);
       if (cudaGetLastError() != cudaSuccess ||
           cudaMemcpy(status, device.result, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) return 0;
       host->downloaded += bytes;
     } else {
-      sampleChains<<<host->count, hopThreads, workspace->shared>>>(device, workspace->shared != 0, prepared);
+      sampleChains<<<host->count, hopThreads, workspace->shared>>>(device, limit, prepared);
       if (cudaGetLastError() != cudaSuccess) return 0;
       if (size) {
         const size_t blocks = host->compact ? 1 + (host->rows-1)/MomentRows :

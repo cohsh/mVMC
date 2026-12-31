@@ -274,11 +274,12 @@ $$
 T_{ij} - (T_{iq}+\delta_{ip})(T_{pj}-\delta_{qj})/v .
 $$
 
-The block collects up to 16 of these outer products in shared memory
-before it adds them to the tableau. Every reader includes the pending
-products in their order, so the result depends neither on the number of
-lanes nor on the time of the addition. Both backends round a product and
-its sum together if the host processor has such an instruction.
+The block collects up to 16 of these outer products before it adds them
+to the tableau. They stay in shared memory, which holds fewer products on
+a large lattice. Every reader includes the pending products in their
+order, so the result depends neither on the number of lanes nor on the
+time of the addition. Both backends round a product and its sum together
+if the host processor has such an instruction.
 
 After $N_s$ accepted hops, or after a hop with a small ratio, the walker
 solves its tableau again. It starts from the pair amplitudes and exchanges

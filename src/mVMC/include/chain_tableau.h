@@ -24,13 +24,13 @@
  *
  * The exchange with pivot v = T_pq replaces T by
  *   T_ij - (T_iq + d_ip) (T_pj - d_qj) / v.
- * Keep up to ChainDelay of these products and add them together. Every
- * reader includes the products that are still pending, in their order, so
- * the result depends neither on the number of lanes nor on the time of
- * the addition. */
+ * Keep as many of these products as the vectors hold and add them
+ * together. Every reader includes the products that are still pending, in
+ * their order, so the result depends neither on the number of lanes nor on
+ * the time of the addition. */
 typedef struct {
   double *base, *left, *right;
-  int extent, pending;
+  int extent, pending, limit;
 } ChainTableau;
 
 typedef struct { double value; int index; } ChainPeak;
@@ -85,8 +85,8 @@ static CHAIN_FN inline double chainEntry(const ChainTableau *t, int row, int col
   return chainOwed(t, row, col, t->base[(size_t)row*t->extent + col]);
 }
 
-/* Add up to ChainDelay products of a column vector and a row vector to an
- * n by n array. The caller synchronizes before and after. */
+/* Add products of a column vector and a row vector to an n by n array. The
+ * caller synchronizes before and after. */
 static CHAIN_FN inline void chainApply(double *base, const double *left, const double *right,
                                        size_t n, int count) {
 #ifdef __CUDACC__
@@ -178,7 +178,7 @@ static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, doub
     valid &= isfinite(down[i]) && isfinite(across[i]);
   }
   if (!CHAIN_ALL(valid)) return 0;
-  if (++t->pending == ChainDelay) chainSettle(t);
+  if (++t->pending == t->limit) chainSettle(t);
   return 1;
 }
 
@@ -188,8 +188,8 @@ static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, doub
  * the electrons in their original order. Null tables number the rows and
  * columns by electron. Only lane zero returns the value.
  *
- * The next ChainDelay columns stay in the column vectors until each has its
- * turn, and every exchange reaches those that still wait. The rows follow
+ * A group of columns stays in the column vectors until each has its turn,
+ * and every exchange reaches those that still wait. The rows follow
  * together, since each lane can finish its own columns without the others. */
 static CHAIN_FN inline int chainEliminate(ChainTableau *t, int pairs, const int *up, const int *down,
                                           int offset, int *order, const double *scale, double *pf) {
@@ -200,8 +200,8 @@ static CHAIN_FN inline int chainEliminate(ChainTableau *t, int pairs, const int 
   double value = pairPfSign_real(pairs);
   long long power = 0;
   for (int a = CHAIN_LANE; a < pairs; a += CHAIN_WIDTH) order[a] = a;
-  for (int first = 0; first < pairs; first += ChainDelay) {
-    const int count = pairs - first < ChainDelay ? pairs - first : ChainDelay;
+  for (int first = 0; first < pairs; first += t->limit) {
+    const int count = pairs - first < t->limit ? pairs - first : t->limit;
     const int *site = down ? down + first : NULL;
 #define CHAIN_COLUMN(k) (site ? site[k] - offset : first + (k))
     CHAIN_SYNC();
@@ -284,8 +284,8 @@ static CHAIN_FN inline int chainResolved(const ChainModel *m, const int *occupie
   for (int k = CHAIN_LANE; k < pairs*pairs; k += CHAIN_WIDTH) error[k] = k % (pairs+1) ? 0.0 : -1.0;
   for (int a = CHAIN_LANE; a < pairs; a += CHAIN_WIDTH) sums[a] = 0.0;
   double norm = 0.0, inverse = 0.0, residual = 0.0;
-  for (int first = 0; first < pairs; first += ChainDelay) {
-    const int count = pairs - first < ChainDelay ? pairs - first : ChainDelay;
+  for (int first = 0; first < pairs; first += t->limit) {
+    const int count = pairs - first < t->limit ? pairs - first : t->limit;
     CHAIN_SYNC();
     CHAIN_ORDERED(ChainPair, term, k, CHAIN_LANE, count*pairs, CHAIN_WIDTH,
                   chainResidualTerm(m, occupied, slots, t, k % pairs, first + k/pairs), {
@@ -346,17 +346,17 @@ static CHAIN_FN inline int chainRefresh(const ChainModel *m, const int *occupied
   return 1;
 }
 
-/* Evaluate the signed Pfaffian after a hop without using the tableau. A
- * nonzero pivot left by cancellation need not resolve a rank. Refer
- * pivots within roundoff of the input column scale to the full host
- * factorization. A uniformly small column is admissible. */
+/* Evaluate the signed Pfaffian after a hop without reading the tableau. It
+ * settles first and lends its idle vectors. A nonzero pivot left by
+ * cancellation need not resolve a rank. Refer pivots within roundoff of the
+ * input column scale to the full host factorization. A uniformly small
+ * column is admissible. */
 static CHAIN_FN inline int chainDirectValue(const ChainModel *m, const int *occupied, HopTarget move,
-                                            double *scratch, int *order, double *pf) {
+                                            ChainTableau *walker, double *scratch, int *order, double *pf) {
   const int pairs = m->n/2, sites = m->sites;
-  const size_t square = (size_t)pairs*pairs, vectors = (size_t)ChainDelay*pairs;
-  ChainTableau t = {scratch, scratch + square, scratch + square + vectors, pairs, 0};
-  double *scale = t.right + vectors, value = 0.0;
-  CHAIN_SYNC();
+  ChainTableau t = {scratch, walker->left, walker->right, pairs, 0, walker->limit};
+  double *scale = scratch + (size_t)pairs*pairs, value = 0.0;
+  chainSettle(walker);
   for (int k = CHAIN_LANE; k < pairs*pairs; k += CHAIN_WIDTH) {
     const int a = k / pairs, b = k % pairs;
     const int up = a == move.row ? move.dest : occupied[a];

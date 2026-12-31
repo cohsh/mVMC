@@ -384,18 +384,19 @@ static void check_value_only(void) {
    * Distinguish an intrinsically small column from unresolved rank. */
   const int occupied[4] = {0, 1, 2, 3};
   const HopTarget none = {-1, 0};
-  double f[4] = {1, 0, 0, 0x1p-45}, scratch[2*(2 + 2*ChainDelay + 1)], pf = 0;
+  double f[4] = {1, 0, 0, 0x1p-45}, base[4] = {0}, vectors[4*ChainDelay], scratch[6], pf = 0;
+  ChainTableau t = {base, vectors, vectors + 2*ChainDelay, 2, 0, ChainDelay};
   int order[2];
   const ChainModel m = {.n = 4, .sites = 2, .pairing = f};
-  CHECK(chainDirectValue(&m, occupied, none, scratch, order, &pf) && pf == -f[3],
+  CHECK(chainDirectValue(&m, occupied, none, &t, scratch, order, &pf) && pf == -f[3],
         "small but resolved column");
   f[1] = f[2] = 1;
   f[3] = 1 + DBL_EPSILON;
   pf = 42;
-  CHECK(!chainDirectValue(&m, occupied, none, scratch, order, &pf) && pf == 42,
+  CHECK(!chainDirectValue(&m, occupied, none, &t, scratch, order, &pf) && pf == 42,
         "unresolved nonzero pivot must request host recovery");
   f[3] = 1 + 0x1p-30;
-  CHECK(chainDirectValue(&m, occupied, none, scratch, order, &pf) && pf == -0x1p-30,
+  CHECK(chainDirectValue(&m, occupied, none, &t, scratch, order, &pf) && pf == -0x1p-30,
         "small resolved determinant");
 }
 

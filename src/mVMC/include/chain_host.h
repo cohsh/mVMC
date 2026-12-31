@@ -229,7 +229,7 @@ static void initializeChains(ChainModel *m, MPI_Comm comm) {
 static int chainPrepareStart(const ChainModel *m, int id, double *pf) {
   const size_t offset = (size_t)id*m->n;
   ChainTableau t;
-  chainOpen(m, id, NULL, &t);
+  chainOpen(m, id, chainVectors(m, id), ChainDelay, &t);
   return chainFullRebuild(m, m->occupied + offset, &t, m->slots + 2*(size_t)id*m->sites,
                           m->order + offset, pf);
 }
@@ -242,7 +242,7 @@ static int hostChainBatch(ChainModel *m) {
 #pragma omp for reduction(&:success)
     for (int c = 0; c < m->count; ++c) {
       ChainStep state;
-      success &= runChain(m, c, &state, NULL, 0.0);
+      success &= runChain(m, c, &state, chainVectors(m, c), ChainDelay, 0.0);
     }
     if (success && elements) {
 #pragma omp for

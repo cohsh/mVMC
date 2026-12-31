@@ -109,7 +109,7 @@ static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
 /* The state of one walker during an observation. */
 typedef struct {
   const int *cfg, *occupied, *slots;
-  const ChainTableau *t;
+  ChainTableau *t;
   const double *doublon;
   const int64_t *field;
   double pf, *terms, *green, *work;
@@ -131,7 +131,7 @@ static CHAIN_FN inline double chainTerm(const ChainModel *m, const ChainView *v,
 static CHAIN_FN inline int chainRepairTerm(const ChainModel *m, const ChainView *v, int label) {
   const ChainHop hop = m->hop[label];
   const HopTarget move = {v->cfg[hop.from], hop.dest};
-  if (!chainRepairValue(m, v->occupied, move, v->work, v->order, v->repair)) return 0;
+  if (!chainRepairValue(m, v->occupied, move, v->t, v->work, v->order, v->repair)) return 0;
   if (CHAIN_LANE) return 1;
   const int64_t pair = chainLink(m, v->slots, v->t, hop).pair;
   const double value = chainOneBody(m, v->cfg, v->doublon, v->field, hop, v->repair->pf / v->pf, pair);

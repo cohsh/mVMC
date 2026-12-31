@@ -76,10 +76,10 @@ typedef struct {
 /* Evaluate the signed Pfaffian after one hop. A host worker resolves a
  * declined value with the full skew factorization, including a zero. */
 static CHAIN_FN inline int chainRepairValue(const ChainModel *m, const int *occupied, HopTarget move,
-                                            double *work, int *order, ChainRepair *repair) {
+                                            ChainTableau *t, double *work, int *order, ChainRepair *repair) {
   CHAIN_SYNC();
   if (!CHAIN_LANE) ++repair->count;
-  if (chainDirectValue(m, occupied, move, work, order, &repair->pf)) return 1;
+  if (chainDirectValue(m, occupied, move, t, work, order, &repair->pf)) return 1;
 #ifndef __CUDACC__
   int *idx = chainSites(m, occupied);
   if (idx) {
@@ -441,7 +441,7 @@ static CHAIN_FN inline void chainColumn(const ChainModel *m, const int *occupied
                                         const int *slots, ChainTableau *t, double *output) {
   /* The idle vectors of a settled tableau stage any column that fits. */
   chainSettle(t);
-  double *column = (size_t)m->rows <= 2*ChainDelay*(size_t)t->extent ? t->left : output;
+  double *column = (size_t)m->rows <= 2*(size_t)t->limit*t->extent ? t->left : output;
   for (int i = CHAIN_LANE; i < m->rows; i += CHAIN_WIDTH) column[i] = i == 0;
   CHAIN_SYNC();
   int workers = 1;
@@ -478,20 +478,27 @@ static CHAIN_FN inline void chainColumn(const ChainModel *m, const int *occupied
   CHAIN_SYNC();
 }
 
-/* Bind the tableau of one walker. The return value is its remaining work
- * space. A block can supply its own vectors. */
-static CHAIN_FN inline double *chainOpen(const ChainModel *m, int id, double *vectors, ChainTableau *t) {
-  const size_t sites = m->sites, delayed = ChainDelay*sites;
-  double *own = m->scratch + (size_t)id*m->work;
+/* Bind the tableau of one walker to vectors for a number of delayed
+ * products. A block keeps them in its shared memory. The return value is the
+ * work space of the walker. */
+static CHAIN_FN inline double *chainOpen(const ChainModel *m, int id, double *vectors, int limit,
+                                         ChainTableau *t) {
+  const size_t sites = m->sites;
   t->base = m->tableau + (size_t)id*sites*sites;
-  t->left = vectors ? vectors : own;
-  t->right = t->left + delayed;
+  t->left = vectors;
+  t->right = vectors + limit*sites;
   t->extent = m->sites;
   t->pending = 0;
-  return own + 2*delayed;
+  t->limit = limit;
+  return m->scratch + (size_t)id*m->work;
 }
 
 #ifndef __CUDACC__
+/* The delayed vectors of a host worker follow the work space of its walker. */
+static double *chainVectors(const ChainModel *m, int id) {
+  return m->scratch + (id + (size_t)1)*m->work - 2*ChainDelay*(size_t)m->sites;
+}
+
 /* Fill the tableau of one configuration from the inverse of its complete
  * skew matrix. The blocks between equal spins vanish exactly. Residuals
  * found there have no more digits than the block that is used. */
@@ -596,7 +603,7 @@ static CHAIN_FN inline int chainFinish(const ChainModel *m, int id, const ChainS
 }
 
 static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, double *vectors,
-                                    double initial) {
+                                    int limit, double initial) {
   const int n = m->n, sites = m->sites, per = m->samples / m->count;
   const size_t offset = (size_t)id*n, orbitals = 2*(size_t)id*sites;
   int *occupied = m->occupied + offset, *order = m->order + offset;
@@ -607,7 +614,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   SFMTBlock *blocks = s->words + SFMT_BLOCKS;
   ChainFeed feed = {m->streams[id].idx, 0, 0};
   ChainTableau t;
-  double *work = chainOpen(m, id, vectors, &t);
+  double *work = chainOpen(m, id, vectors, limit, &t);
 #ifdef __CUDACC__
   if (sites <= 256) {
     for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) s->labels[i] = occupied[i];
@@ -671,9 +678,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       }
       if (result.action == -2) {
         const HopTarget move = {result.label, result.hop.dest};
-        if (!chainRepairValue(m, occupied, move, work, order, &s->repair)) {
+        if (!chainRepairValue(m, occupied, move, &t, work, order, &s->repair)) {
 #ifdef __CUDACC__
-          chainSettle(&t);
           if (chainCertainRejection(*m, occupied, cfg, slots, t.base, field, move, chosen->draw, work)) {
             if (!CHAIN_LANE) ++s->tally.bounded;
             continue;

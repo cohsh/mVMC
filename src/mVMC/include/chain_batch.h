@@ -10,8 +10,8 @@ typedef struct { int first, second; } ChainDensity;
 typedef struct { int doubles, staggered; } ChainSquare;
 enum { ChainKineticControl, ChainChargeControl, ChainSpinControl, ChainCurrentControl, ChainControlCount };
 typedef struct { double values[ChainControlCount]; } ChainControl;
-/* Outer products that one tableau collects before it adds them, ordered
- * partial sums of one visit, and visits that share a word of marks. */
+/* Outer products that one tableau collects at most before it adds them,
+ * ordered partial sums of one visit, and visits that share a word of marks. */
 enum { ChainDelay = 16, ChainGroups = 256, ChainMarks = 64 };
 typedef struct { int accepted, refreshes, complete, bounded; size_t direct; } ChainResult;
 typedef struct {
@@ -61,10 +61,10 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   const size_t observations = (size_t)m->ng + m->nd, rows = m->rows;
   if (sizeof(size_t) < 8 || n < 2 || sites < 2 || !count || !total || total % count ||
       n > 2*sites || sites > SIZE_MAX/64/sites/count) return 0;
-  /* Private work of one walker: the delayed vectors, one matrix over the
-   * electron pairs with its own vectors and its column scales. */
+  /* Private work of one walker: a matrix over the electron pairs with its
+   * column scales, and the delayed vectors of a host worker. */
   const size_t pairs = n/2;
-  m->work = 2*ChainDelay*sites + pairs*(pairs + 2*ChainDelay + 1);
+  m->work = pairs*(pairs + 1) + 2*ChainDelay*sites;
 #define CHAIN_ARRAY(field, type, length) do {                                \
   const size_t entries = (length);                                          \
   if (entries > (SIZE_MAX - bytes - 7) / sizeof(type)) return 0;             \
