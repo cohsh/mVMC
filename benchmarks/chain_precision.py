@@ -314,8 +314,8 @@ def measure_budgets(args, plan, builds, templates, out, journal):
     policy = plan["policy"]
     scored, anchors = [], {}
     layout = None
-    # An additional current-binary replay provides the independent
-    # density contraction and ordered diagnostics for both schedules.
+    # An additional traced run of each build provides the independent
+    # density contraction and the ordered diagnostics of its own walkers.
     schedule = [*opportunities(plan), ("trace", ARMS)]
     for turn, order in schedule:
         traced = turn == "trace"
@@ -323,8 +323,7 @@ def measure_budgets(args, plan, builds, templates, out, journal):
         pair = dict(round=turn, order=order)
         replay = journal.begin(pair, paths)
         for k, path in zip(order, paths):
-            build = builds["candidate" if traced else k]
-            v = _trial(args, templates[k], build, k, path, policy, replay, traced)
+            v = _trial(args, templates[k], builds[k], k, path, policy, replay, traced)
             if layout is None:
                 layout = v["placement"]
             history = (v["counters"]["accepted"], v["counters"]["refreshes"], v["means"],
