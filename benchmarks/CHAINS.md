@@ -274,7 +274,7 @@ $$
 T_{ij} - (T_{iq}+\delta_{ip})(T_{pj}-\delta_{qj})/v .
 $$
 
-The block collects up to 16 of these outer products before it adds them
+The block collects up to 24 of these outer products before it adds them
 to the tableau. They stay in shared memory, which holds fewer products on
 a large lattice. Every reader includes the pending products in their
 order, so the result depends neither on the number of lanes nor on the

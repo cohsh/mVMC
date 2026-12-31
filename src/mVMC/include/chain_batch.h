@@ -12,7 +12,7 @@ enum { ChainKineticControl, ChainChargeControl, ChainSpinControl, ChainCurrentCo
 typedef struct { double values[ChainControlCount]; } ChainControl;
 /* Outer products that one tableau collects at most before it adds them,
  * ordered partial sums of one visit, and visits that share a word of marks. */
-enum { ChainDelay = 16, ChainGroups = 256, ChainMarks = 64 };
+enum { ChainDelay = 24, ChainGroups = 256, ChainMarks = 64 };
 typedef struct { int accepted, refreshes, complete, bounded; size_t direct; } ChainResult;
 typedef struct {
   int n, sites, nt, ng, nd, nu, ngutz, nj, rows;
