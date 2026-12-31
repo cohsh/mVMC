@@ -1,5 +1,6 @@
 """Inspect mVMC acceptance, SR histories, ordered series or independent runs."""
 import argparse
+from functools import reduce
 import json
 import math
 import os
@@ -17,6 +18,65 @@ sys.path.insert(0, str(ROOT / "skills/mvmc-analysis/scripts"))
 sys.path.insert(0, str(ROOT / "test/python"))
 from mvmc_data import read_energy, read_energy_bin, read_srinfo, read_table
 from regression import chain_reports, modpara_values, read_time
+from student_t import student_t_two_sided
+
+# Two-sided Gaussian tail beyond three standard deviations.
+SIGNIFICANCE = math.erfc(3 / math.sqrt(2))
+
+
+def familywise(tests):
+    """Bound the chance that the smallest of several p-values arises by chance.
+
+    The Bonferroni bound holds for any dependence between the tests.
+    Unavailable tests carry None and do not count.
+    """
+    known = {key: p for key, p in tests.items() if p is not None}
+    if not known:
+        return dict(tests=0, smallest=None, smallest_p=None, p=None)
+    key = min(known, key=known.get)
+    return dict(tests=len(known), smallest=key, smallest_p=known[key],
+                p=min(1.0, len(known) * known[key]))
+
+
+# Equal consecutive parts of each chain compared by the family-wise screen.
+# A replica displaced during half of its chain then stands out in four.
+PARTS = 8
+# Numerical resolution of the screen. Part means are rounded to GRID steps
+# per typical spread and count as equally extreme beyond REACH spreads.
+GRID, REACH = 64, 16
+
+
+def extreme_replica(parts, seeds, signs):
+    """Test the replica with the most extreme signed sum over its chain parts.
+
+    Independent replicas share one distribution in each part. When the
+    parts of a chain are also independent of each other, any choice of one
+    value per part is as likely as an observed replica. Count the choices
+    at least as extreme as the largest and the smallest observed sum, then
+    allow for both tails and for the selection among replicas. The count
+    is exact for the rounded values and assumes no distributional shape.
+    An unusual part alone does not single out a replica, since any
+    replica could have drawn it.
+    """
+    data = np.asarray(parts, dtype=float) * signs
+    replicas = len(data)
+    spreads = data.std(axis=0)
+    spread = float(np.median(spreads)) or float(spreads.max())
+    if not spread:
+        return dict(seed=None, tail=None, standardized=None, p=1.0)
+    steps = np.rint((data - np.median(data, axis=0)) * (GRID / spread))
+    steps = np.clip(steps, -GRID * REACH, GRID * REACH).astype(np.int64)
+    steps -= steps.min(axis=0)
+    # Number of choices for each possible sum. Small counts stay exact.
+    counts = reduce(np.convolve, [np.bincount(column).astype(float) for column in steps.T])
+    sums = steps.sum(axis=1)
+    high, low = counts[sums.max():].sum(), counts[:sums.min() + 1].sum()
+    worst = int(np.argmax(sums) if high <= low else np.argmin(sums))
+    # Location and scale of one random choice, for a readable distance.
+    scale = math.sqrt(float(steps.var(axis=0).sum()))
+    return dict(seed=int(seeds[worst]), tail="high" if high <= low else "low",
+                standardized=(float(sums[worst]) - float(steps.mean(axis=0).sum())) / scale,
+                p=min(1.0, 2 * replicas * float(min(high, low)) / float(replicas)**steps.shape[1]))
 
 
 def replica_statistics(means, seeds, *, chains=()):
@@ -50,6 +110,18 @@ def replica_statistics(means, seeds, *, chains=()):
             if summary["se"] > 3 * expected:
                 summary["reasons"].append("Replica scatter exceeds the within-chain prediction")
                 summary["status"] = "attention"
+        # Judge the replicas as one family. A fixed limit for each replica
+        # would flag nearly every large stationary ensemble.
+        table = [c.get("parts") for c in chains]
+        if None not in table:
+            late = np.repeat([-1.0, 1.0], PARTS // 2)
+            for key, label, signs in (("extreme_mean", "replica mean", abs(late)),
+                                      ("extreme_shift", "half-to-half shift", late)):
+                summary[key] = test = extreme_replica(table, seeds, signs)
+                if test["p"] < SIGNIFICANCE:
+                    summary["reasons"].append(
+                        f"Most extreme {label} exceeds the family-wise three-sigma level")
+                    summary.update(status="inconclusive", se=None)
     return summary
 
 
@@ -204,11 +276,20 @@ def ordered(values, series_tool, *, discard=0, lag_unit="sample"):
     values = np.asarray(values, dtype=float)
     if values.ndim != 1:
         raise ValueError("Expected one ordered series")
-    return ordered_rows(values[None, :], series_tool, discard=discard, lag_unit=lag_unit)[0]
+    result, = ordered_rows(values[None, :], series_tool, discard=discard, lag_unit=lag_unit)
+    if result["equilibration"] == "possible drift":
+        # A lone series has no ensemble to compare with.
+        result["reasons"].append("Large half-to-half shift. Check longer warmup and independent starts.")
+        result.update(se=None, tau_int=None, effective_samples=None, status="inconclusive")
+    return result
 
 
 def ordered_rows(rows, series_tool, *, discard=0, lag_unit="sample"):
-    """Estimate full and split traces without crossing walker boundaries."""
+    """Estimate full and split traces without crossing walker boundaries.
+
+    A shift above three of its own standard errors only labels a row.
+    Pass the rows to replica_statistics to judge an ensemble as a family.
+    """
     rows = np.asarray(rows, dtype=float)
     if rows.ndim != 2 or not len(rows) or not np.isfinite(rows).all():
         raise ValueError("Expected one finite value per observation")
@@ -223,6 +304,14 @@ def ordered_rows(rows, series_tool, *, discard=0, lag_unit="sample"):
         return results
     first = _estimates(rows[:, :half], series_tool)
     last = _estimates(rows[:, -half:], series_tool)
+    # Equal consecutive parts inside each half for the family-wise screen.
+    length = half // (PARTS // 2) if len(rows) > 1 else 0
+    if length:
+        starts = [origin + k * length for origin in (0, rows.shape[1] - half)
+                  for k in range(PARTS // 2)]
+        means = np.stack([rows[:, s:s+length].mean(axis=1) for s in starts], axis=1)
+        for result, row in zip(results, means):
+            result["parts"] = row.tolist()
     for result, early, late in zip(results, first, last):
         difference = late["mean"] - early["mean"]
         result.update(half_length=half, late_minus_early=difference)
@@ -231,8 +320,6 @@ def ordered_rows(rows, series_tool, *, discard=0, lag_unit="sample"):
             result["half_shift_in_se"] = difference / scale
             if abs(difference) > 3 * scale:
                 result["equilibration"] = "possible drift"
-                result["reasons"].append("Large half-to-half shift. Check longer warmup and independent starts.")
-                result.update(se=None, tau_int=None, effective_samples=None, status="inconclusive")
         else:
             result["reasons"].append("Insufficient variation or length for the split comparison")
             result["status"] = "inconclusive"
@@ -300,8 +387,10 @@ def paired_walker_check(raw, adjusted, label="correction"):
             stats.update(status="unchanged", reasons=[])
         elif stats["se"] is None:
             reasons.append(f"Unresolved uncertainty in nonzero {label} for {name}")
-        elif abs(stats["mean"]) > 3 * stats["se"]:
-            reasons.append(f"Mean {label} exceeds three SE for {name}")
+        else:
+            stats["p"] = student_t_two_sided(stats["mean"] / stats["se"], stats["n"] - 1)
+            if abs(stats["mean"]) > 3 * stats["se"]:
+                reasons.append(f"Mean {label} exceeds three SE for {name}")
         quantities[name] = stats
     return dict(reasons=reasons, quantities=quantities)
 
@@ -386,11 +475,15 @@ def diagnose(args):
         if args.mode == "replicas":
             values = [one_bin(path) for path in args.files]
         else:
-            chains = [ordered(read_table(path, 1)[:, 0], args.series_tool, discard=args.discard)
-                      for path in args.files]
+            series = [read_table(path, 1)[:, 0] for path in args.files]
+            if len(series) == 1:
+                chains = [ordered(series[0], args.series_tool, discard=args.discard)]
+                if args.seeds is None:
+                    return check_precision(chains[0], args.target_se)
+            else:
+                # Several equal-length chains are judged together as one family.
+                chains = ordered_rows(series, args.series_tool, discard=args.discard)
             values = [chain["mean"] for chain in chains]
-            if len(chains) == 1 and args.seeds is None:
-                return check_precision(chains[0], args.target_se)
         if args.seeds is None:
             raise ValueError("Multiple chains require distinct --seeds")
         result = replica_statistics(values, args.seeds, chains=chains)

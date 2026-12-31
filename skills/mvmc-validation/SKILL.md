@@ -32,7 +32,7 @@ Check `SamplingDiagnostics_CLI` for constant, drifting and trapped
 walkers. The negative-hopping plaquette checks all 16 configurations
 against exact conditional expectations. Test the signed transfer pairs
 before fitting any coefficients. For `chain-precision`, preserve the
-ordered diagnostics, including every split warning. A CPU replay
+ordered diagnostics, including every listed walker and test. A CPU replay
 invalidates GPU timing. For independent validation blocks, follow
 the [panel checks](../../benchmarks/SAMPLING.md#independent-precision-and-warmup-validation)
 and retain the per-walker audit alongside the block summary.

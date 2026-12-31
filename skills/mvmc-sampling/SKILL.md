@@ -66,12 +66,31 @@ SE across independent means with the within-chain prediction. Inspect
 the signed half shifts across walkers as well. A common trend can be
 too small to detect in any single walker. A shared shift above three
 SE or identical nonzero shifts across walkers require follow-up. Classical
-split R-hat above 1.01, unresolved autocorrelation or a three-SE drift
-warning leaves the combined SE and effective count inconclusive. The
-Gaussian Bonferroni reference describes the largest absolute half-chain
-shift across walkers for that observable. It cannot clear a warning.
-Repeat with longer chains and independent starts, keeping all walkers.
-An estimated SE alone cannot establish SR convergence.
+split R-hat above 1.01 or unresolved autocorrelation leaves the combined
+SE and effective count inconclusive. `drift_seeds` lists each walker
+beyond three of its own SE. Large stationary ensembles usually contain
+some, so the list alone decides nothing. The [family-wise screen](references/cli.md#interpret-the-screening-diagnostics)
+decides whether one walker stands apart. Its p-values are in `tests`.
+`significance` allows for every such test in the report. Use it when
+many ensembles are judged together. Repeat with longer chains and
+independent starts, keeping all walkers. An estimated SE alone cannot
+establish SR convergence.
+
+Before relying on these checks for another ensemble size, chain length
+or observable, count their warnings on synthetic walkers. For example,
+
+```sh
+python3 skills/mvmc-sampling/scripts/calibrate.py --chains 144 --visits 2304 \
+  --observable 4 gaussian --observable 21 square --trials 1000 --jobs 16 \
+  --series-tool "${BUILD_DIR:-build}/tool/mvmc_series"
+```
+
+Each observable takes a statistical inefficiency and a shape. `square`
+gives the skewed distribution of a squared order parameter. Add
+`--defect offset 5`, `jump 5` or `drift 3` to displace one walker
+throughout, one walker after the midpoint, or every walker before it.
+The first two sizes are in standard deviations of a walker mean. The
+last is the resulting bias in standard errors of the ensemble mean.
 
 For [conditional hopping controls](../../benchmarks/SAMPLING.md#conditional-hopping-controls),
 use separate pilot and production runs with `MVMC_CHAIN_CONTROL=1`,
@@ -80,8 +99,8 @@ use separate pilot and production runs with `MVMC_CHAIN_CONTROL=1`,
 inputs and move schedule and use disjoint seed ranges. Check both
 `observables` and `adjusted.observables`, then `correction_check`.
 Keep a warning on either estimate. The joint `reversal` test retains
-correlations between observables. Its p-value addresses a common drift
-and cannot clear a single-walker warning.
+correlations between observables. Its p-value addresses a common drift.
+It says nothing about a single walker.
 
 For an [independent repeatability check](../../benchmarks/SAMPLING.md#independent-precision-and-warmup-validation),
 use `chain-precision --validation-panel BLOCKS EXTRA` with the original

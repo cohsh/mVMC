@@ -54,10 +54,25 @@ Only use unweighted series for these examples.
   estimates. Eight is a screening floor. Much longer chains may be necessary.
 - The split comparison uses equally long early and late portions. A shift
   exceeding three times the quadrature sum of their estimated errors flags
-  possible drift. Adjacent portions can remain dependent. This screen
-  cannot establish equilibration or a formal significance level. If either
-  half lacks a usable error estimate, the precision decision stays open
-  even when a full-series estimate is available.
+  possible drift. For a single series this withholds the estimate.
+  Adjacent portions can remain dependent. This screen cannot establish
+  equilibration or a formal significance level. If either half lacks a
+  usable error estimate, the precision decision stays open even when a
+  full-series estimate is available.
+- Several traces are judged as one family. A trace beyond three of its
+  own errors keeps the `possible drift` label and the estimate. Among
+  144 stationary traces at least one such label is expected in about one
+  ensemble in three, for each observable. Instead each trace is cut into
+  eight consecutive parts. `extreme_mean` asks whether one trace stays
+  above or below the others throughout. `extreme_shift` asks whether one
+  trace changes between its halves unlike the others. Each p-value is an
+  exact count over every choice of one value per part. It assumes no
+  distribution and allows for both tails and for the selection among
+  traces. A value below 0.0027 withholds the estimate.
+- The count treats the parts of one trace as independent, so check split
+  R-hat first. An unusual part alone does not single out a trace, since
+  any trace could have drawn it. A displacement must persist over about
+  three parts. Two traces cannot reach the level.
 - For independent traces compare the SE across replica means to the
   prediction from within-chain errors. A discrepancy above a factor of
   three merits inspection of sectors, starting states and thermalization.

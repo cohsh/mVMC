@@ -5,7 +5,8 @@ from statistics import median
 
 import numpy as np
 
-from diagnose import ordered_rows, replica_statistics
+from diagnose import SIGNIFICANCE, familywise, ordered_rows, replica_statistics
+from student_t import student_t_two_sided
 
 
 RHAT_LIMIT = 1.01
@@ -26,19 +27,15 @@ def split_rhat(values):
 
 
 def _drift(chains):
-    """Screen for shared drift while retaining every individual warning."""
+    """Screen for shared drift and list every walker beyond its own limit."""
+    # Each listed walker exceeds three of its own standard errors. The
+    # list makes no allowance for the number of walkers examined.
     flagged = [c["seed"] for c in chains if c["equilibration"] == "possible drift"]
     shifts = [abs(c["half_shift_in_se"]) for c in chains if "half_shift_in_se" in c]
-    largest = max(shifts, default=None)
-    # Gaussian reference for the largest absolute shift over one observable.
-    # Estimated uncertainties and serial dependence preclude an exact test.
-    reference = None
-    if len(shifts) == len(chains):
-        reference = min(1.0, len(shifts) * math.erfc(largest / math.sqrt(2)))
 
     # Pair the halves of each walker before estimating scatter across seeds.
     # An identical nonzero shift has no estimable standardized displacement.
-    average = se = standardized = common = None
+    average = se = standardized = common = p = None
     if all("late_minus_early" in c for c in chains):
         paired = replica_statistics([c["late_minus_early"] for c in chains],
                                     [c["seed"] for c in chains])
@@ -46,13 +43,14 @@ def _drift(chains):
         if se:
             standardized = average / se
             common = abs(average) > 3 * se
+            p = student_t_two_sided(standardized, paired["n"] - 1)
         elif paired["n"] > 1 and paired["minimum"] == paired["maximum"]:
             common = average != 0
     return dict(drift_seeds=flagged, tested_chains=len(shifts),
                 mean_half_shift=average, half_shift_se=se,
-                mean_half_shift_in_se=standardized, common_drift=common,
-                largest_abs_half_shift_in_se=largest,
-                gaussian_bonferroni_reference=reference)
+                mean_half_shift_in_se=standardized, mean_half_shift_p=p,
+                common_drift=common,
+                largest_abs_half_shift_in_se=max(shifts, default=None))
 
 
 def _reuse(row, values, seed, discard, lag_unit):
@@ -85,6 +83,7 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
     means = [c["mean"] for c in chains]
     stats = replica_statistics(means, seeds, chains=chains)
     reasons = list(stats["reasons"])
+    extremes = {key: stats.get(key) for key in ("extreme_mean", "extreme_shift")}
     between = stats["se"]
     if between is None:
         # Keep the raw scatter for diagnosis even when mixing is unresolved.
@@ -94,11 +93,21 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
         reasons.append("Split R-hat unavailable")
     elif rhat > limit:
         reasons.append("Split R-hat exceeds the specified limit")
-    diagnostic = _drift(chains)
+    diagnostic = dict(_drift(chains), **extremes)
     if diagnostic["common_drift"]:
         reasons.append("Identical nonzero half-to-half shifts across chains"
                        if diagnostic["half_shift_se"] is None else
                        "Mean half-to-half shift exceeds three SE across chains")
+    # Keep each calibrated p-value so that a larger report can allow for
+    # every test it contains.
+    tests = dict(mean_half_shift=diagnostic["mean_half_shift_p"],
+                 **{key: test and test["p"] for key, test in extremes.items()})
+    if len(seeds) > 1 and None in extremes.values():
+        reasons.append("Family-wise replica screen unavailable")
+    # A report with further reasons has a problem beyond these tests.
+    local = [key for key, test in extremes.items() if test and test["p"] < SIGNIFICANCE]
+    if diagnostic["common_drift"] and diagnostic["half_shift_se"] is not None:
+        local.append("mean_half_shift")
 
     tau = ess = None
     if not reasons:
@@ -110,7 +119,7 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
                 mean=stats["mean"], se=None if reasons else between,
                 between_chain_se=between, within_chain_se=stats.get("within_chain_se"),
                 tau_int_median=tau, effective_samples=ess, split_rhat=rhat,
-                diagnostic=diagnostic, per_chain=chains)
+                diagnostic=diagnostic, tests=tests, local_warnings=local, per_chain=chains)
 
 
 def walker_seeds(seeds):
@@ -226,4 +235,11 @@ def diagnose_ensemble(observables, seeds, series_tool, *, discard=0, lag_unit="s
     reasons = [f"{name}: {reason}" for name, item in results.items() for reason in item["reasons"]]
     return dict(status="inconclusive" if reasons else "estimated", reasons=reasons,
                 seeds=seeds, visits_per_chain=visits - discard, discard=discard,
-                lag_unit=lag_unit, rhat_limit=float(rhat_limit), observables=results)
+                lag_unit=lag_unit, rhat_limit=float(rhat_limit),
+                significance=familywise(calibrated_tests(results)), observables=results)
+
+
+def calibrated_tests(observables, prefix=""):
+    """Label the p-value of every calibrated test in one set of observables."""
+    return {f"{prefix}{name}.{key}": p for name, item in observables.items()
+            for key, p in item["tests"].items()}
