@@ -243,82 +243,93 @@ exploratory comparison with 144 walkers.
 
 ## What runs on the device
 
-The host reads input, initializes valid configurations and captures
-one SFMT state per chain. The first bin uploads the orbital table,
-operators, coefficients, occupations and streams. Fixed-state bins reuse
-the same allocation and the updated device state. SR uploads the changed
-parameter tables at each step. Each block owns one chain. It generates proposals, evaluates signed
-Pfaffian ratios and Metropolis decisions, updates the inverse and
-periodically rebuilds it.
+The host reads input and draws a valid configuration for each chain. It
+factorizes the first draws of all further chains in parallel. A chain
+whose draw has no amplitude repeats the serial search. The first bin
+uploads the pair amplitudes, operators, coefficients, occupations and
+SFMT states. Fixed-state bins reuse the same allocation and the updated
+device state. SR uploads the changed parameter tables at each step. Each
+block owns one chain. The scalar host backend compiles the same
+[chain loop](../src/mVMC/include/chain_step.h).
 
-In the default sampler a hop may draw several destinations before finding an empty site.
-The GPU [decodes possible starting positions](../src/mVMC/include/chain_step.h)
-in the current SFMT block with a private cursor per lane. Starting at the
-actual cursor, it follows the next unused word after each draw to select
-up to 32 consecutive proposals. Only the first proposal can refill SFMT.
-The search window limits parallel work without capping destination retries.
+### Walker state
 
-A warp vote selects the first acceptance or unresolved ratio.
-Rejected moves preserve the configuration. Only the words through the
-selected proposal advance the stream. The device can stage independent
-terms for several proposal dots together. Each decision still subtracts
-the products in electron order.
+Without pairs of equal spins the Pfaffian reduces to the determinant of
+the block $F$ of pair amplitudes $\varphi$ between the occupied up and
+the occupied down sites. For $N_s$ sites each walker keeps an
+$N_s \times N_s$ [tableau](../src/mVMC/include/chain_tableau.h) $T$ in
+$8N_s^2$ bytes.
 
-For a charge field $h_i = \sum_k V_{ik} q_k$ with zero diagonal,
-a hop from $a$ to $b$ changes only two charges. The device updates
-$h_i$ by subtracting $V_{ia}$ and adding $V_{ib}$ when the block covers
-all sites and the interval contains at most one proposal per site on
-average. It restores the full ordered sum before measurement and after
-each discarded warmup interval. The incremental values only affect
-proposals. Intervals with more proposals use the full field calculation.
+| Row | Occupied up site | Empty down site |
+|---|---|---|
+| Empty up site | $\varphi F^{-1}$ | $\varphi - \varphi F^{-1}\varphi$ |
+| Occupied down site | $F^{-1}$ | $-F^{-1}\varphi$ |
 
-Let $K$ be the site count plus twice the number of proposals in an
-interval plus eight, and $P$ the maximum absolute projector coefficient.
-At most $K$ terms of magnitude at most $P$ contribute to either field
-history. The addition error is bounded by the absolute term sum times
-$K u/(1-Ku)$ for unit roundoff $u$. To cover two fields, both histories
-and the squared amplitude, the decision guard adds
-$16\,\epsilon K^2(1+P)$ to the log-ratio margin, with
-$\epsilon$ the binary64 machine epsilon. A borderline comparison
-first recomputes the two fields in site order using the same draw.
-An unresolved comparison still requests host replay.
-The [implementation](../src/mVMC/include/chain_host.h)
-retains the charge-field and inverse checks.
+Every amplitude ratio of a single hop is one entry, with the opposite
+sign for a down electron. Neither a proposal nor a transfer term needs a
+sum over the electrons. An accepted hop exchanges the site of row $p$
+with the site of column $q$. With the pivot $v=T_{pq}$ the entries become
 
-Regular accepted hops use the shared
-[skew correction](../src/mVMC/include/single_row_correction.h).
-The single-component rebuild uses the exact opposite-spin determinant
-reduction with pivoting, a condition check and an inverse residual check.
+$$
+T_{ij} - (T_{iq}+\delta_{ip})(T_{pj}-\delta_{qj})/v .
+$$
 
-For these device chains the same-spin blocks of the inverse are zero.
-After an accepted hop, only half the columns can contribute to the
-update vector. The block computes those products alongside the charge
-fields. The two off-diagonal blocks keep their own rounded values.
-If the scaled vectors fail the paired correction checks, the walker
-rebuilds its inverse. The host retains a general skew fallback and
-evaluates the complete product.
+The block collects up to 16 of these outer products in shared memory
+before it adds them to the tableau. Every reader includes the pending
+products in their order, so the result depends neither on the number of
+lanes nor on the time of the addition. Both backends round a product and
+its sum together if the host processor has such an instruction.
+
+After $N_s$ accepted hops, or after a hop with a small ratio, the walker
+solves its tableau again. It starts from the pair amplitudes and exchanges
+the down site of every pair with an occupied up site under partial
+pivoting. The pivots give the signed Pfaffian. The rebuild must pass a
+residual and a condition check of $F^{-1}$.
+
+### Proposals and decisions
+
+Each attempt of a mixed run takes four SFMT words, so the block decodes
+all attempts in the current words at once. In the default sampler a hop
+may draw several destinations before finding an empty site. The block
+decodes possible starting positions with a private cursor per lane and
+then follows the next unused word after each draw. This limits the
+parallel work without capping destination retries.
+
+Up to 64 lanes each decide one proposal against the same configuration.
+Rejected moves preserve that configuration. The first acceptance or
+unresolved ratio ends the group, and only the words through that proposal
+advance the stream. Most decisions follow from a comparison in single
+precision with an error bound. All others use the full comparison, so
+the screening never changes a decision.
+
+For a charge field $h_i = \sum_k V_{ik} q_k$ with zero diagonal, the
+exponent of a hop from $a$ to $b$ contains $h_b - h_a - V_{ab}$. The
+solver rounds each coupling to a multiple of $2^{-52}$ and keeps the
+fields as 64-bit integers in this unit. An accepted hop subtracts $V_{ia}$
+and adds $V_{ib}$ exactly. A field never drifts, whatever the number of
+hops. The [input check](../src/mVMC/projection.c) keeps every sum far
+inside the range of the integers.
+
+### Measurements
 
 At each retained visit the block accumulates all requested observables.
 If no move has been accepted since the previous visit in this bin, the
-configuration and its inverse are unchanged. The walker can reuse the
-local energy. The first visit in each bin always computes it afresh.
-Even a move followed by its reverse invalidates the saved value.
+walker can reuse the local energy. The first visit in each bin always
+computes it afresh. Even a move followed by its reverse invalidates the
+saved value.
 
-For up to 2,048 transfers the device packs the indices of terms allowed
-by the current occupations. An occupied diagonal contributes its number
-operator. An off-diagonal hop requires an occupied source and an empty
-destination. The sum preserves the input order and multiplicity, including
-terms that require direct reevaluation. Longer lists use the complete
-traversal. Green function labels and per-visit weights stay unchanged.
+The transfers of the Hamiltonian form 256 ordered partial sums, which a
+fixed binary tree combines. The total does not depend on the number of
+lanes. A product of two densities is zero or one. The block marks the
+occupied orbitals of up to 64 visits in one word per orbital and counts
+the common bits of each requested pair once per group of visits. These
+integer sums are exact.
 
-All terms share the ordered charge fields of
-the current configuration. A block can stage the opposite-spin inverse
-entries in shared memory while preserving both orientations. The CPU and
-GPU accumulate Green functions per chain and combine these sums in chain
-order. The GPU returns one row of sums and a checkpoint of the walker
-states. For $C$ walkers and $G$ output operators the Green buffer occupies
-$8CG$ bytes, independent of the number of visits. The inverse stays on
-the device.
+The CPU and GPU accumulate Green functions per chain and combine these
+sums in chain order. The GPU returns one row of sums and a checkpoint of
+the walker states. For $C$ walkers and $G$ output operators the Green
+buffer occupies $8CG$ bytes, independent of the number of visits. The
+tableaus stay on the device.
 
 For the complete spin-conserving matrix in destination-site, spin,
 source-site order, the solver checks every label before selecting the
@@ -332,14 +343,12 @@ In SR mode each block writes a column of logarithmic derivatives per
 visit. Independent orbital slots can be filled in parallel. Rows linked
 by shared orbital indices belong to one warp, which processes them
 in electron order. Ties within one row use a single writer. Integer
-Gutzwiller and charge Jastrow counts can be accumulated exactly in binary64 under the site bound.
+Gutzwiller and charge Jastrow counts can be accumulated exactly in binary64
+under the site bound.
 
-The sampler also skips the zero same-spin columns when the inverse
-has the exact block structure. A host reconstruction with nonzero
-same-spin entries retains the general update. In training mode both
-backends evaluate the hopping exponential with the same range
-reduction and binary64 polynomial. Small library rounding differences
-can otherwise feed back through subsequent parameter updates.
+In training mode both backends evaluate the hopping exponential with the
+same range reduction and binary64 polynomial. Small library rounding
+differences can otherwise feed back through subsequent parameter updates.
 
 For $R=1+N_{\mathrm{para}}$ rows and $S$ retained configurations, dense
 device reduction requires $8[RS+R(R+1)]$ bytes for columns and moments.
@@ -373,40 +382,42 @@ successful steps. The benchmark adds these bytes to the batch totals.
 The [training example](#optimize-a-square-hubbard-state) exercises this
 path. Compare the number of resident steps with all measured SR steps.
 
+### Unresolved values and host recovery
+
 A small proposed amplitude triggers a direct signed determinant evaluation.
 When one is needed during measurement, the block can reevaluate up to
-eight affected labels per visit without changing the chain inverse or
-the order of the Hamiltonian terms. `MVMC_CHAIN_DIRECT` counts these
-evaluations together with candidate repairs on completed GPU batches.
+eight affected labels per visit without changing the tableau or the order
+of the Hamiltonian terms. `MVMC_CHAIN_DIRECT` counts these evaluations
+together with candidate repairs on completed GPU batches.
+
 A failed direct evaluation of a proposed hop has one further test on
-blocks with a lane per electron. For the current skew matrix $A$, a
-replacement row $b$ at index $j$ gives the signed Pfaffian ratio
-$(b A^{-1})_j$ by expansion along that row. Let $X$ be the negative
-transpose of the stored inverse, $R=I-AX$ and $\rho=\|R\|_1$.
-When $\rho<1$, the Neumann series for $(I-R)^{-1}$ gives
+blocks with a lane per pair of electrons. An up electron replaces row $j$
+of $F$ by a new row $b$. Expansion along that row gives the ratio
+$(b F^{-1})_j$. Let $X$ be the stored inverse, $R=I-FX$ and
+$\rho=\|R\|_1$. When $\rho<1$, the Neumann series for $(I-R)^{-1}$ gives
 
 $$
-|(b A^{-1})_j| \le |(bX)_j| +
+|(b F^{-1})_j| \le |(bX)_j| +
 \max_k |(bX)_k|\,\rho/(1-\rho).
 $$
 
-The GPU encloses the dot products with directed rounding and uses
-an upper bound on the squared projection factor. A rejection requires
-an upper bound below half the original uniform draw. The solver records
-these cases in `MVMC_CHAIN_BOUND`. The bound cannot authorize acceptance
-or stand in for a measured matrix element. Other unresolved ratios
-still require replay. For numerical failures, `MVMC_CHAIN_REPLAY`
-reports the walker, accepted count and stage of failure.
+A down electron replaces a column and uses the transposed factors. The
+GPU encloses the dot products with directed rounding and uses an upper
+bound on the squared projection factor. A rejection requires an upper
+bound below half the original uniform draw. The solver records these
+cases in `MVMC_CHAIN_BOUND`. The bound cannot authorize acceptance or
+stand in for a measured matrix element. Other unresolved ratios still
+require replay. For numerical failures, `MVMC_CHAIN_REPLAY` reports the
+walker, accepted count and stage of failure.
 
 A queue overflow or unresolved value requests host recovery.
-The first multi-walker batch checks the starting inverses together.
+The first multi-walker batch checks the starting tableaus together.
 This keeps recovered walkers in the same GPU launch as the rest of the
 ensemble. Later batches check for recovery at the usual bin boundary.
 The solver checks each chain before using any of the ensemble. A walker
 whose initial block passes structural checks but fails its numerical
-test can use a full skew factorization on the host. The GPU resumes
-that walker only if its same-spin inverse blocks are exactly zero.
-The `host_starts` count and both transfers are recorded. A failed
+test can use a full skew factorization on the host, which fills its
+tableau. The `host_starts` count and both transfers are recorded. A failed
 device call, an unresolved pivot or a close acceptance decision can
 trigger a full host replay from the saved starting states. On the host,
 unsafe ratios are reevaluated directly and an unresolved determinant can
