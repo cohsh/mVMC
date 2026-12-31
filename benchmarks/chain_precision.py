@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
@@ -15,11 +16,12 @@ from diagnose import (SIGNIFICANCE, chain_ensemble, combined, replica_statistics
 from ensemble import RHAT_LIMIT, calibrated_tests, reversal_test, split_rhat, structural_reasons
 from environment import hardware, placement
 from metadata_schema import load_unique
-from provenance import describe_build, digest, protocol, require
+from provenance import describe_build, digest, encoded, protocol, require
 from regression import chain_reports, update_modpara
 from report import positive, precision_cost
-from results import ARMS, budget, dispersion
-from run_checkpoint import Journal, analysis_tools, checked_cost, checkpoint, exclusive
+from results import ARMS, budget, dispersion, recorded_pairs, recorded_plan
+from run_checkpoint import (Journal, analysis_tools, checked_cost, checkpoint, exclusive,
+                            tree_digest)
 from square_observables import prepare_square, read_square
 from workloads import copy_input, input_files, opportunities
 
@@ -39,6 +41,8 @@ def add_parser(actions):
                    help="Adjust each mixed-arm walker with control variates fitted on the other walkers")
     p.add_argument("--validation-panel", type=int, nargs=2, metavar=("BLOCKS", "EXTRA"),
                    help="Untimed diagnostic with independent seed blocks and a later observation window")
+    p.add_argument("--control-panel", type=Path, metavar="DIR",
+                   help="Link the control blocks of a completed panel after repeating the first one")
     p.add_argument("--repeats", type=int, default=6)
     p.add_argument("--resume", action="store_true")
     return p
@@ -180,8 +184,34 @@ def _window_means(windows):
             {key: {k: split_rhat(v) for k, v in values.items()} for key, values in windows.items()})
 
 
-def validate_panel(args, plan, builds, templates, out, journal):
-    """Estimate run-to-run scatter from fresh walkers, never from timing pairs."""
+def _control_conditions(plan):
+    """Everything that fixes the control walkers of a panel, whatever the candidate."""
+    case, = plan["cases"]
+    return dict(build=plan["builds"]["base"], policy=plan["policy"], files=case["files"]["base"],
+                walkers=walker_counts(case["chains"], case.get("control_chains"))["base"],
+                visits=case["visits"]["base"], panel={k: case["panel"][k] for k in ("extra", "stride")},
+                **{k: case[k] for k in ("size", "seed", "threads", "warmup")})
+
+
+def stored_control(directory, plan):
+    """Open a completed panel whose control this panel would only repeat."""
+    root = directory.resolve()
+    prior = recorded_plan(root)
+    require(prior["suite"] == plan["suite"] == "chain-panel" and
+            prior["cases"][0]["panel"]["blocks"] >= plan["cases"][0]["panel"]["blocks"] and
+            encoded(_control_conditions(prior)) == encoded(_control_conditions(plan)),
+            "Stored panel has another control, input, layout or seeds")
+    return dict(root=root, plan=prior, trials=list(recorded_pairs(root)))
+
+
+def validate_panel(args, plan, builds, templates, out, journal, stored=None):
+    """Estimate run-to-run scatter from fresh walkers, never from timing pairs.
+
+    The control walkers do not depend on the candidate. With a stored panel
+    the present device repeats the first control block. Its walker means and
+    counters must agree with the record in every digit before the other
+    control blocks are linked instead of repeated.
+    """
     case, = plan["cases"]
     panel = case["panel"]
     records, screens = [], []
@@ -197,8 +227,14 @@ def validate_panel(args, plan, builds, templates, out, journal):
             template = templates[key]
             update_modpara(template / "modpara.def", dict(RndSeed=seed), require_existing=True)
             history = {}
+            linked = stored is not None and key == "base" and index > 0
+            if linked and not replay:
+                source = stored["root"] / path.name
+                require(tree_digest(source) == stored["trials"][index]["artifacts"][key],
+                        "Changed stored control")
+                copytree(source, path, copy_function=os.link)
             trial[key] = _trial(args, template, builds[key], key, path, plan["policy"],
-                                replay, True, traces=history)
+                                replay or linked, True, traces=history)
             if layout is None:
                 layout = trial[key]["placement"]
             require(layout == trial[key]["placement"] and history["seeds"][0] == seed,
@@ -209,6 +245,11 @@ def validate_panel(args, plan, builds, templates, out, journal):
                 block[name], screen[name] = _window_means(windows)
             del history, values
         trial.update(windows=block, split_rhat=screen)
+        if stored is not None:
+            old = stored["trials"][index]
+            require(encoded([trial["base"]["counters"], trial["base"]["means"], block["base"]]) ==
+                    encoded([old["base"]["counters"], old["base"]["means"], old["windows"]["base"]]),
+                    "Control differs from the stored panel")
         journal.commit(trial, paths)
         records.append(block)
         screens.append(screen)
@@ -251,6 +292,7 @@ def run(args):
     if args.controls:
         fit_dof(args.chains)
     panel = panel_settings(args)
+    require(args.control_panel is None or panel is not None, "Only a validation panel reuses a control")
     targets = dict(zip(QUANTITIES, args.targets))
     for value in targets.values():
         positive(value, "target SE")
@@ -288,10 +330,13 @@ def run(args):
                     observer=observer,
                     environments=environments, engine=engine_files(), recipe_id=digest(case),
                     started=datetime.now(timezone.utc).isoformat())
+        stored = stored_control(args.control_panel, plan) if args.control_panel else None
+        if stored:
+            plan["reused"] = dict(plan=digest(stored["plan"]), finished=stored["plan"]["finished"])
         verify = args.resume and (out / "completed.json").exists()
         journal = Journal(out, plan, args.resume, verify_only=verify)
         if panel:
-            result = validate_panel(args, plan, builds, templates, out, journal)
+            result = validate_panel(args, plan, builds, templates, out, journal, stored)
         else:
             scored = measure_budgets(args, plan, builds, templates, out, journal)
         journal.finish()

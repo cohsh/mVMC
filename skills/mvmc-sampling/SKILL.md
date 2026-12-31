@@ -105,6 +105,8 @@ It says nothing about a single walker.
 For an [independent repeatability check](../../benchmarks/SAMPLING.md#independent-precision-and-warmup-validation),
 use `chain-precision --validation-panel BLOCKS EXTRA` with the original
 SE targets. Recheck all saved series with `bench.py chain-audit`.
+Pass `--control-panel DIR` to link the control blocks of an earlier
+panel with the same control, input and seeds.
 Never count overlapping windows as independent runs. A panel of fewer
 than 32 blocks cannot qualify its scatter estimates. The comparison
 and the audit [judge their calibrated tests together](../../benchmarks/SAMPLING.md#decide-a-report-with-many-tests).

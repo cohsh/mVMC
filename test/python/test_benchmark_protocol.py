@@ -449,6 +449,81 @@ class Protocol(BenchmarkCase):
             with self.assertRaises(ValueError):
                 _control_record(path, dict(history, seeds=list(range(21, 29))), 4, True)
 
+    def test_panel_links_stored_control(self):
+        from campaign import finish
+        from chain_precision import QUANTITIES, stored_control, validate_panel
+        from provenance import encoded
+        from run_checkpoint import Journal, exclusive
+        args = SimpleNamespace(seed=200, chains=8, size=4)
+        targets = dict.fromkeys(QUANTITIES, 1.)
+        live = []
+
+        def trial(args, template, build, arm, work, policy, replay, traced, *, traces):
+            seed = int((template / "modpara.def").read_text().split()[1])
+            if not replay:
+                live.append(work.name)
+                work.mkdir()
+                (work / "run.log").write_text(f"{build} {seed}")
+            traces.update(seeds=list(range(seed, seed + 8)), text=(work / "run.log").read_text())
+            return dict(placement={}, counters=dict(accepted=seed), means=dict.fromkeys(QUANTITIES, 0.))
+
+        def values(history, sites, means, extra, controls):
+            stream = np.random.default_rng(len(history["text"]) * history["seeds"][0])
+            window = {k: {q: stream.normal(size=(8, 4)) for q in QUANTITIES} for k in ("main", "late")}
+            return dict(raw=window, candidate=window) if controls else dict(base=window)
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            templates = {k: root / f"template-{k}" for k in ("base", "candidate")}
+            for path in templates.values():
+                path.mkdir()
+                (path / "modpara.def").write_text("RndSeed 200\n")
+
+            def panel(name, candidate, control=None, blocks=4, **changes):
+                case = dict(size=4, seed=200, chains=8, threads=1, warmup=1, visits=dict(base=4, candidate=4),
+                            targets=targets, files=dict(base=dict(a="1"), candidate=dict(a="2")),
+                            controls="leave-one-walker-out", panel=dict(blocks=blocks, extra=1, stride=8))
+                case.update(changes)
+                builds = dict(base="control", candidate=candidate)
+                plan = dict(suite="chain-panel", cases=[case], policy={}, builds=builds,
+                            started="2026-01-01T00:00:00+00:00")
+                stored = stored_control(control, plan) if control else None
+                out = root / name
+                out.mkdir()
+                live.clear()
+                with (exclusive(out, False), patch("chain_precision._trial", trial),
+                      patch("chain_precision.panel_values", values)):
+                    journal = Journal(out, plan, False)
+                    result = validate_panel(args, plan, builds, templates, out, journal, stored)
+                    journal.finish()
+                    finish(out, plan)
+                return result
+
+            first = panel("first", "old")
+            self.assertEqual(len(live), 8)
+            second = panel("second", "newer", root / "first")
+            # The control runs once and every candidate block is measured.
+            self.assertEqual(live, ["block-0-base"] + [f"block-{i}-candidate" for i in range(4)])
+            for i in range(1, 4):
+                self.assertTrue((root / f"second/block-{i}-base/run.log").samefile(
+                    root / f"first/block-{i}-base/run.log"))
+            for q in QUANTITIES:
+                arms = [r["assessment"]["quantities"][q]["arms"] for r in (first, second)]
+                self.assertEqual(encoded(arms[0]["base"]), encoded(arms[1]["base"]))
+                self.assertNotEqual(encoded(arms[0]["candidate"]), encoded(arms[1]["candidate"]))
+            panel("shorter", "newer", root / "second", blocks=2)
+            for change in (dict(blocks=5), dict(threads=2), dict(warmup=2), dict(visits=dict(base=8, candidate=4)),
+                           dict(files=dict(base=dict(a="3"), candidate=dict(a="2"))), dict(control_chains=6)):
+                with self.assertRaisesRegex(ValueError, "another control"):
+                    panel("rejected", "newer", root / "first", **change)
+            # A control that the device no longer reproduces stops at the first block.
+            with patch.object(np.random, "default_rng", lambda seed, make=np.random.default_rng: make(seed + 1)):
+                with self.assertRaisesRegex(ValueError, "differs from the stored panel"):
+                    panel("drifted", "newer", root / "first")
+            (root / "first/block-2-base/run.log").write_text("control 999")
+            with self.assertRaisesRegex(ValueError, "Changed stored control"):
+                panel("damaged", "newer", root / "first")
+
     def test_panel_warning_overlap(self):
         from panel_diagnostics import _counts
         records = [dict(flags=dict(raw=dict(main=dict(spin=[1, 2]), late=dict(spin=[2, 3])))),

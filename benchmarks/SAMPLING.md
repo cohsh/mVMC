@@ -200,6 +200,15 @@ The overlap is intentional for a paired warmup check. Never treat the
 two windows as independent measurements. The journal binds every
 complete block to its input, outputs and measured placement.
 
+The control walkers do not depend on the candidate. To validate another
+candidate against the same control, append `--control-panel DIR` with the
+output of a completed panel. Its control build, environment, input,
+layout and seeds must match. The driver repeats the first control block
+and requires every walker mean and counter of the record. It then links
+the traces of the other control blocks. The plan stores the identity of
+the earlier panel, and the audit reads all traces again. No comparison
+of times can reuse a control in this way.
+
 The [panel analysis](../skills/mvmc-sampling/scripts/panel_statistics.py)
 uses at least 32 independent blocks per state. Compare the sample
 standard deviation of the **block means** against each SE target.
