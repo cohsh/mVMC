@@ -407,12 +407,11 @@ def check_chain_batch(solver, directory, local, no_device, ordered):
     dense_downloads = {}
 
     def direct_values(work):
-        record, = [r for r in (work / "run.log").read_text().splitlines()
-                   if r.startswith("MVMC_CHAIN_DIRECT values=")]
-        value = int(record.split("=")[1])
-        if value <= 0:
+        values = [int(r.split("=")[1]) for r in (work / "run.log").read_text().splitlines()
+                  if r.startswith("MVMC_CHAIN_DIRECT values=")]
+        if not values or min(values) <= 0:
             raise AssertionError("No direct values computed")
-        return value
+        return sum(values)
 
     # Only doublons have support. The diagonal measurement needs no
     # ratios. A null draw after exhausting the destination retries
