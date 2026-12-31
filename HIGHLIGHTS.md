@@ -11,7 +11,7 @@ The original methods and software are the work of the upstream mVMC developers.
 
 ## Further changes and evidence
 
-- [Mixed Metropolis proposals](benchmarks/CHAINS.md#reversible-mixtures-of-local-and-global-hops) exchange equal-spin occupations on transfer edges and across the lattice. For fixed square Hubbard states with zero spin projection, [paired GPU trials](benchmarks/CHAINS.md#paired-sampler-trials) check energy, double occupancy and longitudinal magnetic order together.
+- [Mixed Metropolis proposals](benchmarks/CHAINS.md#reversible-mixtures-of-local-and-global-hops) exchange equal-spin occupations on transfer edges and across the lattice. For fixed square Hubbard states with zero spin projection, [conditional hopping controls](benchmarks/SAMPLING.md) reuse the measured amplitude ratios to reduce sampling error in charge and spin estimates. The paired tests retain the original estimates and mixing warnings.
 
 - [GPU-assisted Hubbard optimization](benchmarks/CHAINS.md#measured-training-runs) retains derivatives on the device through the Gram product and residual check. Two 16 × 16 seed groups ran 2.53–2.56× as fast as the fastest tested CPU control. A third had unresolved mixing. At 12 × 12 the range was 1.92–2.02×. The host solves the linear system.
 - [GPU hopping products](benchmarks/README.md#cuda-hopping-products) reuse the inverse across accepted single-electron hops and batch kinetic-energy terms in real, fixed-spin runs on one rank. The CPU retains the acceptance decision and handles singular components. The [projected dimer tests](test/python/runtest_projected_dimer.py) check both stages and host recovery.

@@ -73,6 +73,22 @@ shift across walkers for that observable. It cannot clear a warning.
 Repeat with longer chains and independent starts, keeping all walkers.
 An estimated SE alone cannot establish SR convergence.
 
+For [conditional hopping controls](../../benchmarks/SAMPLING.md#conditional-hopping-controls),
+use separate pilot and production runs with `MVMC_CHAIN_CONTROL=1`,
+`MVMC_CHAIN_TRACE=1` and the same `MVMC_CHAIN_SQUARE`. Add
+`--control-pilot PILOT_DIR` to the ensemble command. Match the frozen
+inputs and move schedule and use disjoint seed ranges. Check both
+`observables` and `adjusted.observables`, then `correction_check`.
+Keep a warning on either estimate. The joint `reversal` test retains
+correlations between observables. Its p-value addresses a common drift
+and cannot clear a single-walker warning.
+
+For an [independent repeatability check](../../benchmarks/SAMPLING.md#independent-precision-and-warmup-validation),
+use `chain-precision --validation-panel BLOCKS EXTRA` with the original
+SE targets. Recheck all saved series with `bench.py chain-audit`.
+Never count overlapping windows as independent runs. A panel of fewer
+than 32 blocks cannot qualify its scatter estimates.
+
 ## Inspect a worked example
 
 From the repository root with a test build and `PFAFFIAN_BLOCKED=OFF`, run

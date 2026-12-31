@@ -29,8 +29,13 @@ For [mixed proposals](../../benchmarks/CHAINS.md#reversible-mixtures-of-local-an
 run `InitialSample_Unit` for transition symmetry, then the projected
 dimer suite with `--cuda` for the independent plaquette density check.
 Check `SamplingDiagnostics_CLI` for constant, drifting and trapped
-walkers. For `chain-precision`, preserve the ordered diagnostics,
-including every split warning. A CPU replay invalidates GPU timing.
+walkers. The negative-hopping plaquette checks all 16 configurations
+against exact conditional expectations. Test the signed transfer pairs
+before fitting any coefficients. For `chain-precision`, preserve the
+ordered diagnostics, including every split warning. A CPU replay
+invalidates GPU timing. For independent validation blocks, follow
+the [panel checks](../../benchmarks/SAMPLING.md#independent-precision-and-warmup-validation)
+and retain the per-walker audit alongside the block summary.
 
 ## Identify the calculation
 

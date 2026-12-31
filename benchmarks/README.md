@@ -400,6 +400,12 @@ resident fixed-state measurements and direct SR moments. Compare equal
 numbers of chains in each CPU/GPU pair. Check the warmup cost, accepted
 moves and per-chain mixing before comparing different counts.
 
+For [precision at fixed measurement budgets](SAMPLING.md), use
+`chain-precision`. The optional `--control-pilot` fits independent
+control variates. Use `--validation-panel` separately for run-to-run
+scatter and warmup checks. Run `chain-audit` on the saved panel to
+inspect every ordered series without rerunning the GPU solver.
+
 For a [120-step optimization](CHAINS.md#optimize-a-square-hubbard-state),
 run `cuda-chains --optimize --ordered-sr parameter` on a square with
 side 12, 14 or 16 and then `chain-checkpoints`. Time the solver before remeasuring

@@ -82,7 +82,7 @@ self-transitions. Each selected transposition reverses itself. The
 draw probabilities are independent of the occupations, even with
 duplicate or directed entries. Consequently $q(x,y)=q(y,x)$ and the
 usual Metropolis acceptance probability preserves the fixed-state
-distribution proportional to $|\\Psi|^2$. The global part retains every
+distribution proportional to $|\Psi|^2$. The global part retains every
 single-hop proposal. Nodes of the wave function can still disconnect
 the support. Detailed balance alone does not establish mixing.
 
@@ -109,9 +109,9 @@ parameters, geometry and spin sector unchanged. Set the three SE
 targets before collecting validation data. For example,
 
 ~~~sh
-CUDA_VISIBLE_DEVICES=0 python3 benchmarks/bench.py chain-precision frozen \\
-  --control-build control --build candidate --out paired-precision \\
-  --size 12 --chains 144 --threads 48 --warmup 512 --seed 7300000 \\
+CUDA_VISIBLE_DEVICES=0 python3 benchmarks/bench.py chain-precision frozen \
+  --control-build control --build candidate --out paired-precision \
+  --size 12 --chains 144 --threads 48 --warmup 512 --seed 7300000 \
   --local-parts 12 --visits 14336 4096 --targets 0.000055 0.000100 0.000125
 ~~~
 
@@ -126,7 +126,7 @@ given control is the fastest available.
 
 Both timed arms request the same observables. The targets refer to
 the energy per site in hopping units, double occupancy per site and
-$S^{zz}(\\pi,\\pi)/N$ in that order. The last quantity is the mean of
+$S^{zz}(\pi,\pi)/N$ in that order. The last quantity is the mean of
 the squared longitudinal staggered magnetization per site. With
 $2S_z=0$ the staggered sum of spin differences is twice the sum on one
 sublattice. Thus the upper triangle of the density products on that
@@ -148,6 +148,10 @@ times assume independent repetition. A three-SE shift in paired means
 vetoes the comparison. The absence of a detected shift does not prove
 physical equivalence. These checks concern one frozen wave function
 and cannot estimate its variational bias or establish SR convergence.
+
+For [conditional hopping controls, the independent validation panel
+and its trace audit](SAMPLING.md), see the fixed-state accuracy study.
+It also reports [timings with the pilot included](SAMPLING.md#timings-with-independent-pilot-fits).
 
 ### Paired sampler trials
 
@@ -373,12 +377,12 @@ A failed direct evaluation of a proposed hop has one further test on
 blocks with a lane per electron. For the current skew matrix $A$, a
 replacement row $b$ at index $j$ gives the signed Pfaffian ratio
 $(b A^{-1})_j$ by expansion along that row. Let $X$ be the negative
-transpose of the stored inverse, $R=I-AX$ and $\\rho=\\|R\\|_1$.
-When $\\rho<1$, the Neumann series for $(I-R)^{-1}$ gives
+transpose of the stored inverse, $R=I-AX$ and $\rho=\|R\|_1$.
+When $\rho<1$, the Neumann series for $(I-R)^{-1}$ gives
 
 $$
-|(b A^{-1})_j| \\le |(bX)_j| +
-\\max_k |(bX)_k|\\,\\rho/(1-\\rho).
+|(b A^{-1})_j| \le |(bX)_j| +
+\max_k |(bX)_k|\,\rho/(1-\rho).
 $$
 
 The GPU encloses the dot products with directed rounding and uses
@@ -640,7 +644,7 @@ start at zero. The second observation window overlaps the first.
 | 65,536 | 33,025 | 120, walkers 22 and 39 | −3.23 and +3.62 | 1.00022 |
 
 The CPU and GPU agreed on every walker acceptance count in these windows.
-The maximum absolute difference in local energy was below $2.3\\times10^{-13}$.
+The maximum absolute difference in local energy was below $2.3\times10^{-13}$.
 For each checkpoint, the signed shift averaged over walkers was within
 1.43 SE of zero using the scatter of the 48 paired differences.
 The warnings moved between walkers and changed sign. Screening 144
@@ -649,6 +653,21 @@ one warning with probability about 0.32. This reference calculation
 ignores uncertainty in the estimated SE and dependence between tests.
 The data support a contribution from multiple screening. They cannot
 exclude slow relaxation or clear a flagged run.
+
+As a follow-up, split each 65,536-visit trajectory into four disjoint
+windows of 16,384 visits. Walker 26 at update 72 had signed shifts
+of −0.13, −1.10, −0.39 and +0.64 SE, following its original +3.18 SE.
+Two of the 576 later walker-window checks exceeded three SE. They
+involved other walkers. Across all 12 checkpoint-window combinations,
+the largest absolute mean shift over 48 walkers was 2.15 SE. These
+windows share trajectories and do not give independent replications.
+The original and extended checks remain inconclusive.
+
+For the separate paired trials with observation seeds 8100000 and
+8200000, the joint reversal p-values ranged from 0.36 to 0.92 over
+the four arms. This diagnostic addresses a coherent change of the
+mean across walkers. An isolated split warning remains visible even
+when there is no evidence of such a change.
 
 Earlier trials with different exponential rounding also failed isolated
 local-energy comparisons. Those attempts have no accepted speedup.

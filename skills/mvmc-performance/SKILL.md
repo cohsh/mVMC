@@ -49,6 +49,10 @@ use `bench.py chain-precision` with a pinned GPU control. Choose visits,
 thermalization and all three SE targets before the validation runs.
 Report fixed-work timing separately from qualified budget ratios.
 Preserve every inconclusive trial and exclude diagnostic replays from timing.
+For [control variates](../../benchmarks/SAMPLING.md#conditional-hopping-controls),
+use `--control-pilot SEED VISITS` on `chain-precision`. Report the total
+including pilot and fit costs. Keep `production_time` separate and
+inspect paired mean shifts for both raw and adjusted estimates.
 For Metropolis changes, start with the two selected correlations.
 Compare accepted hops per walker, rebuilds and ordered local energies
 before reporting speed. Separate timings with and without trace output.
