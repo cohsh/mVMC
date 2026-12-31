@@ -1,4 +1,5 @@
 configure_file(regression.py regression.py COPYONLY)
+configure_file(student_t.py student_t.py COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/skills/mvmc-analysis/scripts/mvmc_data.py mvmc_data.py COPYONLY)
 foreach(seam_script bf_seam_phase_tool.py bf_seam_oracle.py test_bf_seam_oracle.py runtest_bf_seam_kernel.py)
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/${seam_script} DESTINATION ${CMAKE_BINARY_DIR}/test/python)

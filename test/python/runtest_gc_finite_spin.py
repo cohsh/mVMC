@@ -21,6 +21,7 @@ import sys
 
 import grandcanonical_spin_oracle as oracle
 from grandcanonical_exact_oracle import apply_ops, one_body
+from student_t import student_t_quantile
 
 # Raw amplitude gate of plan section 6.2 (initial value).
 AMPLITUDE_TOLERANCE = 1.0e-11
@@ -375,55 +376,6 @@ def probe_case(args):
 # ---------------------------------------------------------------------------
 # Fixed in advance (not tuned on results): seeds, chain count and length.
 CHAIN_SEEDS = tuple(1009 + 7919 * k for k in range(16))
-
-
-def student_t_quantile(probability, dof):
-    """Upper quantile of Student t by bisection on the regularized beta."""
-    def cdf(t):
-        x = dof / (dof + t * t)
-        return 1.0 - 0.5 * _betainc(0.5 * dof, 0.5, x)
-    low, high = 0.0, 100.0
-    for unused in range(200):
-        middle = 0.5 * (low + high)
-        if cdf(middle) < 1.0 - probability:
-            low = middle
-        else:
-            high = middle
-    return high
-
-
-def _betainc(a, b, x):
-    """Regularized incomplete beta I_x(a,b) by Lentz continued fraction."""
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    log_front = (math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) +
-                 a * math.log(x) + b * math.log(1.0 - x))
-    if x > (a + 1.0) / (a + b + 2.0):
-        return 1.0 - _betainc(b, a, 1.0 - x)
-    tiny = 1.0e-300
-    c, d = 1.0, 1.0 - (a + b) * x / (a + 1.0)
-    d = 1.0 / (d if abs(d) > tiny else tiny)
-    result = d
-    for m in range(1, 400):
-        numerator = m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m))
-        d = 1.0 + numerator * d
-        d = 1.0 / (d if abs(d) > tiny else tiny)
-        c = 1.0 + numerator / c
-        c = c if abs(c) > tiny else tiny
-        result *= d * c
-        numerator = -(a + m) * (a + b + m) * x / \
-            ((a + 2 * m) * (a + 2 * m + 1))
-        d = 1.0 + numerator * d
-        d = 1.0 / (d if abs(d) > tiny else tiny)
-        c = 1.0 + numerator / c
-        c = c if abs(c) > tiny else tiny
-        delta = d * c
-        result *= delta
-        if abs(delta - 1.0) < 1.0e-15:
-            break
-    return math.exp(log_front) * result / a
 
 
 def chain_case(args):

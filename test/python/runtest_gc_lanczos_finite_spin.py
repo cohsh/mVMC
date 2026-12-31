@@ -18,7 +18,7 @@ import numpy as np
 import grandcanonical_lanczos_oracle as gl
 import grandcanonical_spin_oracle as so
 import runtest_gc_lanczos as base
-from runtest_gc_finite_spin import student_t_quantile
+from student_t import student_t_quantile
 
 PILOT_SEEDS = (11, 23)
 CONFIRM_SEEDS = (101, 211, 307, 401, 503, 601, 701, 809)

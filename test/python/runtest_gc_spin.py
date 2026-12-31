@@ -35,6 +35,7 @@ from runtest_gc import (
 )
 from runtest_gc_antiparallel import ComparisonFailure, compare, parse_sr_dump
 from runtest_gc_ap import def_text, write_hamiltonian
+from student_t import student_t_cdf, student_t_quantile
 
 
 NSITE = mp.NSITE
@@ -1085,38 +1086,10 @@ OVERSIZE_LIMITS = {"energy": 0.096, "energy2": 1.36, "number": 0.094,
                    "sr": 0.26}
 
 
-def student_t_cdf(t, dof):
-    if dof < 1:
-        raise ValueError("positive dof required")
-
-    def integral_cos_power(theta, power):
-        base = theta if power % 2 == 0 else math.sin(theta)
-        start = 2 if power % 2 == 0 else 3
-        for m in range(start, power + 1, 2):
-            base = (math.sin(theta) * math.cos(theta) ** (m - 1) / m
-                    + (m - 1) * base / m)
-        return base
-
-    theta = math.atan(abs(t) / math.sqrt(dof))
-    ratio = (integral_cos_power(theta, dof - 1) /
-             integral_cos_power(math.pi / 2, dof - 1))
-    return 0.5 + math.copysign(0.5 * ratio, t)
-
-
 def family_critical(nseed, comparisons, alpha):
     if comparisons < 1 or nseed < 2 or not 0.0 < alpha < 1.0:
         raise ValueError("invalid family-wise critical value request")
-    target = 1.0 - alpha / (2.0 * comparisons)
-    lo, hi = 0.0, 1.0
-    while student_t_cdf(hi, nseed - 1) < target:
-        hi *= 2.0
-    for unused in range(100):
-        mid = (lo + hi) / 2.0
-        if student_t_cdf(mid, nseed - 1) < target:
-            lo = mid
-        else:
-            hi = mid
-    return hi
+    return student_t_quantile(alpha / (2.0 * comparisons), nseed - 1)
 
 
 def summarize_pilot(values, expected, critical):

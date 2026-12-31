@@ -24,7 +24,7 @@ from runtest_gc import mpi_command, state_dump_records
 from runtest_gc_spin import local_of
 from runtest_gc_spin_sector import table, write_input
 from runtest_gc_mp import parse_physical, replay_iterations
-from runtest_gc_finite_spin import student_t_quantile
+from student_t import student_t_quantile
 
 
 def close(label, actual, expected, tolerance=2e-8):
