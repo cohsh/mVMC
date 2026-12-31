@@ -38,12 +38,32 @@ def familywise(tests):
                 p=min(1.0, len(known) * known[key]))
 
 
+def combined(structural, tests):
+    """Decide a report that combines several calibrated tests.
+
+    Reasons beyond the tests stand on their own. The tests count together.
+    The smallest p-value is compared with the three-sigma level after
+    allowing for every test, so sound reports with many tests are flagged
+    as rarely as a single test would be.
+    """
+    significance = familywise(tests)
+    reasons = list(structural)
+    if significance["p"] is None:
+        reasons.append("No calibrated test is available")
+    elif significance["p"] < SIGNIFICANCE:
+        reasons.append(f"{significance['smallest']} exceeds the family-wise three-sigma level")
+    return reasons, significance
+
+
 # Equal consecutive parts of each chain compared by the family-wise screen.
 # A replica displaced during half of its chain then stands out in four.
 PARTS = 8
 # Numerical resolution of the screen. Part means are rounded to GRID steps
 # per typical spread and count as equally extreme beyond REACH spreads.
 GRID, REACH = 64, 16
+# Reason given when the screen singles out a replica.
+SCREEN = dict(extreme_mean="Most extreme replica mean exceeds the family-wise three-sigma level",
+              extreme_shift="Most extreme half-to-half shift exceeds the family-wise three-sigma level")
 
 
 def extreme_replica(parts, seeds, signs):
@@ -79,8 +99,12 @@ def extreme_replica(parts, seeds, signs):
                 p=min(1.0, 2 * replicas * float(min(high, low)) / float(replicas)**steps.shape[1]))
 
 
-def replica_statistics(means, seeds, *, chains=()):
-    """Estimate sampling uncertainty across independent equal-budget replicas."""
+def replica_statistics(means, seeds, *, chains=(), screen=True):
+    """Estimate sampling uncertainty across independent equal-budget replicas.
+
+    Without screen, keep both family-wise tests and leave the decision to
+    a report that judges them together with its other tests.
+    """
     values = list(map(float, means))
     seeds = list(seeds)
     if (not values or len(values) != len(seeds) or len(set(seeds)) != len(seeds)
@@ -115,12 +139,10 @@ def replica_statistics(means, seeds, *, chains=()):
         table = [c.get("parts") for c in chains]
         if None not in table:
             late = np.repeat([-1.0, 1.0], PARTS // 2)
-            for key, label, signs in (("extreme_mean", "replica mean", abs(late)),
-                                      ("extreme_shift", "half-to-half shift", late)):
+            for key, signs in (("extreme_mean", abs(late)), ("extreme_shift", late)):
                 summary[key] = test = extreme_replica(table, seeds, signs)
-                if test["p"] < SIGNIFICANCE:
-                    summary["reasons"].append(
-                        f"Most extreme {label} exceeds the family-wise three-sigma level")
+                if screen and test["p"] < SIGNIFICANCE:
+                    summary["reasons"].append(SCREEN[key])
                     summary.update(status="inconclusive", se=None)
     return summary
 
@@ -358,23 +380,27 @@ def paired_walker_check(raw, adjusted, label="correction"):
     """Check the signed change in walker means paired by their random seeds."""
     if raw["seeds"] != adjusted["seeds"] or raw["observables"].keys() != adjusted["observables"].keys():
         raise ValueError("Expected paired seeds and quantities")
-    quantities, reasons = {}, []
+    quantities, structural, local, tests = {}, [], [], {}
     for name, original in raw["observables"].items():
         corrected = adjusted["observables"][name]["per_chain"]
         if any(len(rows) != len(raw["seeds"]) for rows in (original["per_chain"], corrected)):
             raise ValueError("Unequal paired records")
         shifts = [b["mean"] - a["mean"] for a, b in zip(original["per_chain"], corrected)]
         stats = replica_statistics(shifts, raw["seeds"])
+        tests[name] = None
         if stats["minimum"] == stats["maximum"] == 0:
             stats.update(status="unchanged", reasons=[])
         elif stats["se"] is None:
-            reasons.append(f"Unresolved uncertainty in nonzero {label} for {name}")
+            structural.append(f"Unresolved uncertainty in nonzero {label} for {name}")
         else:
-            stats["p"] = student_t_two_sided(stats["mean"] / stats["se"], stats["n"] - 1)
+            tests[name] = stats["p"] = student_t_two_sided(stats["mean"] / stats["se"],
+                                                           stats["n"] - 1)
             if abs(stats["mean"]) > 3 * stats["se"]:
-                reasons.append(f"Mean {label} exceeds three SE for {name}")
+                local.append(f"Mean {label} exceeds three SE for {name}")
         quantities[name] = stats
-    return dict(reasons=reasons, quantities=quantities)
+    # The structural reasons hold without the calibrated tests.
+    return dict(reasons=structural + local, structural=structural, tests=tests,
+                quantities=quantities)
 
 
 def chain_ensemble(work, count, series_tool, *, discard=0, square=None, local_parts=None,

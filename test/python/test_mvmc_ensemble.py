@@ -9,7 +9,8 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mvmc-sampling/scripts"))
-from ensemble import diagnose_ensemble, reversal_test
+from diagnose import SCREEN
+from ensemble import diagnose_ensemble, reversal_test, structural_reasons
 from control_variates import CONTROLS, QUANTITIES, adjust_means, adjust_observables, cross_fit
 from panel_statistics import assess_panel, split_warnings
 
@@ -256,11 +257,37 @@ def check_batch(estimator):
 
 
 def check_family():
-    from diagnose import PARTS, SIGNIFICANCE, extreme_replica, familywise, replica_statistics
+    from diagnose import (PARTS, SIGNIFICANCE, combined, extreme_replica, familywise,
+                          paired_walker_check, replica_statistics)
 
-    combined = familywise(dict(a=.5, b=None, c=.001))
-    assert combined == dict(tests=2, smallest="c", smallest_p=.001, p=.002)
+    family = familywise(dict(a=.5, b=None, c=.001))
+    assert family == dict(tests=2, smallest="c", smallest_p=.001, p=.002)
     assert familywise(dict(a=.75, b=.5))["p"] == 1 and familywise(dict(a=None))["p"] is None
+    # A third of the level stands out among two tests and not among four.
+    small = SIGNIFICANCE / 3
+    assert combined([], dict(a=small, b=.5, c=None)) == (
+        ["a exceeds the family-wise three-sigma level"],
+        dict(tests=2, smallest="a", smallest_p=small, p=2 * small))
+    reasons, family = combined(["late"], dict(a=small, b=.5, c=.5, d=.5))
+    assert reasons == ["late"] and family["p"] == 4 * small
+    assert combined([], dict(a=None))[0] == ["No calibrated test is available"]
+
+    def walkers(means):
+        return dict(seeds=[3, 5, 7, 9],
+                    observables=dict(energy=dict(per_chain=[dict(mean=m) for m in means])))
+
+    still = walkers([0.] * 4)
+    same = paired_walker_check(still, still)
+    assert same["reasons"] == same["structural"] == [] and same["tests"] == dict(energy=None)
+    assert same["quantities"]["energy"]["status"] == "unchanged"
+    # A mean of 2 with SE sqrt(1/6). Three degrees of freedom leave p near 0.016.
+    moved = paired_walker_check(still, walkers([1., 2., 3., 2.]), "shift")
+    assert moved["reasons"] == ["Mean shift exceeds three SE for energy"] and not moved["structural"]
+    assert moved["tests"]["energy"] == moved["quantities"]["energy"]["p"]
+    assert .016 < moved["tests"]["energy"] < .017
+    fixed = paired_walker_check(still, walkers([1.] * 4), "shift")
+    assert fixed["structural"] == fixed["reasons"] == [
+        "Unresolved uncertainty in nonzero shift for energy"] and fixed["tests"] == dict(energy=None)
 
     whole = np.ones(PARTS)
     late = np.repeat([-1., 1.], PARTS // 2)
@@ -320,9 +347,12 @@ def check_family():
     moved[plain, 4:] += 30
     stats = replica_statistics(moved.mean(axis=1), seeds, chains=rows(moved))
     assert stats["status"] == "inconclusive" and stats["se"] is None
-    assert stats["reasons"] == [f"Most extreme {label} exceeds the family-wise three-sigma level"
-                                for label in ("replica mean", "half-to-half shift")]
+    assert stats["reasons"] == list(SCREEN.values()) and list(SCREEN) == ["extreme_mean", "extreme_shift"]
     assert stats["extreme_shift"]["seed"] == stats["extreme_mean"]["seed"] == plain
+    # Without the screen the tests remain for a report that judges them together.
+    kept = replica_statistics(moved.mean(axis=1), seeds, chains=rows(moved), screen=False)
+    assert kept["status"] == "estimated" and not kept["reasons"] and kept["se"] > 0
+    assert all(kept[key] == stats[key] for key in SCREEN)
     # Chains diagnosed one at a time carry no parts and no family test.
     alone = replica_statistics(table.mean(axis=1), seeds, chains=[
         dict(n=64, status="estimated", reasons=[], se=1.)] * count)
@@ -398,7 +428,8 @@ def main(estimator):
     assert energy["diagnostic"]["mean_half_shift"] == 0
     assert energy["diagnostic"]["common_drift"] is False
     assert energy["tests"] == dict(mean_half_shift=None, extreme_mean=1., extreme_shift=1.)
-    assert energy["local_warnings"] == []
+    assert energy["local_warnings"] == energy["structural"] == []
+    assert structural_reasons(report["observables"]) == []
     chains = energy["per_chain"]
     np.testing.assert_array_equal([c["parts"] for c in chains], offsets[:, None] + signs / 4)
     assert math.isclose(energy["se"], offsets.std(ddof=1) / 2)
@@ -454,6 +485,11 @@ def main(estimator):
     assert extreme["seed"] == seeds[1] and extreme["tail"] == "low"
     assert suspect["tests"]["extreme_shift"] == extreme["p"] and .0027 < extreme["p"] < 8 / 256
     assert suspect["local_warnings"] == [] and suspect["split_rhat"] > 1.01
+    assert suspect["structural"] == suspect["reasons"] == [
+        "At least one chain has unresolved mixing", "Split R-hat exceeds the specified limit"]
+    assert structural_reasons(dict(spin=suspect), "raw ") == [
+        "raw spin: At least one chain has unresolved mixing",
+        "raw spin: Split R-hat exceeds the specified limit"]
     warning = suspect["per_chain"][1]
     assert warning["seed"] == seeds[1] and warning["half_shift_in_se"] < -3
     assert warning["equilibration"] == "possible drift" and warning["reasons"]
@@ -471,6 +507,8 @@ def main(estimator):
     diagnostic = shared["diagnostic"]
     assert shared["status"] == "inconclusive" and shared["se"] is None
     assert len(shared["reasons"]) == 1 and diagnostic["common_drift"]
+    # The shared shift is a calibrated test. Nothing else is wrong here.
+    assert shared["local_warnings"] == ["mean_half_shift"] and shared["structural"] == []
     assert diagnostic["mean_half_shift"] == -3 / 32
     assert math.isclose(diagnostic["half_shift_se"], math.sqrt(2 / 3) / 64)
     assert math.isclose(diagnostic["mean_half_shift_in_se"], -3 * math.sqrt(6))
@@ -479,6 +517,8 @@ def main(estimator):
     identical = weak_shifts([1, 1, 1, 1])
     assert identical["status"] == "inconclusive" and identical["diagnostic"]["common_drift"]
     assert identical["diagnostic"]["mean_half_shift_in_se"] is None
+    assert identical["structural"] == identical["reasons"] == [
+        "Identical nonzero half-to-half shifts across chains"]
     boundary = weak_shifts([1, 1, 1, 3])
     assert boundary["diagnostic"]["mean_half_shift_in_se"] == 3
     assert boundary["status"] == "estimated"
@@ -493,6 +533,9 @@ def main(estimator):
     assert mixed["diagnostic"]["extreme_mean"]["seed"] == seeds[0]
     assert mixed["tests"]["extreme_mean"] == 8 / 4**8 and mixed["tests"]["extreme_shift"] == 1
     assert mixed["local_warnings"] == ["extreme_mean"]
+    assert mixed["structural"] == ["Replica scatter exceeds the within-chain prediction",
+                                   "Split R-hat exceeds the specified limit"]
+    assert mixed["reasons"] == mixed["structural"] + [SCREEN["extreme_mean"]]
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ from statistics import median
 
 import numpy as np
 
-from diagnose import SIGNIFICANCE, familywise, ordered_rows, replica_statistics
+from diagnose import SCREEN, SIGNIFICANCE, familywise, ordered_rows, replica_statistics
 from student_t import student_t_two_sided
 
 
@@ -81,33 +81,34 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
     chains = [dict(row, seed=seed) for row, seed in zip(rows, seeds)]
 
     means = [c["mean"] for c in chains]
-    stats = replica_statistics(means, seeds, chains=chains)
-    reasons = list(stats["reasons"])
-    extremes = {key: stats.get(key) for key in ("extreme_mean", "extreme_shift")}
+    # Collect the reasons that hold without a calibrated test first.
+    stats = replica_statistics(means, seeds, chains=chains, screen=False)
+    structural = list(stats["reasons"])
+    extremes = {key: stats.get(key) for key in SCREEN}
     between = stats["se"]
     if between is None:
         # Keep the raw scatter for diagnosis even when mixing is unresolved.
         between = replica_statistics(means, seeds)["se"]
     rhat = split_rhat(values[:, discard:])
     if rhat is None:
-        reasons.append("Split R-hat unavailable")
+        structural.append("Split R-hat unavailable")
     elif rhat > limit:
-        reasons.append("Split R-hat exceeds the specified limit")
+        structural.append("Split R-hat exceeds the specified limit")
     diagnostic = dict(_drift(chains), **extremes)
-    if diagnostic["common_drift"]:
-        reasons.append("Identical nonzero half-to-half shifts across chains"
-                       if diagnostic["half_shift_se"] is None else
-                       "Mean half-to-half shift exceeds three SE across chains")
+    shared = diagnostic["common_drift"] and diagnostic["half_shift_se"] is not None
+    if diagnostic["common_drift"] and not shared:
+        structural.append("Identical nonzero half-to-half shifts across chains")
+    if len(seeds) > 1 and None in extremes.values():
+        structural.append("Family-wise replica screen unavailable")
     # Keep each calibrated p-value so that a larger report can allow for
-    # every test it contains.
+    # every test it contains. This report alone warns at three sigma each.
     tests = dict(mean_half_shift=diagnostic["mean_half_shift_p"],
                  **{key: test and test["p"] for key, test in extremes.items()})
-    if len(seeds) > 1 and None in extremes.values():
-        reasons.append("Family-wise replica screen unavailable")
-    # A report with further reasons has a problem beyond these tests.
-    local = [key for key, test in extremes.items() if test and test["p"] < SIGNIFICANCE]
-    if diagnostic["common_drift"] and diagnostic["half_shift_se"] is not None:
-        local.append("mean_half_shift")
+    local = {key: SCREEN[key] for key, test in extremes.items()
+             if test and test["p"] < SIGNIFICANCE}
+    if shared:
+        local["mean_half_shift"] = "Mean half-to-half shift exceeds three SE across chains"
+    reasons = structural + list(local.values())
 
     tau = ess = None
     if not reasons:
@@ -119,7 +120,8 @@ def _observable(values, seeds, series_tool, discard, lag_unit, limit, cached):
                 mean=stats["mean"], se=None if reasons else between,
                 between_chain_se=between, within_chain_se=stats.get("within_chain_se"),
                 tau_int_median=tau, effective_samples=ess, split_rhat=rhat,
-                diagnostic=diagnostic, tests=tests, local_warnings=local, per_chain=chains)
+                diagnostic=diagnostic, tests=tests, local_warnings=list(local),
+                structural=structural, per_chain=chains)
 
 
 def walker_seeds(seeds):
@@ -243,3 +245,9 @@ def calibrated_tests(observables, prefix=""):
     """Label the p-value of every calibrated test in one set of observables."""
     return {f"{prefix}{name}.{key}": p for name, item in observables.items()
             for key, p in item["tests"].items()}
+
+
+def structural_reasons(observables, prefix=""):
+    """Label every reason that holds without a calibrated test."""
+    return [f"{prefix}{name}: {reason}" for name, item in observables.items()
+            for reason in item["structural"]]
