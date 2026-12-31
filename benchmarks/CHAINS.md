@@ -120,9 +120,13 @@ to verify and reuse the completed pairs. Both builds need batched
 CUDA measurements. The control uses its original proposal stream.
 The candidate must support the original stream and mixed proposals.
 Use equal visit counts for fixed work. Different counts specify two
-budgets, in visits per walker, at which to test the targets. A single
-pair of budgets cannot locate the first crossing or establish that a
-given control is the fastest available.
+budgets, in visits per walker, at which to test the targets. Add
+`--control-chains COUNT` when the control runs a different number of
+walkers than `--chains`. Each arm then has its own layout. Both start
+at the same seed, and their means are compared as independent samples
+with separate variances. A single pair of budgets cannot locate the
+first crossing or establish that a given control is the fastest
+available. Test the layouts of the control separately.
 
 Both timed arms request the same observables. The targets refer to
 the energy per site in hopping units, double occupancy per site and

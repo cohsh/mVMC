@@ -31,6 +31,8 @@ def add_parser(actions):
     p.add_argument("--control-pin", type=Path)
     for key in ("size", "seed", "chains", "threads", "local-parts", "warmup"):
         p.add_argument("--" + key, type=int, required=True)
+    p.add_argument("--control-chains", type=int, metavar="COUNT",
+                   help="Walkers of the control when its layout differs from --chains")
     p.add_argument("--visits", type=int, nargs=2, required=True, metavar=("CONTROL", "MIXED"))
     p.add_argument("--targets", type=float, required=True, nargs=3, metavar=("ENERGY", "DOUBLE", "SPIN"))
     p.add_argument("--controls", action="store_true",
@@ -40,6 +42,11 @@ def add_parser(actions):
     p.add_argument("--repeats", type=int, default=6)
     p.add_argument("--resume", action="store_true")
     return p
+
+
+def walker_counts(chains, control=None):
+    """Walkers of each arm. The control follows the mixed arm unless it has its own count."""
+    return dict(base=chains if control is None else control, candidate=chains)
 
 
 def assess(stats, targets, elapsed):
@@ -84,7 +91,8 @@ def _control_record(path, history, sites, replay):
 def _trial(args, template, build, arm, work, policy, replay, traced, *, traces=None):
     local = args.local_parts if arm == "candidate" else None
     controls = local is not None and args.controls
-    env = dict(environment(policy, args.threads), MVMC_CHAINS=str(args.chains), MVMC_CHAIN_BACKEND="cuda")
+    count = walker_counts(args.chains, args.control_chains)[arm]
+    env = dict(environment(policy, args.threads), MVMC_CHAINS=str(count), MVMC_CHAIN_BACKEND="cuda")
     if local is not None:
         env["MVMC_CHAIN_LOCAL"] = str(local)
     if traced or controls:
@@ -101,7 +109,7 @@ def _trial(args, template, build, arm, work, policy, replay, traced, *, traces=N
                        policy, dict(complex_arithmetic=False), [])
     require(layout["threads_observed"] == layout["cores_used"] == args.threads,
             "Could not verify OpenMP placement")
-    history = chain_reports(work, args.chains, trace=traced, counters_only=not traced,
+    history = chain_reports(work, count, trace=traced, counters_only=not traced,
                             local_parts=local, square=args.size if traced or controls else None,
                             control=controls)
     step, = history["steps"]
@@ -116,12 +124,12 @@ def _trial(args, template, build, arm, work, policy, replay, traced, *, traces=N
     return result
 
 
-def _inputs(directory, args, visits, seed):
+def _inputs(directory, args, samples, seed):
     copy_input(args.template, directory)
     require((directory / "initial.def").is_file(), "Missing frozen variational parameters")
     update_modpara(directory / "modpara.def",
                    dict(NDataIdxStart=1, NDataQtySmp=1, NVMCWarmUp=args.warmup, RndSeed=seed,
-                        NVMCSample=args.chains * visits), require_existing=True)
+                        NVMCSample=samples), require_existing=True)
     prepare_square(directory, args.size)
     return input_files(directory)
 
@@ -133,8 +141,10 @@ def panel_settings(args):
     count, extra = args.validation_panel
     require(args.controls and count >= 2 and extra > 0 and min(args.visits) >= 16,
             "Validation needs controls, at least two blocks and a positive warmup extension")
-    require(args.seed + count*args.chains <= 2**31, "Seed range exhausted")
-    return dict(blocks=count, extra=extra, stride=args.chains)
+    # Both arms start each block at the same seed. Step by the larger count.
+    width = max(walker_counts(args.chains, args.control_chains).values())
+    require(args.seed + count*width <= 2**31, "Seed range exhausted")
+    return dict(blocks=count, extra=extra, stride=width)
 
 
 def panel_windows(extra):
@@ -233,8 +243,9 @@ def _observer(build):
 
 def run(args):
     require_solver_unset()
-    require(min(args.chains, args.warmup, args.threads, args.seed, *args.visits) > 0 and
-            args.chains >= 4 and 0 <= args.local_parts < 16 and args.repeats >= 2,
+    counts = walker_counts(args.chains, args.control_chains)
+    require(min(args.warmup, args.threads, args.seed, *args.visits) > 0 and
+            min(counts.values()) >= 4 and 0 <= args.local_parts < 16 and args.repeats >= 2,
             "Invalid chain parameters or insufficient replicas")
     require(os.environ.get("CUDA_VISIBLE_DEVICES") == "0", "Select device zero for both arms")
     if args.controls:
@@ -260,10 +271,13 @@ def run(args):
         match_conditions(desc, environments, out, args.resume)
         templates = {k: Path(tmp) / k for k in ARMS}
         extra = panel["extra"] if panel else 0
-        files = {k: _inputs(templates[k], args, n + extra, args.seed) for k, n in zip(ARMS, args.visits)}
+        files = {k: _inputs(templates[k], args, counts[k] * (n + extra), args.seed)
+                 for k, n in zip(ARMS, args.visits)}
         case = dict(size=args.size, seed=args.seed, chains=args.chains, threads=args.threads,
                     warmup=args.warmup, visits=dict(zip(ARMS, args.visits)), local_parts=args.local_parts,
                     targets=targets, files=files)
+        if counts["base"] != counts["candidate"]:
+            case["control_chains"] = counts["base"]
         if args.controls:
             case["controls"] = "leave-one-walker-out"
         if panel:
@@ -326,6 +340,7 @@ def measure_budgets(args, plan, builds, templates, out, journal):
 
 def summarize(args, build, out, targets, pairs):
     require(len(pairs) == args.repeats, "Unexpected number of measured pairs")
+    counts = walker_counts(args.chains, args.control_chains)
     summaries, diagnostics = {}, {}
     # Reasons that hold on their own, then every calibrated test of the
     # comparison. The tests are judged together at the end.
@@ -346,7 +361,7 @@ def summarize(args, build, out, targets, pairs):
             require(all(p[k]["fit"] == first["fit"] and p[k]["adjusted"] == first["adjusted"]
                         for p in pairs), "Changed control fit between repeated measurements")
         work = out / f"trace-{k}"
-        stats = chain_ensemble(work, args.chains, build / "tool/mvmc_series", square=args.size,
+        stats = chain_ensemble(work, counts[k], build / "tool/mvmc_series", square=args.size,
                                local_parts=args.local_parts if k == "candidate" else None,
                                fit=first["fit"] if controls else None)
         check_trace({q: stats["observables"][q]["mean"] for q in QUANTITIES}, first["means"])

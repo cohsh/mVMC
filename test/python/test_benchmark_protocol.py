@@ -354,14 +354,24 @@ class Protocol(BenchmarkCase):
         self.assertEqual(result["wall_ratio"], 2)
 
     def test_validation_panel_inputs(self):
-        from chain_precision import QUANTITIES, panel_settings, panel_values, _window_means
+        from chain_precision import (QUANTITIES, panel_settings, panel_values, walker_counts,
+                                     _window_means)
         from control_variates import CONTROLS, adjust_observables, cross_fit
-        args = SimpleNamespace(seed=292, chains=8, visits=[32, 16], validation_panel=(4, 2), controls=True)
+        args = SimpleNamespace(seed=292, chains=8, control_chains=None, visits=[32, 16],
+                               validation_panel=(4, 2), controls=True)
         self.assertEqual(panel_settings(args), dict(blocks=4, extra=2, stride=8))
+        self.assertEqual(walker_counts(8), dict(base=8, candidate=8))
+        self.assertEqual(walker_counts(8, 12), dict(base=12, candidate=8))
+        # Blocks step by the larger of the two walker counts.
+        for control, stride in ((12, 12), (6, 8), (8, 8)):
+            wider = SimpleNamespace(**dict(vars(args), control_chains=control))
+            self.assertEqual(panel_settings(wider)["stride"], stride)
         for change in (dict(controls=False), dict(seed=2**31-31), dict(validation_panel=(1, 2)),
-                       dict(validation_panel=(4, 0)), dict(visits=[32, 15])):
+                       dict(validation_panel=(4, 0)), dict(visits=[32, 15]),
+                       dict(seed=2**31-40, control_chains=12)):
             with self.assertRaises(ValueError):
                 panel_settings(SimpleNamespace(**dict(vars(args), **change)))
+        panel_settings(SimpleNamespace(**dict(vars(args), seed=2**31-40)))
         self.assertIsNone(panel_settings(SimpleNamespace(**dict(vars(args), validation_panel=None))))
         values = np.arange(8*18.).reshape(8, 18)
         means, ratios = _window_means(dict(main=dict(value=values[:, :-2]), late=dict(value=values[:, 2:])))
@@ -441,7 +451,7 @@ class Protocol(BenchmarkCase):
 
     def test_control_fit_charge(self):
         from chain_precision import QUANTITIES, summarize
-        args = SimpleNamespace(chains=8, visits=[16, 16], seed=200, controls=True,
+        args = SimpleNamespace(chains=8, control_chains=None, visits=[16, 16], seed=200, controls=True,
                                size=4, local_parts=8, repeats=2)
         targets = dict.fromkeys(QUANTITIES, .1)
         stats = dict(seeds=list(range(200, 208)), observables={
@@ -462,13 +472,32 @@ class Protocol(BenchmarkCase):
                                      fit=fit, adjusted=estimate, fit_seconds=cost))
                  for cost in (.5, 1.5)]
 
-        def replay(pairs=pairs):
-            with patch("chain_precision.chain_ensemble", side_effect=[stats, mixed]) as ensemble:
+        def replay(pairs=pairs, args=args, base=stats):
+            with patch("chain_precision.chain_ensemble", side_effect=[base, mixed]) as ensemble:
                 result = summarize(args, Path("."), Path("."), targets, pairs)
             self.assertIsNone(ensemble.call_args_list[0].kwargs["fit"])
             self.assertIs(ensemble.call_args_list[1].kwargs["fit"], fit)
+            result["walkers"] = [call.args[1] for call in ensemble.call_args_list]
             return result
         result = replay()
+        self.assertEqual(result.pop("walkers"), [8, 8])
+        # A control with six walkers of its own is compared as an independent sample.
+        fewer = deepcopy(stats)
+        fewer["seeds"] = stats["seeds"][:6]
+        for item in fewer["observables"].values():
+            item["per_chain"] = [dict(row, mean=(-1.)**i) for i, row in enumerate(item["per_chain"][:6])]
+        for item in (*mixed["observables"].values(), *mixed["adjusted"]["observables"].values()):
+            for i, row in enumerate(item["per_chain"]):
+                row["mean"] = .5 * (-1.)**i
+        uneven = replay(args=SimpleNamespace(**dict(vars(args), control_chains=6)), base=fewer)
+        self.assertEqual(uneven.pop("walkers"), [6, 8])
+        self.assertEqual((uneven["status"], uneven["significance"]["tests"]), ("reached", 36))
+        for check in (uneven["paired_check"], uneven["arms"]["candidate"]["paired_check"]):
+            self.assertEqual([item["n"] for item in check["quantities"].values()], [[6, 8]] * 3)
+            self.assertEqual(set(check["tests"].values()), {1.})
+        for item in (*mixed["observables"].values(), *mixed["adjusted"]["observables"].values()):
+            for row in item["per_chain"]:
+                row["mean"] = 0.
         self.assertFalse(result["fixed_visits"])
         self.assertEqual(result["arms"]["candidate"]["time"]["values"], [2.5, 3.5])
         self.assertEqual(result["qualified_budget_ratio"], 8 / 3)

@@ -113,7 +113,9 @@ Each diagnostic report separates two kinds of evidence.
 - Calibrated tests with a p-value for independent stationary walkers.
   These are the two [replica screens](../skills/mvmc-sampling/references/cli.md#interpret-the-screening-diagnostics)
   and the mean half shift of each observable, the joint reversal test
-  of each arm and the paired mean shifts between two estimates.
+  of each arm and the mean shifts between two estimates. Estimates
+  on the same walkers are compared in pairs, others as independent
+  samples with separate variances.
 
 A report on one ensemble warns when any of its tests passes the
 two-sided three-sigma level of 0.0027. A timed comparison with controls
@@ -147,8 +149,8 @@ CUDA_VISIBLE_DEVICES=0 python3 benchmarks/bench.py chain-precision frozen \
   --controls --validation-panel 32 512
 ~~~
 
-The two schedules share the same seed range within a block. The next
-block advances the starting seed by the number of walkers. Both
+The two schedules start at the same seed within a block. The next
+block advances the starting seed by the larger number of walkers. Both
 executables must support the requested square traces. The main and
 late means use equal-length windows offset by `EXTRA` visits of the
 same chain. Each window of the candidate fits its own slopes on its

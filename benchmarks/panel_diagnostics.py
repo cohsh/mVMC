@@ -4,7 +4,7 @@ from itertools import repeat
 
 import numpy as np
 
-from chain_precision import panel_report, panel_values
+from chain_precision import panel_report, panel_values, walker_counts
 from control_variates import QUANTITIES
 from diagnose import combined
 from ensemble import calibrated_tests, diagnose_ensemble, reversal_test
@@ -27,11 +27,12 @@ def _audit_block(item, root, case, tool, out):
     paths = {key: root / f"block-{index}-{key}" for key in trial["order"]}
     for key in ARMS:
         require(tree_digest(paths[key]) == trial["artifacts"][key], "Changed validation artifacts")
-    count = case["chains"]
+    counts = walker_counts(case["chains"], case.get("control_chains"))
     stats, flags = {}, {}
     atol = protocol("v2")["absolute_tolerance"]
     for key in ARMS:
         mixed = key == "candidate"
+        count = counts[key]
         r = chain_reports(paths[key], count, square=case["size"], control=mixed,
                           local_parts=case["local_parts"] if mixed else None)
         seeds = r["seeds"]
@@ -115,5 +116,7 @@ def audit(directory, series_tool, jobs, output):
                   plan=digest(plan), estimator=identity, unresolved_ensembles=unresolved,
                   structural_ensembles=structural, significance=significance,
                   warnings=counts, reports=[item["reports"] for item in items])
+    if "control_chains" in case:
+        result["control_chains"] = case["control_chains"]
     checkpoint(out / "audit.json", result)
     return result
