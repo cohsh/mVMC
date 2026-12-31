@@ -350,6 +350,20 @@ class Protocol(BenchmarkCase):
         np.testing.assert_equal(means["late"]["value"], values[:, 2:].mean(axis=1))
         self.assertEqual(ratios["late"], ratios["main"])
 
+    def test_pilot_resume_without_refitting(self):
+        from chain_precision import _observer, _pilot_record
+        work = self.workspace()
+        with self.assertRaises(ValueError):
+            _observer(work)
+        path = work / "fit.json"
+        history = dict(seeds=[31, 32], energy=[[1.0, 2.0], [2.0, 3.0]])
+        fit = dict(pilot_seeds=[31, 32], visits_per_chain=2)
+        save(path, dict(fit=fit, seconds=.25))
+        with patch("chain_precision.fit_walker_controls", side_effect=AssertionError):
+            self.assertEqual(_pilot_record(path, history, 4, 0., True), dict(fit=fit, fit_seconds=.25))
+            with self.assertRaises(ValueError):
+                _pilot_record(path, dict(history, seeds=[21, 22]), 4, 0., True)
+
     def test_frozen_control_coefficients(self):
         from run_checkpoint import tree_digest, verified_pilot
         work = self.workspace()

@@ -99,7 +99,8 @@ def check_controls():
     baseline = np.arange(64).reshape(4, 16) / 32
     new_controls = {k: x[:, :, j] for j, k in enumerate(CONTROLS)}
     raw = {k: baseline + x @ slopes[:, j] for j, k in enumerate(QUANTITIES)}
-    adjusted = adjust_observables(raw, new_controls, fresh, fit)
+    adjusted = adjust_observables(raw, new_controls, fresh, json.loads(json.dumps(fit, sort_keys=True)))
+    assert tuple(adjusted) == QUANTITIES
     summary = adjust_means({k: float(v.mean()) for k, v in raw.items()},
                            {k: float(v.mean()) for k, v in new_controls.items()}, fresh, fit)
     for k in QUANTITIES:

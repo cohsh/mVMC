@@ -55,6 +55,19 @@ def assess(stats, targets, elapsed):
                 quantities=costs, measured_seconds=None if reasons else elapsed)
 
 
+def _pilot_record(path, history, sites, start, replay):
+    # The journal binds the saved fit and cost to the pilot tree. A
+    # second solve could round differently even for identical traces.
+    if not replay:
+        fit = fit_walker_controls(history, sites)
+        checkpoint(path, dict(fit=fit, seconds=perf_counter() - start))
+    saved = load_unique(path)
+    fit = saved["fit"]
+    require(fit["pilot_seeds"] == history["seeds"] and
+            fit["visits_per_chain"] == len(history["energy"][0]), "Changed pilot walkers")
+    return dict(fit=fit, fit_seconds=positive(saved["seconds"], "pilot processing"))
+
+
 def _trial(args, template, build, arm, work, policy, replay, traced, *, pilot=False, traces=None):
     local = args.local_parts if arm == "candidate" else None
     controls = local is not None and args.control_pilot is not None
@@ -83,15 +96,7 @@ def _trial(args, template, build, arm, work, policy, replay, traced, *, pilot=Fa
     require(step["backend"] == "cuda", "GPU batch did not complete")
     result = dict(cost=cost, placement=dict(layout, gpu_assignment=[0], gpu_count=1), counters=step)
     if pilot:
-        fit = fit_walker_controls(history, args.size**2)
-        # Pilot trace processing is needed to produce the slopes. Replaying a
-        # journal verifies the fit but never replaces its first measured cost.
-        path = work / "fit.json"
-        if not replay:
-            checkpoint(path, dict(fit=fit, seconds=perf_counter() - start))
-        saved = load_unique(path)
-        require(saved["fit"] == fit, "Changed pilot fit")
-        result.update(fit=fit, fit_seconds=positive(saved["seconds"], "pilot processing"))
+        result.update(_pilot_record(work / "fit.json", history, args.size**2, start, replay))
     result["means"] = read_square(work, args.size)
     if traces is not None:
         traces.update(history)
@@ -217,6 +222,12 @@ def check_trace(values, means):
                 "Ordered observations disagree with ordinary density or energy output")
 
 
+def _observer(build):
+    tools = analysis_tools(build)
+    require("mvmc_series" in tools, "Build the candidate mvmc_series before starting a timing study")
+    return dict(mvmc_series=tools["mvmc_series"])
+
+
 def run(args):
     require_solver_unset()
     require(min(args.chains, args.warmup, args.threads, args.seed, *args.visits) > 0 and
@@ -236,6 +247,7 @@ def run(args):
         return {k: describe_build(b, environments, system, pins[k], cuda=True) for k, b in builds.items()}
 
     desc = identify()
+    observer = {} if panel else _observer(builds["candidate"])
     policy = dict(blas_threads=1, warmups=1, repeats=args.repeats)
     out = args.out.resolve()
     if not args.resume:
@@ -256,7 +268,7 @@ def run(args):
             policy.update(warmups=0, repeats=0)
         plan = dict(suite="chain-panel" if panel else "chain-precision",
                     cases=[case], policy=policy, builds=desc,
-                    observer=analysis_tools(builds["candidate"]),
+                    observer=observer,
                     environments=environments, engine=engine_files(), recipe_id=digest(case),
                     started=datetime.now(timezone.utc).isoformat())
         verify = args.resume and (out / "completed.json").exists()
@@ -270,7 +282,9 @@ def run(args):
         if not verify:
             finish(out, plan)
         if not panel:
+            require(observer == _observer(builds["candidate"]), "Changed estimator during timing")
             result = summarize(args, builds["candidate"], out, targets, scored, training)
+            require(observer == _observer(builds["candidate"]), "Changed estimator during analysis")
         path = out / ("panel.json" if panel else "precision.json")
         if path.exists():
             require(load_unique(path) == result, "Changed precision report")

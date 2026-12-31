@@ -98,7 +98,8 @@ def _apply(arrays, seeds, fit):
             or not isinstance(coefficients, Mapping) or set(coefficients) != set(QUANTITIES)):
         raise ValueError("Invalid control variate fit")
     adjusted = {}
-    for key, row in coefficients.items():
+    for key in QUANTITIES:
+        row = coefficients[key]
         if (not isinstance(row, Mapping) or set(row) != set(CONTROLS)
                 or any(type(v) not in (float, int) or not math.isfinite(v) for v in row.values())):
             raise ValueError("Invalid control variate coefficients")
