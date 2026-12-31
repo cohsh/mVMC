@@ -98,34 +98,33 @@ static CHAIN_FN inline int chainOutputSlot(const ChainModel *m, const int *occup
 
 /* The same matrix element enters kinetic energy and one-body output. */
 static CHAIN_FN inline double chainOneBody(const ChainModel *m, const int *cfg,
-    const double *field, ChainHop hop, double ratio, double pair) {
-  const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field, pair);
+    const double *doublon, const double *field, ChainHop hop, double ratio, double pair) {
+  const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, pair);
   if (!isfinite(exponent) || !isfinite(ratio)) return NAN;
   /* A local-energy rounding difference feeds every later SR step.
    * Keep the same factor on both backends for all training modes. */
   return (m->rows ? orderedChargeExp(exponent) : exp(exponent)) * ratio;
 }
 
-/* A ratio close to zero needs direct evaluation, even when the
- * corresponding move would never be accepted by the sampler. */
-static CHAIN_FN inline double chainTerm(const ChainModel *m, const int *cfg, const int *slots,
-    const ChainTableau *t, const double *field, ChainHop hop, ChainLink link) {
-  if (!chainAllowed(cfg, hop)) return 0.0;
-  if (hop.from == hop.dest) return 1.0;
-  const double ratio = chainRatio(m, slots, t, hop, link.entry);
-  return chainRegular(1.0, fabs(ratio)) ? chainOneBody(m, cfg, field, hop, ratio, link.pair) : NAN;
-}
-
 /* The state of one walker during an observation. */
 typedef struct {
   const int *cfg, *occupied, *slots;
   const ChainTableau *t;
-  const double *field;
+  const double *doublon, *field;
   double pf, *terms, *green, *work;
   int *order;
   ChainRepair *repair;
   int moment;
 } ChainView;
+
+/* A ratio close to zero needs direct evaluation, even when the
+ * corresponding move would never be accepted by the sampler. */
+static CHAIN_FN inline double chainTerm(const ChainModel *m, const ChainView *v, ChainHop hop, ChainLink link) {
+  if (!chainAllowed(v->cfg, hop)) return 0.0;
+  if (hop.from == hop.dest) return 1.0;
+  const double ratio = chainRatio(m, v->slots, v->t, hop, link.entry);
+  return chainRegular(1.0, fabs(ratio)) ? chainOneBody(m, v->cfg, v->doublon, v->field, hop, ratio, link.pair) : NAN;
+}
 
 /* Transfers of the Hamiltonian precede the requested operators. */
 static CHAIN_FN inline int chainRepairTerm(const ChainModel *m, const ChainView *v, int label) {
@@ -134,7 +133,7 @@ static CHAIN_FN inline int chainRepairTerm(const ChainModel *m, const ChainView 
   if (!chainRepairValue(m, v->occupied, move, v->work, v->order, v->repair)) return 0;
   if (CHAIN_LANE) return 1;
   const double pair = chainLink(m, v->slots, v->t, hop).pair;
-  const double value = chainOneBody(m, v->cfg, v->field, hop, v->repair->pf / v->pf, pair);
+  const double value = chainOneBody(m, v->cfg, v->doublon, v->field, hop, v->repair->pf / v->pf, pair);
   if (!isfinite(value)) return 0;
   if (label < m->nt) v->terms[label] = m->hopping[label] * value;
   else v->green[label - m->nt] += value;
@@ -180,7 +179,7 @@ static CHAIN_FN inline int chainGroup(const ChainModel *m, const ChainView *v, i
                 chainTransfer(m, v, hop, k, stored), {
     double term = edge.link.entry;
     if (!stored) {
-      term = edge.amplitude * chainTerm(m, cfg, v->slots, v->t, v->field, hop, edge.link);
+      term = edge.amplitude * chainTerm(m, v, hop, edge.link);
       if (isfinite(term)) v->terms[k] = term;
       else {
         valid &= chainIrregular(m, v, k);
@@ -245,13 +244,13 @@ static CHAIN_FN inline ChainOutput chainOutput(const ChainModel *m, const ChainV
 
 /* Every requested one-body operator has one writer and any order. */
 static CHAIN_FN inline int chainOutputs(const ChainModel *m, const ChainView *v) {
-  const int *cfg = v->cfg, *occupied = v->occupied;
+  const int *occupied = v->occupied;
   int valid = 1, entries = m->ng;
   const unsigned short *holes = NULL;
 #ifdef __CUDACC__
   __shared__ unsigned short vacant[ChainPackLimit];
   if (m->fullGreen && 2*m->sites <= ChainPackLimit) {
-    const int count = chainPack(m, cfg, vacant, ChainHoles);
+    const int count = chainPack(m, v->cfg, vacant, ChainHoles);
     if (count != 2*m->sites - m->n) return 0;
     entries = m->n + count*(m->n/2);
     holes = vacant;
@@ -261,7 +260,7 @@ static CHAIN_FN inline int chainOutputs(const ChainModel *m, const ChainView *v)
                 m->hop[m->nt + chainOutputSlot(m, occupied, holes, k)],
                 chainOutput(m, v, holes, hop, k), {
     const int slot = chainOutputSlot(m, occupied, holes, k);
-    const double value = chainTerm(m, cfg, v->slots, v->t, v->field, hop, out.link);
+    const double value = chainTerm(m, v, hop, out.link);
     if (isfinite(value)) v->green[slot] = out.sum + value;
     else valid &= chainIrregular(m, v, m->nt + slot);
   });

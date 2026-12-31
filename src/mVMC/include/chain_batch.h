@@ -22,7 +22,7 @@ typedef struct {
   int orbitalSchedule, recovered, ordered;
   uint32_t electronFactor, siteFactor;
   double fieldMargin;
-  double *pairing, *correlation, *hopping, *onsite, *coupling, *fields;
+  double *pairing, *correlation, *hopping, *onsite, *doublon, *coupling, *fields;
   ChainHop *hop;
   ChainDensity *density;
   int *gutz, *jastrow, *orbital, *group;
@@ -76,6 +76,7 @@ static inline int chainBind(ChainModel *m, unsigned char *buffer) {
   CHAIN_ARRAY(hop, ChainHop, (size_t)m->nt + m->ng);
   CHAIN_ARRAY(density, ChainDensity, m->nd);
   CHAIN_ARRAY(gutz, int, m->ngutz ? sites : 0);
+  CHAIN_ARRAY(doublon, double, m->ngutz ? sites : 0);
   CHAIN_ARRAY(jastrow, int, m->nj && rows ? sites*sites : 0);
   CHAIN_ARRAY(coupling, double, m->nj ? sites*sites : 0);
   CHAIN_ARRAY(orbital, int, rows ? sites*sites : 0);

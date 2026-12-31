@@ -150,6 +150,7 @@ static void chainOperators(ChainModel *m) {
       const int g = GutzwillerIdx[i];
       if (g < 0 || g >= m->ngutz) chainError("invalid Gutzwiller index");
       m->gutz[i] = g;
+      m->doublon[i] = m->correlation[g];
     }
     if (m->rows && (QPTrans[0][i] != i || QPOptTrans[0][i] != i ||
                     QPTransSgn[0][i] != 1 || QPOptTransSgn[0][i] != 1))

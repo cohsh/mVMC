@@ -177,14 +177,13 @@ static CHAIN_FN inline void chainFields(const ChainModel *m, const int *cfg, dou
 /* Contract only the affected fields. The input planner admits the same
  * bounded charge channel as the ordinary transfer estimator. */
 static CHAIN_FN inline double chainExponent(const ChainModel *m, const int *cfg, int from, int dest,
-                                            const double *field, double pair) {
+                                            const double *doublon, const double *field, double pair) {
   const int sites = m->sites;
   const int i = from % sites, j = dest % sites;
   double exponent = 0;
   if (m->ngutz) {
     const int other = from < sites ? sites : 0;
-    exponent = gutzExponent(-(cfg[i+other] >= 0), cfg[j+other] >= 0,
-                            m->correlation[m->gutz[i]], m->correlation[m->gutz[j]]);
+    exponent = gutzExponent(-(cfg[i+other] >= 0), cfg[j+other] >= 0, doublon[i], doublon[j]);
   }
   if (m->nj) {
     const double fi = field ? field[i] : chainField(m, cfg, i, NULL, sites);
@@ -243,7 +242,8 @@ static __device__ __noinline__ int chainCertainRejection(ChainModel model,
     }
     const int from = occupied[move.row];
     const double pair = m->nj ? m->coupling[(size_t)(from % sites)*sites + move.dest % sites] : 0.0;
-    const double exponent = __dadd_ru(chainExponent(m, cfg, from, move.dest, NULL, pair), m->fieldMargin);
+    const double exponent = __dadd_ru(chainExponent(m, cfg, from, move.dest, m->doublon, NULL, pair),
+                                      m->fieldMargin);
     reject = 0;
     if (rho < 1.0 && isfinite(exponent) && exponent < 128.0) {
       const double error = __ddiv_ru(__dmul_ru(peak, rho), __dsub_rd(1.0, rho));
@@ -265,112 +265,171 @@ static __device__ __noinline__ int chainCertainRejection(ChainModel model,
  * first transition or numerical exception can terminate the prefix.
  * A serial host worker never needs to read ahead. */
 #ifdef __CUDACC__
-enum { ChainWindow = 32, ChainStarts = 5 * ChainWindow };
+enum { ChainWindow = 64 };
 #else
-enum { ChainWindow = 1, ChainStarts = 1 };
+enum { ChainWindow = 1 };
 #endif
+enum { ChainStarts = 160 };
+
+/* A move between two orbitals, the uniform number that decides about it and
+ * the position of the first word after both. */
+typedef struct { ChainHop pair; int after; double draw; } ChainProposal;
+
+/* The answer of one lane. The hop starts from the occupied orbital. */
+typedef struct { ChainHop hop; int action; double ratio, logNext; } ChainOutcome;
 
 typedef struct {
-  HopTarget move;
-  int valid, after, action;
-  double draw, ratio, logNext;
-} ChainProposal;
-
-typedef struct {
-  SFMTStream random;
+  /* The current block of random words follows the previous one. */
+  SFMTBlock words[2*SFMT_BLOCKS];
   ChainRepair repair;
   ChainResult tally;
 #ifdef __CUDACC__
   /* Keep the cooperative working arrays close to the block. The
    * original allocations cover larger states without truncation. */
   int labels[512], cfg[512], slots[512], order[256];
-  double field[256];
+  double field[256], doublon[256];
   uint64_t marks[512];
 #endif
   ChainProposal proposals[ChainStarts];
+  ChainOutcome outcomes[ChainWindow];
   int start[ChainWindow];
   double pf, logWeight;
-  int length, used, sinceRefresh;
+  int length, sinceRefresh;
 } ChainStep;
 
+/* Every lane follows the position in the random words and among the
+ * proposals that no configuration can change. */
+typedef struct { int cursor, next, ready; } ChainFeed;
+
+/* Move on to the next block of words. The last ones stay readable at
+ * negative positions, so that a proposal can cross the boundary. */
+static CHAIN_FN inline void chainRefill(SFMTBlock *blocks, ChainFeed *feed) {
+  CHAIN_SYNC();
+  for (int i = CHAIN_LANE; i < SFMT_BLOCKS; i += CHAIN_WIDTH) blocks[i - SFMT_BLOCKS] = blocks[i];
+  CHAIN_SYNC();
+  for (int first = 0; first < SFMT_BLOCKS; first += SFMT_SPAN) {
+    sfmtSources(blocks, first, CHAIN_LANE, CHAIN_WIDTH);
+    CHAIN_SYNC();
+    if (CHAIN_LANE == 0) sfmtLinks(blocks, first);
+    CHAIN_SYNC();
+  }
+  feed->cursor -= SFMT_WORDS;
+}
+
+/* Each proposal of the mixed ensemble takes exactly four words. Decode all
+ * that end in the current block together. */
+static CHAIN_FN inline void chainDecodeMixed(const ChainModel *m, ChainStep *s, ChainFeed *feed) {
+  SFMTBlock *blocks = s->words + SFMT_BLOCKS;
+  if (feed->cursor > SFMT_WORDS - 4) chainRefill(blocks, feed);
+  feed->next = 0;
+  feed->ready = (SFMT_WORDS - feed->cursor) / 4;
+  CHAIN_SYNC();
+  for (int t = CHAIN_LANE; t < feed->ready; t += CHAIN_WIDTH) {
+    ChainProposal *p = s->proposals + t;
+    const int first = feed->cursor + 4*t;
+    p->pair = chainMixedPair(m, sfmtWord(blocks, first), sfmtWord(blocks, first+1), sfmtWord(blocks, first+2));
+    p->draw = sfmtReal(sfmtWord(blocks, first+3));
+    p->after = first + 4;
+  }
+  CHAIN_SYNC();
+}
+
+/* A bounded proposal that runs past the current block leaves its cursor in
+ * place. */
 static CHAIN_FN inline void chainDecode(const ChainModel *m, SFMTBlock *blocks,
     const int *occupied, const int *cfg, int cursor, int bounded, ChainProposal *p) {
-  p->valid = drawSingleHop(blocks, &cursor, m->sites, m->n/2, occupied, cfg, NULL,
-                           &p->move.row, &p->move.dest, bounded, m->electronFactor, m->siteFactor);
-  if (p->valid < 0 || (bounded && p->valid && cursor == SFMT_WORDS)) {
-    p->after = -1;
-    return;
+  const ChainHop none = {0, 0};
+  int row, dest;
+  p->after = cursor;
+  const int found = drawSingleHop(blocks, &cursor, m->sites, m->n/2, occupied, cfg, NULL, &row, &dest,
+                                  bounded, m->electronFactor, m->siteFactor);
+  if (found < 0 || (bounded && found && cursor == SFMT_WORDS)) return;
+  p->pair = none;
+  if (found) {
+    p->pair.from = occupied[row];
+    p->pair.dest = dest;
+    p->draw = sfmtReal(sfmtTake(blocks, &cursor));
   }
-  if (p->valid) p->draw = sfmtReal(sfmtTake(blocks, &cursor));
   p->after = cursor;
 }
 
 /* Destination retries consume a variable number of words. Decode possible
  * starts concurrently with private cursors, then follow only the links
- * reachable from the current cursor. The window bounds work, never retries. */
-static CHAIN_FN inline void chainDraw(const ChainModel *m, ChainStep *s,
-    const int *occupied, const int *cfg, int remaining) {
-  const int base = s->random.idx;
-  if (m->localParts >= 0) {
-    /* Each proposal consumes exactly four words. A refill can only
-     * occur in the first proposal, with a single writer to the stream. */
-    int length = (SFMT_WORDS - base) / 4;
-    if (!length) length = 1;
-    if (length > ChainWindow) length = ChainWindow;
-    if (length > remaining) length = remaining;
-    const int t = CHAIN_LANE;
-    if (t < length) {
-      ChainProposal *p = s->proposals + t;
-      int cursor = base + 4*t;
-      const uint32_t branch = sfmtTake(s->random.blocks, &cursor);
-      const uint32_t a = sfmtTake(s->random.blocks, &cursor);
-      const uint32_t b = sfmtTake(s->random.blocks, &cursor);
-      p->valid = chainMixedHop(m, cfg, branch, a, b, &p->move.row, &p->move.dest);
-      p->draw = sfmtReal(sfmtTake(s->random.blocks, &cursor));
-      p->after = cursor;
-      s->start[t] = t;
-    }
-    if (!t) s->length = length;
+ * reachable from the current cursor. The window bounds work, never retries.
+ * Only a proposal longer than a whole block needs the serial refill. */
+static CHAIN_FN inline int chainDecodeRetries(const ChainModel *m, ChainStep *s, ChainFeed *feed,
+                                              const int *occupied, const int *cfg, int remaining) {
+  SFMTBlock *blocks = s->words + SFMT_BLOCKS;
+  for (int attempt = 0;; ++attempt) {
+    const int bounded = attempt < 2, starts = bounded && CHAIN_WIDTH > 1 ? ChainStarts : 1;
+    if (attempt == 1) chainRefill(blocks, feed);
+    for (int t = CHAIN_LANE; t < starts; t += CHAIN_WIDTH)
+      chainDecode(m, blocks, occupied, cfg, feed->cursor + t, bounded, s->proposals + t);
     CHAIN_SYNC();
-    return;
-  }
-  if (ChainWindow > 1) {
-    for (int t = CHAIN_LANE; t < ChainStarts; t += CHAIN_WIDTH)
-      chainDecode(m, s->random.blocks, occupied, cfg, base+t, 1, s->proposals+t);
+    if (CHAIN_LANE == 0) {
+      int length = 0;
+      for (int t = 0; t < starts && length < ChainWindow && length < remaining;) {
+        const int next = s->proposals[t].after - feed->cursor;
+        if (bounded && next == t) break;
+        s->start[length++] = t;
+        t = bounded ? next : starts;
+      }
+      s->length = length;
+    }
     CHAIN_SYNC();
+    const int length = s->length;
+    CHAIN_SYNC();
+    if (length) return length;
   }
-  if (CHAIN_LANE == 0) {
-    int length = 0, t = 0;
-    while (ChainWindow > 1 && length < ChainWindow && length < remaining && t < ChainStarts) {
-      const int next = s->proposals[t].after;
-      if (next < 0) break;
-      s->start[length++] = t;
-      t = next - base;
-    }
-    if (!length) {
-      /* Only the committed leading draw can refill SFMT. All readers
-       * of the old block have finished before this point. */
-      chainDecode(m, s->random.blocks, occupied, cfg, base, 0, s->proposals);
-      s->start[length++] = 0;
-    }
-    s->length = length;
-  }
-  CHAIN_SYNC();
 }
 
-static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s, const int *occupied,
-    const int *cfg, const int *slots, const ChainTableau *t, const double *field,
-    ChainProposal *p, const double *repaired) {
-  if (!p->valid) return 0;
-  const ChainHop hop = {occupied[p->move.row], p->move.dest};
+/* Prepare the next proposals and return how many the block decides. */
+static CHAIN_FN inline int chainDraw(const ChainModel *m, ChainStep *s, ChainFeed *feed,
+                                     const int *occupied, const int *cfg, int remaining) {
+  if (m->localParts < 0) return chainDecodeRetries(m, s, feed, occupied, cfg, remaining);
+  if (feed->next == feed->ready) chainDecodeMixed(m, s, feed);
+  int length = feed->ready - feed->next;
+  if (length > remaining) length = remaining;
+  return length < ChainWindow ? length : ChainWindow;
+}
+
+static CHAIN_FN inline const ChainProposal *chainProposal(const ChainModel *m, const ChainStep *s,
+                                                          const ChainFeed *feed, int k) {
+  return s->proposals + (m->localParts < 0 ? s->start[k] : feed->next + k);
+}
+
+/* The first lane of the window with a flag. No lane past the given default
+ * may have one. */
+static CHAIN_FN inline int chainFirst(int flag, int first) {
+#ifdef __CUDACC__
+  enum { warps = ChainWindow/warpSize };
+  __shared__ int found[warps];
+  const int warp = CHAIN_LANE / warpSize;
+  if (warp < warps) {
+    const unsigned int mask = __ballot_sync(0xffffffffu, flag);
+    if (CHAIN_LANE % warpSize == 0) found[warp] = mask ? CHAIN_LANE + __ffs(mask) - 1 : first;
+  }
+  CHAIN_SYNC();
+  for (int w = 0; w < warps; ++w) if (found[w] < first) first = found[w];
+#else
+  if (flag) first = 0;
+#endif
+  return first;
+}
+
+static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s, const int *cfg,
+    const int *slots, const ChainTableau *t, const double *doublon, const double *field,
+    const ChainProposal *p, const double *repaired, ChainOutcome *out) {
+  if (!chainOrient(cfg, p->pair, &out->hop)) return 0;
+  const ChainHop hop = out->hop;
   const ChainLink link = chainLink(m, slots, t, hop);
-  p->ratio = chainRatio(m, slots, t, hop, link.entry);
-  const double next = repaired ? *repaired : s->pf * p->ratio;
+  out->ratio = chainRatio(m, slots, t, hop, link.entry);
+  const double next = repaired ? *repaired : s->pf * out->ratio;
   if (repaired ? !isfinite(next) : !chainRegular(fabs(s->pf), fabs(next))) return -2;
   const double draw = p->draw;
   const double logNext = next == 0 ? -INFINITY : log(fabs(next));
   for (;;) {
-    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, field, link.pair);
+    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, link.pair);
     if (!isfinite(exponent)) return -1;
     const MVMCMetropolisDecision decision =
         realMetropolisDecision(s->logWeight, logNext, exponent, 1.0, draw);
@@ -392,7 +451,7 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
     if (!decision.accepted) return 0;
     break;
   }
-  p->logNext = logNext;
+  out->logNext = logNext;
   /* Once the fast ratio needed repair, never reuse that update even
    * when the direct value itself is well separated from zero. A hop out
    * of a nearly singular state would subtract nearly equal numbers. */
@@ -570,18 +629,23 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   int *occupied = m->occupied + offset, *order = m->order + offset;
   int *cfg = m->cfg + orbitals, *slots = m->slots + orbitals;
   double *field = m->nj ? m->fields + (size_t)id*sites : NULL;
+  const double *doublon = m->doublon;
   uint64_t *marks = m->marks + orbitals;
+  SFMTBlock *blocks = s->words + SFMT_BLOCKS;
+  ChainFeed feed = {m->streams[id].idx, 0, 0};
   ChainTableau t;
   double *work = chainOpen(m, id, vectors, &t);
 #ifdef __CUDACC__
   if (sites <= 256) {
     for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) s->labels[i] = occupied[i];
     for (int i = CHAIN_LANE; initial != 0.0 && i < 2*sites; i += CHAIN_WIDTH) s->slots[i] = slots[i];
+    for (int i = CHAIN_LANE; m->ngutz && i < sites; i += CHAIN_WIDTH) s->doublon[i] = doublon[i];
     occupied = s->labels;
     cfg = s->cfg;
     slots = s->slots;
     order = s->order;
     field = m->nj ? s->field : NULL;
+    doublon = s->doublon;
     marks = s->marks;
     CHAIN_SYNC();
   }
@@ -591,7 +655,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   double *green = m->green + (size_t)id*(m->ng+m->nd);
   for (int i = CHAIN_LANE; i < m->ng+m->nd; i += CHAIN_WIDTH) green[i] = 0;
   chainReset(s);
-  if (CHAIN_LANE == 0) s->random = m->streams[id];
+  for (int i = CHAIN_LANE; i < SFMT_BLOCKS; i += CHAIN_WIDTH) blocks[i] = m->streams[id].blocks[i];
   for (int i = CHAIN_LANE; i < 2*sites; i += CHAIN_WIDTH) cfg[i] = -1;
   CHAIN_SYNC();
   int valid = 1;
@@ -616,33 +680,27 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   for (int sample = -m->warmup; sample < per; ++sample) {
     int changed = sample <= 0;
     for (int k = 0; k < m->interval;) {
-      chainDraw(m, s, occupied, cfg, m->interval-k);
-      if (CHAIN_LANE < ChainWindow) {
-        int status = 0;
-        if (CHAIN_LANE < s->length) {
-          ChainProposal *p = s->proposals + s->start[CHAIN_LANE];
-          status = chainDecision(m, s, occupied, cfg, slots, &t, cached, p, NULL);
-          p->action = status;
-        }
-        /* Acceptance and every exceptional status stop speculative work.
-         * Only the random words up to that proposal may be consumed. */
-        int used = 1;
-#ifdef __CUDACC__
-        const unsigned stop = __ballot_sync(0xffffffffu, status != 0);
-        used = stop ? __ffs(stop) : s->length;
-#endif
-        if (!CHAIN_LANE) {
-          s->used = used;
-          s->random.idx = s->proposals[s->start[used-1]].after;
-        }
+      const int length = chainDraw(m, s, &feed, occupied, cfg, m->interval-k);
+      int status = 0;
+      if (CHAIN_LANE < length) {
+        ChainOutcome *own = s->outcomes + CHAIN_LANE;
+        status = chainDecision(m, s, cfg, slots, &t, doublon, cached,
+                               chainProposal(m, s, &feed, CHAIN_LANE), NULL, own);
+        own->action = status;
       }
+      /* Acceptance and every exceptional status stop speculative work.
+       * Only the random words up to that proposal may be consumed. */
+      const int last = chainFirst(status != 0, length - 1);
+      ChainOutcome *outcome = s->outcomes + last;
+      const ChainProposal *chosen = chainProposal(m, s, &feed, last);
+      int action = outcome->action;
+      const ChainHop hop = outcome->hop;
+      feed.cursor = chosen->after;
+      feed.next += last + 1;
+      k += last + 1;
       CHAIN_SYNC();
-      const int used = s->used;
-      ChainProposal *chosen = s->proposals + s->start[used-1];
-      int action = chosen->action;
-      const HopTarget move = chosen->move;
-      k += used;
-      CHAIN_SYNC();
+      if (!action) continue;
+      const HopTarget move = {cfg[hop.from], hop.dest};
       if (action == -2) {
         if (!chainRepairValue(m, occupied, move, work, order, &s->repair)) {
 #ifdef __CUDACC__
@@ -655,21 +713,20 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
           return chainFinish(m, id, s, ChainRatioDeclined);
         }
         if (!CHAIN_LANE)
-          chosen->action = chainDecision(m, s, occupied, cfg, slots, &t, cached, chosen, &s->repair.pf);
+          outcome->action = chainDecision(m, s, cfg, slots, &t, doublon, cached, chosen, &s->repair.pf, outcome);
         CHAIN_SYNC();
-        action = chosen->action;
+        action = outcome->action;
         CHAIN_SYNC();
       }
       if (action < 0) return chainFinish(m, id, s, ChainDecisionDeclined);
       if (!action) continue;
       changed = 1;
-      const int from = occupied[move.row];
-      const ChainPlace place = chainPlace(slots, sites, from, move.dest);
+      const ChainPlace place = chainPlace(slots, sites, hop.from, hop.dest);
       CHAIN_SYNC();
       if (CHAIN_LANE == 0) {
-        s->logWeight = chosen->logNext;
+        s->logWeight = outcome->logNext;
         ++s->sinceRefresh;
-        cfg[from] = -1;
+        cfg[hop.from] = -1;
         cfg[move.dest] = move.row;
         occupied[move.row] = move.dest;
         ++s->tally.accepted;
@@ -679,8 +736,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
         /* A hop subtracts one charge at the source and adds one at
          * the destination. Use this cheaper field only for proposals.
          * A borderline decision still requests full host replay. */
-        const double *removed = m->coupling + (size_t)(from % sites)*sites;
-        const double *added = m->coupling + (size_t)(move.dest % sites)*sites;
+        const double *removed = m->coupling + (size_t)(hop.from % sites)*sites;
+        const double *added = m->coupling + (size_t)(hop.dest % sites)*sites;
         for (int i = CHAIN_LANE; i < sites; i += CHAIN_WIDTH) {
           const double loss = removed[i], gain = added[i];
           double value = cached[i];
@@ -691,12 +748,12 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       } else chainFields(m, cfg, cached);
       if (action == 1) {
         if (CHAIN_LANE == 0) {
-          s->pf *= chosen->ratio;
-          const int slot = slots[from];
-          slots[from] = slots[move.dest];
-          slots[move.dest] = slot;
+          s->pf *= outcome->ratio;
+          const int slot = slots[hop.from];
+          slots[hop.from] = slots[hop.dest];
+          slots[hop.dest] = slot;
         }
-        const int exchanged = chainExchange(&t, place.row, place.col, place.sign * chosen->ratio);
+        const int exchanged = chainExchange(&t, place.row, place.col, place.sign * outcome->ratio);
         if (exchanged && isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
       if (!chainRebuild(m, s, occupied, &t, slots, work, order, 0.0))
@@ -708,7 +765,7 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
     if (sample < 0) continue;
     const size_t index = (size_t)id*per + sample;
     if (!cached && changed) chainFields(m, cfg, field);
-    ChainView view = {cfg, occupied, slots, &t, field, s->pf, m->terms + (size_t)id*m->nt,
+    ChainView view = {cfg, occupied, slots, &t, doublon, field, s->pf, m->terms + (size_t)id*m->nt,
                       green, work, order, &s->repair, 0};
     if (!chainObserve(m, &view, index, changed))
       return chainFinish(m, id, s, ChainObservationDeclined);
@@ -719,7 +776,8 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
   if (occupied == s->labels)
     for (int i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) m->occupied[offset+i] = occupied[i];
 #endif
-  if (CHAIN_LANE == 0) m->streams[id] = s->random;
+  for (int i = CHAIN_LANE; i < SFMT_BLOCKS; i += CHAIN_WIDTH) m->streams[id].blocks[i] = blocks[i];
+  if (CHAIN_LANE == 0) m->streams[id].idx = feed.cursor;
   return chainFinish(m, id, s, 1);
 }
 

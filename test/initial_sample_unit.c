@@ -364,9 +364,10 @@ static void test_mixed_hops(int ne, int parts) {
       const uint32_t branch = (t & 15u) | ((t >> 4) << 31);
       for (uint32_t i = 0; i < 10; ++i) {
         for (uint32_t j = 0; j < 4; ++j) {
-          int row = -1, dest = -1, y = x;
-          const int move = chainMixedHop(&m, cfg, branch, i == 9 ? UINT32_MAX : i,
-                                         j == 3 ? UINT32_MAX : j, &row, &dest);
+          ChainHop hop;
+          int y = x;
+          const ChainHop pair = chainMixedPair(&m, branch, i == 9 ? UINT32_MAX : i, j == 3 ? UINT32_MAX : j);
+          const int move = chainOrient(cfg, pair, &hop), row = cfg[hop.from], dest = hop.dest;
           if (move) {
             if (move != 1 || row < 0 || row >= m.n || dest < 0 || dest >= 6 ||
                 cfg[dest] != -1 || dest/3 != row/ne) {
