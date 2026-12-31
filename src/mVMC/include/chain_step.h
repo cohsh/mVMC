@@ -383,7 +383,7 @@ static CHAIN_FN inline const ChainProposal *chainProposal(const ChainModel *m, c
  * may have one. */
 static CHAIN_FN inline int chainFirst(int flag, int first) {
 #ifdef __CUDACC__
-  enum { warps = ChainWindow/warpSize };
+  enum { warps = ChainWindow/32 };
   __shared__ int found[warps];
   const int warp = CHAIN_LANE / warpSize;
   if (warp < warps) {
