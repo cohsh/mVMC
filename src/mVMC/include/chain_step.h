@@ -275,8 +275,9 @@ enum { ChainStarts = 160 };
  * the position of the first word after both. */
 typedef struct { ChainHop pair; int after; double draw; } ChainProposal;
 
-/* The answer of one lane. The hop starts from the occupied orbital. */
-typedef struct { ChainHop hop; int action; double ratio, logNext; } ChainOutcome;
+/* The answer of one lane. The hop starts from the orbital of the labeled
+ * electron. No other lane has to consult the configuration for the update. */
+typedef struct { ChainHop hop; int label, action; ChainPlace place; double ratio; } ChainOutcome;
 
 typedef struct {
   /* The current block of random words follows the previous one. */
@@ -293,7 +294,7 @@ typedef struct {
   ChainProposal proposals[ChainStarts];
   ChainOutcome outcomes[ChainWindow];
   int start[ChainWindow];
-  double pf, logWeight;
+  double pf;
   int length, sinceRefresh;
 } ChainStep;
 
@@ -417,26 +418,32 @@ static CHAIN_FN inline int chainFirst(int flag, int first) {
   return first;
 }
 
-static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s, const int *cfg,
-    const int *slots, const ChainTableau *t, const double *doublon, const double *field,
-    const ChainProposal *p, const double *repaired, ChainOutcome *out) {
-  if (!chainOrient(cfg, p->pair, &out->hop)) return 0;
-  const ChainHop hop = out->hop;
-  const ChainLink link = chainLink(m, slots, t, hop);
-  out->ratio = chainRatio(m, slots, t, hop, link.entry);
-  const double next = repaired ? *repaired : s->pf * out->ratio;
-  if (repaired ? !isfinite(next) : !chainRegular(fabs(s->pf), fabs(next))) return -2;
-  const double draw = p->draw;
-  const double logNext = next == 0 ? -INFINITY : log(fabs(next));
+/* Compare the squared weight ratio with the draw in single precision. The
+ * bound is eight times the largest rounding error of both logarithms and of
+ * the sum, so an answer never differs from that of the full comparison.
+ * Return -1 without one. */
+static CHAIN_FN inline int chainScreen(double ratio, double exponent, double draw, double margin) {
+  const float size = (float)fabs(ratio), level = (float)draw, x = (float)exponent;
+  if (!(size > 1e-30f && size < 1e30f && level > 0.0f)) return -1;
+  const float a = logf(size), b = logf(level);
+  const float gap = 2.0f*(x + a) - b;
+  const float bound = 4e-6f*(1.0f + fabsf(x) + fabsf(a) + fabsf(b)) + (float)margin;
+  return gap > bound ? 1 : gap < -bound ? 0 : -1;
+}
+
+/* The full comparison. A negative result requests the host treatment. */
+static CHAIN_FN inline int chainCompare(const ChainModel *m, const int *cfg, ChainHop hop,
+    const double *doublon, const double *field, double pair, double pf, double next, double draw) {
+  const double logWeight = log(fabs(pf)), logNext = next == 0 ? -INFINITY : log(fabs(next));
   for (;;) {
-    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, link.pair);
+    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, pair);
     if (!isfinite(exponent)) return -1;
     const MVMCMetropolisDecision decision =
-        realMetropolisDecision(s->logWeight, logNext, exponent, 1.0, draw);
+        realMetropolisDecision(logWeight, logNext, exponent, 1.0, draw);
     if (!decision.valid) return -1;
 #ifdef __CUDACC__
     if (draw > 0 && isfinite(logNext)) {
-      const double scale = 1 + fabs(s->logWeight) + fabs(logNext) + fabs(exponent);
+      const double scale = 1 + fabs(logWeight) + fabs(logNext) + fabs(exponent);
       const double margin = field ? m->fieldMargin : 0.0;
       if (fabs((double)decision.log_ratio - log(draw)) <= 128*DBL_EPSILON*scale + margin) {
         /* Rebuild only the two affected fields in the original order
@@ -448,10 +455,31 @@ static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s
       }
     }
 #endif
-    if (!decision.accepted) return 0;
-    break;
+    return decision.accepted;
   }
-  out->logNext = logNext;
+}
+
+static CHAIN_FN inline int chainDecision(const ChainModel *m, const ChainStep *s, const int *cfg,
+    const int *slots, const ChainTableau *t, const double *doublon, const double *field,
+    const ChainProposal *p, const double *repaired, ChainOutcome *out) {
+  ChainHop hop;
+  if (!chainOrient(cfg, p->pair, &hop)) return 0;
+  const ChainPlace place = chainPlace(slots, m->sites, hop.from, hop.dest);
+  const ChainLink link = chainLink(m, slots, t, hop);
+  const double ratio = place.sign * chainOwed(t, place.row, place.col, link.entry);
+  const double next = repaired ? *repaired : s->pf * ratio;
+  out->hop = hop;
+  out->label = cfg[hop.from];
+  out->place = place;
+  out->ratio = ratio;
+  if (repaired ? !isfinite(next) : !chainRegular(fabs(s->pf), fabs(next))) return -2;
+  int accepted = -1;
+  if (!repaired) {
+    const double exponent = chainExponent(m, cfg, hop.from, hop.dest, doublon, field, link.pair);
+    accepted = chainScreen(ratio, exponent, p->draw, field ? m->fieldMargin : 0.0);
+  }
+  if (accepted < 0) accepted = chainCompare(m, cfg, hop, doublon, field, link.pair, s->pf, next, p->draw);
+  if (accepted < 1) return accepted;
   /* Once the fast ratio needed repair, never reuse that update even
    * when the direct value itself is well separated from zero. A hop out
    * of a nearly singular state would subtract nearly equal numbers. */
@@ -597,7 +625,6 @@ static CHAIN_FN inline int chainRebuild(const ChainModel *m, ChainStep *s, const
 #endif
   }
   if (CHAIN_LANE == 0) {
-    s->logWeight = log(fabs(s->pf));
     s->sinceRefresh = 0;
     ++s->tally.refreshes;
   }
@@ -691,17 +718,17 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
       /* Acceptance and every exceptional status stop speculative work.
        * Only the random words up to that proposal may be consumed. */
       const int last = chainFirst(status != 0, length - 1);
-      ChainOutcome *outcome = s->outcomes + last;
       const ChainProposal *chosen = chainProposal(m, s, &feed, last);
-      int action = outcome->action;
-      const ChainHop hop = outcome->hop;
+      ChainOutcome result = s->outcomes[last];
       feed.cursor = chosen->after;
       feed.next += last + 1;
       k += last + 1;
-      CHAIN_SYNC();
-      if (!action) continue;
-      const HopTarget move = {cfg[hop.from], hop.dest};
-      if (action == -2) {
+      if (!result.action) {
+        CHAIN_SYNC();
+        continue;
+      }
+      if (result.action == -2) {
+        const HopTarget move = {result.label, result.hop.dest};
         if (!chainRepairValue(m, occupied, move, work, order, &s->repair)) {
 #ifdef __CUDACC__
           chainSettle(&t);
@@ -713,49 +740,42 @@ static CHAIN_FN inline int runChain(const ChainModel *m, int id, ChainStep *s, d
           return chainFinish(m, id, s, ChainRatioDeclined);
         }
         if (!CHAIN_LANE)
-          outcome->action = chainDecision(m, s, cfg, slots, &t, doublon, cached, chosen, &s->repair.pf, outcome);
+          s->outcomes[last].action = chainDecision(m, s, cfg, slots, &t, doublon, cached, chosen,
+                                                   &s->repair.pf, s->outcomes + last);
         CHAIN_SYNC();
-        action = outcome->action;
+        result.action = s->outcomes[last].action;
         CHAIN_SYNC();
       }
-      if (action < 0) return chainFinish(m, id, s, ChainDecisionDeclined);
-      if (!action) continue;
+      if (result.action < 0) return chainFinish(m, id, s, ChainDecisionDeclined);
+      if (!result.action) continue;
       changed = 1;
-      const ChainPlace place = chainPlace(slots, sites, hop.from, hop.dest);
-      CHAIN_SYNC();
+      const ChainHop hop = result.hop;
       if (CHAIN_LANE == 0) {
-        s->logWeight = outcome->logNext;
         ++s->sinceRefresh;
-        cfg[hop.from] = -1;
-        cfg[move.dest] = move.row;
-        occupied[move.row] = move.dest;
         ++s->tally.accepted;
-      }
-      CHAIN_SYNC();
-      if (incremental) {
-        /* A hop subtracts one charge at the source and adds one at
-         * the destination. Use this cheaper field only for proposals.
-         * A borderline decision still requests full host replay. */
-        const double *removed = m->coupling + (size_t)(hop.from % sites)*sites;
-        const double *added = m->coupling + (size_t)(hop.dest % sites)*sites;
-        for (int i = CHAIN_LANE; i < sites; i += CHAIN_WIDTH) {
-          const double loss = removed[i], gain = added[i];
-          double value = cached[i];
-          value -= loss;
-          value += gain;
-          cached[i] = value;
-        }
-      } else chainFields(m, cfg, cached);
-      if (action == 1) {
-        if (CHAIN_LANE == 0) {
-          s->pf *= outcome->ratio;
+        cfg[hop.from] = -1;
+        cfg[hop.dest] = result.label;
+        occupied[result.label] = hop.dest;
+        if (result.action == 1) {
+          s->pf *= result.ratio;
           const int slot = slots[hop.from];
           slots[hop.from] = slots[hop.dest];
           slots[hop.dest] = slot;
         }
-        const int exchanged = chainExchange(&t, place.row, place.col, place.sign * outcome->ratio);
-        if (exchanged && isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
       }
+      /* No lane reads the configuration again before the exchange has
+       * joined them. The shifted fields serve only proposals. A borderline
+       * decision still requests full host replay. */
+      if (result.action == 1) {
+        const ChainShift shift = {incremental ? cached : NULL, m->coupling + (size_t)(hop.from % sites)*sites,
+                                  m->coupling + (size_t)(hop.dest % sites)*sites};
+        if (chainExchange(&t, result.place.row, result.place.col, result.place.sign * result.ratio, shift)) {
+          if (!incremental) chainFields(m, cfg, cached);
+          if (isfinite(s->pf) && fabs(s->pf) >= DBL_MIN) continue;
+        }
+      }
+      CHAIN_SYNC();
+      chainFields(m, cfg, cached);
       if (!chainRebuild(m, s, occupied, &t, slots, work, order, 0.0))
         return chainFinish(m, id, s, ChainRefreshDeclined);
     }

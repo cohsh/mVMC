@@ -104,6 +104,18 @@ static CHAIN_FN inline void chainSettle(ChainTableau *t) {
 
 typedef struct { double first, second; } ChainPair;
 
+/* Position of the entry that gives the ratio of one hop. */
+typedef struct { int row, col; double sign; } ChainPlace;
+static CHAIN_FN inline ChainPlace chainPlace(const int *slots, int sites, int from, int dest) {
+  const int up = dest < sites;
+  const ChainPlace place = {slots[up ? dest : from], slots[up ? from : dest], up ? 1.0 : -1.0};
+  return place;
+}
+
+/* A hop subtracts the couplings of the site that it leaves from the charge
+ * fields and adds those of its destination. A null field stays unused. */
+typedef struct { double *field; const double *removed, *added; } ChainShift;
+
 /* Finish the row vector of product k. It holds the values of its row before
  * all pending products. The products up to k follow in their order. */
 static CHAIN_FN inline void chainRowVector(const ChainTableau *t, int k, int row, int col, double pivot) {
@@ -128,18 +140,26 @@ static CHAIN_FN inline void chainRowVector(const ChainTableau *t, int k, int row
 }
 
 /* Exchange the sites of a row and a column. The caller knows the current
- * value of their entry. The tableau keeps its old value on failure. */
-static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, double pivot) {
+ * value of their entry. The tableau keeps its old value on failure. A block
+ * reads the couplings for its fields together with the tableau. */
+static CHAIN_FN inline int chainExchange(ChainTableau *t, int row, int col, double pivot, ChainShift shift) {
   const size_t n = t->extent, k = t->pending;
   double *down = t->left + k*n, *across = t->right + k*n;
   if (!isfinite(pivot) || fabs(pivot) < DBL_MIN) return 0;
 #ifdef __CUDACC__
   for (size_t i = CHAIN_LANE; i < n; i += CHAIN_WIDTH) {
     const ChainPair entry = {t->base[i*n + col], t->base[row*n + i]};
+    ChainPair change = {0.0, 0.0};
+    if (shift.field) {
+      change.first = shift.removed[i];
+      change.second = shift.added[i];
+    }
     down[i] = chainOwed(t, i, col, entry.first);
     across[i] = entry.second;
+    if (shift.field) shift.field[i] = shift.field[i] - change.first + change.second;
   }
 #else
+  for (size_t i = 0; shift.field && i < n; ++i) shift.field[i] = shift.field[i] - shift.removed[i] + shift.added[i];
   for (size_t i = 0; i < n; ++i) down[i] = t->base[i*n + col];
   for (size_t l = 0; l < k; ++l) {
     const double *a = t->left + l*n, b = t->right[l*n + col];
@@ -351,13 +371,5 @@ static CHAIN_FN inline int chainDirectValue(const ChainModel *m, const int *occu
   if (CHAIN_LANE == 0) *pf = value;
   CHAIN_SYNC();
   return isfinite(*pf) && fabs(*pf) >= DBL_MIN;
-}
-
-/* Position of the entry that gives the ratio of one hop. */
-typedef struct { int row, col; double sign; } ChainPlace;
-static CHAIN_FN inline ChainPlace chainPlace(const int *slots, int sites, int from, int dest) {
-  const int up = dest < sites;
-  const ChainPlace place = {slots[up ? dest : from], slots[up ? from : dest], up ? 1.0 : -1.0};
-  return place;
 }
 #endif
