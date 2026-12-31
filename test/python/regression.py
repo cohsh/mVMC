@@ -401,6 +401,11 @@ CONTROLS = ("kinetic", "charge", "spin")
 _CONTROL_VALUES = "".join(rf" {key}=(?P<{key}>[-+0-9.,eE]+)" for key in CONTROLS)
 _CONTROL_MEAN = re.compile("MVMC_CONTROL_MEAN" + _counter_fields(("samples",)) + _CONTROL_VALUES)
 _CONTROL = re.compile("MVMC_CONTROL" + _counter_fields(("chain", "seed")) + _CONTROL_VALUES)
+_WALKER_COUNTS = ("accepted", "doubles", "staggered2")
+_WALKER = re.compile("MVMC_WALKER" + _counter_fields(("chain", "seed") + _WALKER_COUNTS) +
+                     r" energy=(?P<energy>[-+0-9.eE]+)" + _CONTROL_VALUES)
+# Sums over the visits of one walker, as the solver reports them with controls.
+WALKER_SUMS = ("doubles", "staggered2", "energy") + CONTROLS
 
 
 def _walker_record(records, pattern, index, seed):
@@ -415,6 +420,31 @@ def _trace_values(text, count):
     if len(values) != count or not all(map(math.isfinite, values)):
         raise ValueError("Incomplete or nonfinite walker data")
     return values
+
+
+def _ordered_sum(values):
+    """Add in the solver's order so that binary64 totals agree in every digit."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
+def _walker_sums(records, seeds, visits, sites, limit):
+    """Read one bin of per-walker sums and acceptance counts in walker order."""
+    sums = {key: [] for key in WALKER_SUMS}
+    accepted = []
+    for i, seed in enumerate(seeds):
+        walker = _walker_record(records, _WALKER, i, seed)
+        counts = {key: int(walker[key]) for key in _WALKER_COUNTS}
+        # Twice the staggered spin is even and bounded by the site count.
+        if (counts["accepted"] > limit or counts["doubles"] > visits * sites
+                or counts["staggered2"] % 4 or counts["staggered2"] > visits * sites * sites):
+            raise ValueError("Invalid walker sums")
+        accepted.append(counts["accepted"])
+        for key in WALKER_SUMS:
+            sums[key].append(counts[key] if key in counts else _trace_values(walker[key], 1)[0])
+    return sums, accepted
 
 
 def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
@@ -438,7 +468,8 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
         raise ValueError("Invalid mixed proposal count")
     per_interval = interval * sites if attempts is None else attempts
     # Always recognize controls so unexpected diagnostics invalidate a timing.
-    prefixes = ("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR", "MVMC_CHAIN_MIX", "MVMC_CONTROL")
+    prefixes = ("MVMC_CHAINS", "MVMC_SERIES", "MVMC_CHAIN_SR", "MVMC_CHAIN_MIX", "MVMC_CONTROL",
+                "MVMC_WALKER")
     if type(control) is not bool or (control and square is None):
         raise ValueError("Control variates require a square lattice")
     if square is not None:
@@ -481,12 +512,20 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                         int(mix["attempts"]) != per_interval):
                     raise ValueError("Mismatched mixed proposal schedule")
                 row.update(local_parts=local_parts, attempts=per_interval)
+            proposals = (samples + count * warmup) * per_interval
             if control:
+                row["walkers"], row["accepted_by_chain"] = _walker_sums(
+                    records, seeds, samples // count, sites, proposals // count)
                 means = _CONTROL_MEAN.fullmatch(next(records, ""))
                 if not means or int(means["samples"]) != samples or row["sr_rows"]:
                     raise ValueError("Missing or inconsistent control means")
                 row["control_means"] = {key: _trace_values(means[key], 1)[0] for key in CONTROLS}
-            proposals = (samples + count * warmup) * per_interval
+                # The solver forms each mean from the walker sums in this order.
+                for name in CONTROLS:
+                    if _ordered_sum(row["walkers"][name]) / samples != row["control_means"][name]:
+                        raise ValueError(f"Inconsistent {name} control mean")
+                if sum(row["accepted_by_chain"]) != row["accepted"]:
+                    raise ValueError("Inconsistent chain acceptance total")
             resident = (reports and reports[-1]["backend"] == "cuda" and
                         int(fields["NVMCCalMode"]) == 1 and row["sr_rows"] == 0)
             if (row["chains"] != count or row["samples"] != samples or
@@ -502,8 +541,6 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                 warmup = 1
                 continue
             accepted = []
-            if control:
-                totals = dict.fromkeys(CONTROLS, 0.0)
             for i, expected in enumerate(seeds):
                 series = _walker_record(records, _SERIES, i, expected)
                 values = _trace_values(series[4], samples // count)
@@ -511,6 +548,8 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                 if accepted[-1] > proposals // count:
                     raise ValueError("Invalid chain acceptance history")
                 energy[i].extend(values)
+                # With controls the solver also reports each sum over these visits.
+                checks = dict(energy=_ordered_sum(values)) if control else {}
                 if square is not None:
                     visit = _walker_record(records, _SQUARE, i, expected)
                     if int(visit["side"]) != square or row["sr_rows"]:
@@ -524,6 +563,7 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                     spins = visit["staggered"].split(",")
                     if len(doubles) != len(values) or len(spins) != len(values):
                         raise ValueError("Incomplete square trace")
+                    counts = dict(doubles=0, staggered2=0)
                     for d, m in zip(map(int, doubles), map(int, spins)):
                         # Only singly occupied sites contribute to twice the
                         # staggered spin. Square before averaging over visits.
@@ -531,21 +571,22 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
                             raise ValueError("Inconsistent double occupancy or staggered spin")
                         occupancy[i].append(d / sites)
                         staggered_z2[i].append(m*m / (4*sites*sites))
+                        counts["doubles"] += d
+                        counts["staggered2"] += m*m
+                    if control:
+                        checks.update(counts)
                 if control:
                     record = _walker_record(records, _CONTROL, i, expected)
                     for name in CONTROLS:
                         samples_i = _trace_values(record[name], len(values))
                         controls[name][i].extend(samples_i)
-                        # Match the solver's binary64 walker-major sum within
-                        # each bin. Both records use 17 significant digits.
-                        total = totals[name]
-                        for value in samples_i:
-                            total += value
-                        totals[name] = total
-            if control:
-                for name, total in totals.items():
-                    if total / samples != row["control_means"][name]:
-                        raise ValueError(f"Inconsistent {name} control mean")
+                        checks[name] = _ordered_sum(samples_i)
+                    # Both records use 17 significant digits, so every sum
+                    # must match the trace exactly.
+                    if any(row["walkers"][key][i] != value for key, value in checks.items()):
+                        raise ValueError("Walker sums disagree with the trace")
+            if control and accepted != row["accepted_by_chain"]:
+                raise ValueError("Walker acceptance disagrees with the trace")
             if sum(accepted) != row["accepted"]:
                 raise ValueError("Inconsistent chain acceptance total")
             reports.append(dict(row, backend=match[1], accepted_by_chain=accepted))
@@ -553,6 +594,12 @@ def chain_reports(work, count, *, series_tool=None, trace=True, square=None,
     if len(reports) != steps or any(s.get("deferred") and "resident" not in s for s in reports):
         raise ValueError("Incomplete chain history")
     result = dict(seeds=seeds, steps=reports)
+    if control:
+        # Add the bins in order. A single bin keeps the solver's own digits.
+        result["walkers"] = dict(visits=steps * (samples // count), **{
+            key: [(sum if key in _WALKER_COUNTS else _ordered_sum)(
+                      report["walkers"][key][i] for report in reports) for i in range(count)]
+            for key in WALKER_SUMS})
     if trace:
         result["energy"] = energy
     if square is not None and trace:

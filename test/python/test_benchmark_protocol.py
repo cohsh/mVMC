@@ -193,9 +193,12 @@ class Protocol(BenchmarkCase):
         settings = dict(square=2, control=True, local_parts=9, attempts=3)
         timed, traced = "", ""
         for k in (1, -1):
+            # Each walker line holds the sums over the two visits traced below.
+            sums = "".join(f"MVMC_WALKER chain={i} seed={31+i} accepted={2+i} doubles=1 staggered2=20 "
+                           f"energy=-7 kinetic={2*k} charge=1 spin=-2\n" for i in range(2))
             means = f"MVMC_CONTROL_MEAN samples=4 kinetic={k} charge=5e-1 spin=-1\n"
-            timed += header + means
-            traced += header + means
+            timed += header + sums + means
+            traced += header + sums + means
             for i in range(2):
                 label = f"chain={i} seed={31+i}"
                 traced += (f"MVMC_SERIES {label} accepted={2+i} energy=-4,-3\n"
@@ -208,10 +211,16 @@ class Protocol(BenchmarkCase):
         log.write_text(timed)
         counters = dict(settings, trace=False, counters_only=True)
         recorded = chain_reports(work, 2, **counters)
-        self.assertEqual(set(recorded), {"seeds", "steps"})
+        self.assertEqual(set(recorded), {"seeds", "steps", "walkers"})
         for result in (replay, recorded):
             self.assertEqual([s["control_means"] for s in result["steps"]],
                              [dict(kinetic=k, charge=.5, spin=-1) for k in (1, -1)])
+            self.assertEqual([s["accepted_by_chain"] for s in result["steps"]], [[2, 3]]*2)
+            self.assertEqual([s["walkers"]["kinetic"] for s in result["steps"]], [[2, 2], [-2, -2]])
+            # Both bins add up for each walker.
+            self.assertEqual(result["walkers"], dict(
+                visits=4, doubles=[2, 2], staggered2=[40, 40], energy=[-14, -14],
+                kinetic=[0, 0], charge=[2, 2], spin=[-4, -4]))
         # An original-stream control has no mixed-proposal record.
         plain = header.splitlines(True)[0].replace("proposals=18", "proposals=24")
         log.write_text(traced.replace(header, plain))
@@ -221,7 +230,13 @@ class Protocol(BenchmarkCase):
             with self.assertRaises(ValueError):
                 chain_reports(work, 2, **dict(counters, **change))
         for old, new in (("samples=4 kinetic", "samples=3 kinetic"), ("spin=-1", "spin=1e999"),
-                         ("sr_rows=0", "sr_rows=2"), (means, ""), (means, means * 2)):
+                         ("sr_rows=0", "sr_rows=2"), (means, ""), (means, means * 2),
+                         # A timed run can still check every sum that enters a mean or a total.
+                         ("charge=1 spin=-2", "charge=2 spin=-2"), ("accepted=3 doubles", "accepted=4 doubles"),
+                         ("accepted=3 doubles", "accepted=10 doubles"), ("staggered2=20", "staggered2=21"),
+                         ("staggered2=20", "staggered2=36"), ("doubles=1", "doubles=9"),
+                         ("WALKER chain=1", "WALKER chain=0"), ("energy=-7", "energy=nan"),
+                         (sums.splitlines(True)[1], "")):
             log.write_text(timed.replace(old, new, 1))
             with self.assertRaises(ValueError):
                 chain_reports(work, 2, **counters)
@@ -237,7 +252,11 @@ class Protocol(BenchmarkCase):
                          ("charge=0,1", "charge=1"), ("spin=-2,0", "spin=nan,0"),
                          ("charge=0,1", "charge=0,1e999"), ("kinetic=-2,0", "kinetic=-2,1"),
                          ("charge=5e-1", "charge=0.5000000000000001"),
-                         ("MVMC_CONTROL chain=1", "unused"), (means, "")):
+                         ("MVMC_CONTROL chain=1", "unused"), (means, ""),
+                         # Every walker sum must reproduce its trace exactly.
+                         ("doubles=1 staggered2", "doubles=2 staggered2"), ("staggered2=20", "staggered2=24"),
+                         ("energy=-7", "energy=-7.000000000000001"), ("energy=-4,-3", "energy=-4,-2"),
+                         ("accepted=2 doubles=1", "accepted=3 doubles=1"), ("doubles=0,1", "doubles=1,1")):
             log.write_text(traced.replace(old, new, 1))
             with self.assertRaises(ValueError):
                 chain_reports(work, 2, **settings)

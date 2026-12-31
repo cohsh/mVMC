@@ -291,16 +291,21 @@ def check_control_identities(solver, directory, no_device):
         np.testing.assert_allclose(lookup.setdefault(key, diff), diff, atol=1e-14, rtol=0)
     np.testing.assert_allclose(total, 0.0, atol=1e-14, rtol=0)
     edges = [f"{i} {s} {i ^ d} {s} -1 0" for i, s in np.ndindex(4, 2) for d in (1, 2)]
-    for backend in ("cpu", "cuda"):
-        work = directory / f"control-{backend}"
+
+    def sample(work, backend, trace):
         prepare_case(work, complex_type=0, gutz_count=1, mode=1)
         dimer.update_modpara(work / "modpara.def", dict(Ncond=2, NVMCSample=128), require_existing=True)
         write_initial(work, [0, *pair.ravel()])
         dimer.write_def(work, "trans.def", "NTransfer", len(edges), edges)
         with patch.dict(os.environ, OMP_NUM_THREADS="1", MVMC_CHAINS="4",
                         MVMC_CHAIN_BACKEND=backend, MVMC_CHAIN_CONTROL="1",
-                        MVMC_CHAIN_SQUARE="2", MVMC_CHAIN_TRACE="1"):
+                        MVMC_CHAIN_SQUARE="2", MVMC_CHAIN_TRACE=trace):
             dimer.run(solver, work)
+
+    for backend in ("cpu", "cuda"):
+        work = directory / f"control-{backend}"
+        sample(work, backend, "1")
+        # Reading the traces also checks each walker sum and mean in every digit.
         r = chain_reports(work, 4, square=2, control=True)
         expected = "fallback" if no_device and backend == "cuda" else backend
         assert all(t["backend"] == expected for t in r["steps"])
@@ -309,6 +314,13 @@ def check_control_identities(solver, directory, no_device):
         assert set(states) == set(lookup)
         actual = np.column_stack([np.asarray(r["controls"][k]).ravel() for k in CONTROLS])
         np.testing.assert_allclose(actual, [lookup[k] for k in states], atol=1e-14, rtol=0)
+        # The same streams report the same sums when no trace is requested.
+        plain = directory / f"control-{backend}-sums"
+        sample(plain, backend, "0")
+        sums = chain_reports(plain, 4, square=2, control=True, trace=False, counters_only=True)
+        assert sums["walkers"] == r["walkers"] and len(r["walkers"]["energy"]) == 4
+        keys = ("walkers", "accepted_by_chain", "control_means", "accepted", "backend")
+        assert [[t[k] for k in keys] for t in sums["steps"]] == [[t[k] for k in keys] for t in r["steps"]]
 
     # Matching the sum of transfer amplitudes alone does not suffice.
     # Two extra forward terms cancel but have no matching signed multiset.

@@ -268,10 +268,30 @@ static void commitChains(const ChainModel *m, const char *backend) {
     fprintf(stderr, "MVMC_CHAIN_MIX local_parts=%d attempts=%d\n", m->localParts, m->interval);
   static const char *const names[ChainControlCount] = {"kinetic", "charge", "spin"};
   if (m->useControls) {
+    /* One line of sums per walker lets an estimator fit its coefficients
+     * on the measured walkers without a trace. Add the visits in order
+     * and form each mean from the walker sums, so that a reader of the
+     * log can reproduce every digit. */
     double means[ChainControlCount] = {0};
-    for (int i = 0; i < m->samples; ++i)
-      for (int k = 0; k < ChainControlCount; ++k)
-        means[k] += m->controls[i].values[k];
+    for (int c = 0; c < m->count; ++c) {
+      const size_t first = (size_t)c*series;
+      double energy = 0, sums[ChainControlCount] = {0};
+      long long doubles = 0, moment = 0;
+      for (int i = 0; i < series; ++i) {
+        const long long staggered = m->squareTrace[first+i].staggered;
+        energy += m->energy[first+i];
+        doubles += m->squareTrace[first+i].doubles;
+        moment += staggered*staggered;
+        for (int k = 0; k < ChainControlCount; ++k) sums[k] += m->controls[first+i].values[k];
+      }
+      fprintf(stderr, "MVMC_WALKER chain=%d seed=%d accepted=%d doubles=%lld staggered2=%lld energy=%.17g",
+              c, RndSeed+c, m->result[c].accepted, doubles, moment, energy);
+      for (int k = 0; k < ChainControlCount; ++k) {
+        fprintf(stderr, " %s=%.17g", names[k], sums[k]);
+        means[k] += sums[k];
+      }
+      fputc('\n', stderr);
+    }
     fprintf(stderr, "MVMC_CONTROL_MEAN samples=%d", m->samples);
     for (int k = 0; k < ChainControlCount; ++k) {
       if (!isfinite(means[k])) chainError("nonfinite control variate");
