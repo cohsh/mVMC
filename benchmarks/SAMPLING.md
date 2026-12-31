@@ -96,9 +96,42 @@ distribution under independent reversals of whole walkers. Up to 16
 walkers the code enumerates every orientation modulo a common reversal.
 Otherwise it uses 65,535 random orientations with a fixed seed and
 includes the observed statistic in the tail count. The paired driver
-uses a two-arm Bonferroni check at 0.0027 and retains the separate
-three-SE and split R-hat checks. A large reversal p-value cannot
-exclude trapping, a single outlier or shifts of opposite signs.
+and the audit count this p-value among their
+[calibrated tests](#decide-a-report-with-many-tests) and retain the
+split R-hat check. A large reversal p-value cannot exclude trapping,
+a single outlier or shifts of opposite signs.
+
+## Decide a report with many tests
+
+Each diagnostic report separates two kinds of evidence.
+
+- Reasons that hold without a significance test. These are a split
+  R-hat above 1.01, unresolved autocorrelation in a walker, scatter
+  between walkers above three times the within-walker prediction,
+  identical nonzero shifts, a missed SE target and missing data. Any
+  of them leaves the report inconclusive.
+- Calibrated tests with a p-value for independent stationary walkers.
+  These are the two [replica screens](../skills/mvmc-sampling/references/cli.md#interpret-the-screening-diagnostics)
+  and the mean half shift of each observable, the joint reversal test
+  of each arm and the paired mean shifts between two estimates.
+
+A report on one ensemble warns when any of its tests passes the
+two-sided three-sigma level of 0.0027. A timed comparison with controls
+contains 38 tests and a 32-block audit 1,856. At 0.0027 each, chance
+alone would hold about one sound comparison in ten and nearly every
+sound audit. `chain-precision` and `chain-audit` therefore multiply
+the smallest available p-value by the number of available tests and
+compare the product with 0.0027. This Bonferroni bound holds for any
+dependence between the tests. Both commands use the same function.
+`significance` records the count, the smallest p-value and its label.
+`local_warnings` in the comparison lists each test beyond three sigma
+on its own. Those tests stay visible and decide only together.
+
+The bound costs power. A single test must reach about 0.00007 in a
+comparison and 0.0000015 in a 32-block audit. The reversal test
+resolves p-values down to 1/65,536. It can decide a comparison and
+cannot decide an audit alone. The four-SE bands of the validation
+panel are separate requirements and stay unchanged.
 
 ## Independent precision and warmup validation
 
@@ -138,7 +171,7 @@ plus four SE across blocks. Check candidate versus control, corrected
 versus raw, and each arm after the warmup extension. The four-SE
 bands are descriptive approximations. Short panels, unresolved
 scatter, failed bounds or unresolved split R-hat produce an inconclusive
-panel. Individual trace warnings remain in force. The panel provides
+panel. The audit below judges the individual traces. The panel provides
 additional evidence about repeatability and does not override a
 single-run decision.
 
@@ -153,6 +186,11 @@ python3 benchmarks/bench.py chain-audit validation \
 This checks the original journal and artifact digests, verifies walker
 means and recomputes autocorrelation, effective sample counts and split
 warnings in both windows. Each block retains its individual records.
+The audit is inconclusive when the panel is, when an ensemble has a
+reason beyond the calibrated tests or when the smallest p-value over
+all blocks [stays significant](#decide-a-report-with-many-tests).
+`unresolved_ensembles` counts the ensembles that warn on their own
+and `structural_ensembles` those with a reason beyond the tests.
 The batched C estimator reads native binary64 rows with
 `mvmc_series --rows ROWS COUNT` from a local pipe and emits one JSON
 object per row. The scalar text interface remains available for older

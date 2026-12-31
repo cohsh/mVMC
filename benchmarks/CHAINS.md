@@ -144,8 +144,9 @@ independent statistical evidence. Compare the elapsed medians and host
 peak RSS separately. The raw time ratio remains diagnostic whenever
 a target or mixing check fails. The larger of the between-walker SE
 and the autocorrelation-based SE must meet each target. Projected
-times assume independent repetition. A three-SE shift in paired means
-vetoes the comparison. The absence of a detected shift does not prove
+times assume independent repetition. The comparison counts the shift
+in paired means among its [calibrated tests](SAMPLING.md#decide-a-report-with-many-tests).
+The absence of a detected shift does not prove
 physical equivalence. These checks concern one frozen wave function
 and cannot estimate its variational bias or establish SR convergence.
 
