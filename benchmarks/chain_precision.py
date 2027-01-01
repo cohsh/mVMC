@@ -7,17 +7,17 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from campaign import (engine_files, environment, finish, match_conditions, require_solver_unset,
-                      solver_command, timed)
+                      solver_command, timed, verified_walkers)
 import numpy as np
 
 from control_variates import QUANTITIES, adjust_means, adjust_observables, cross_fit, fit_dof
 from diagnose import (SIGNIFICANCE, chain_ensemble, combined, replica_statistics, walker_means,
                       walker_quantities, walker_shift_check)
 from ensemble import RHAT_LIMIT, calibrated_tests, reversal_test, split_rhat, structural_reasons
-from environment import hardware, placement
+from environment import hardware
 from metadata_schema import load_unique
 from provenance import describe_build, digest, encoded, protocol, require
-from regression import chain_reports, read_timers, update_modpara
+from regression import read_timers, update_modpara
 from report import positive, precision_cost
 from results import ARMS, budget, dispersion, recorded_pairs, recorded_plan
 from run_checkpoint import (Journal, analysis_tools, checked_cost, checkpoint, exclusive,
@@ -109,16 +109,11 @@ def _trial(args, template, build, arm, work, policy, replay, traced, *, traces=N
         copy_input(template, work)
     require(input_files(work) == input_files(template), "Different fixed-state inputs")
     cost = checked_cost(load_unique(work / "cost.json")) if replay else timed(work, solver_command(build), env)
-    layout = placement(dict(ranks=1, threads=args.threads), [(work / "run.log").read_text()],
-                       policy, dict(complex_arithmetic=False), [])
-    require(layout["threads_observed"] == layout["cores_used"] == args.threads,
-            "Could not verify OpenMP placement")
-    history = chain_reports(work, count, trace=traced, counters_only=not traced,
-                            local_parts=local, square=args.size if traced or controls else None,
-                            control=controls)
+    layout, history = verified_walkers(work, count, args.threads, policy, "cuda", trace=traced,
+                                       counters_only=not traced, local_parts=local,
+                                       square=args.size if traced or controls else None, control=controls)
     step, = history["steps"]
-    require(step["backend"] == "cuda", "GPU batch did not complete")
-    result = dict(cost=cost, placement=dict(layout, gpu_assignment=[0], gpu_count=1), counters=step)
+    result = dict(cost=cost, placement=layout, counters=step)
     if controls and not traced:
         # A timed run yields its own estimate from the walker sums alone.
         result.update(_control_record(work / "fit.json", history, args.size**2, replay))

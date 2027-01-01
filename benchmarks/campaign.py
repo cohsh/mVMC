@@ -21,7 +21,8 @@ from workloads import (copy_input, generator_id, input_files, opportunities,
                        prepare, recipe, standard_input)
 from check_input import check
 from observables import agree, observe, trajectory
-from regression import charge_inversions, cuda_hops, cuda_sr, mpi_command, require_cuda_unset, sha256_file, sr_solvers, sr_visits
+from regression import (chain_reports, charge_inversions, cuda_hops, cuda_sr, mpi_command,
+                        require_cuda_unset, sha256_file, sr_solvers, sr_visits)
 
 MEASURE = ROOT / "skills/mvmc-performance/scripts/measure.py"
 
@@ -63,6 +64,22 @@ def timed(work, command, env, *, cpu=None):
     require(proc.returncode == 0 and cost.get("exit_code") == 0,
             f"Command failed in {work.name} (exit {cost.get('exit_code')})")
     return checked_cost(cost)
+
+
+def verified_walkers(work, count, threads, policy, backend, *, settings=None, **options):
+    """Bind one direct solver's observed team to its complete walker history."""
+    require(backend in ("cpu", "cuda"), "Expected a CPU or CUDA walker run")
+    layout = placement(dict(ranks=1, threads=threads), [(work / "run.log").read_text()],
+                       policy, settings if settings is not None else dict(complex_arithmetic=False), [])
+    require(layout["ranks_observed"] == 1 and layout["threads_observed"] == layout["cores_used"] == threads,
+            "Could not verify walker placement")
+    history = chain_reports(work, count, **options)
+    require(history["steps"] and all(step["backend"] == backend for step in history["steps"]),
+            "Unexpected walker backend or incomplete offload")
+    if backend == "cuda":
+        require(os.environ.get("CUDA_VISIBLE_DEVICES") == "0", "Expected one visible device at index zero")
+        layout.update(gpu_assignment=[0], gpu_count=1)
+    return layout, history
 
 
 def prepare_template(build, template, case, policy):

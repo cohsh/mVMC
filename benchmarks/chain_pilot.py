@@ -8,13 +8,12 @@ import numpy as np
 
 from campaign import (configured, engine_files, environment, finish, host_chain_settings,
                       prepare_template, prepared_inputs, require_solver_unset, solver_command,
-                      stage_solver_input, timed)
+                      stage_solver_input, timed, verified_walkers)
 from device_cg import hop_build, selection
-from environment import hardware, placement
+from environment import hardware
 from metadata_schema import load_unique
 from observables import agree, observe
 from provenance import check_toolkit, describe_build, digest, require
-from regression import chain_reports
 from results import dispersion, recorded_pairs, recorded_plan
 from run_checkpoint import Journal, checked_cost, checkpoint, exclusive
 from workloads import opportunities
@@ -104,17 +103,13 @@ def run(args):
                 env = dict(environment(policy, threads), **host_chain_settings(args.chains, case, turn))
                 cost = (checked_cost(load_unique(work / "cost.json")) if replay else
                         timed(work, solver_command(build), env))
-                actual = placement(current, [(work / "run.log").read_text()], policy,
-                                   jobs[seed]["settings"], [])
-                require(actual["threads_observed"] == actual["cores_used"] == threads and
-                        layouts.setdefault(threads, actual) == actual,
+                actual, chains = verified_walkers(work, args.chains, threads, policy, "cpu",
+                                                  settings=jobs[seed]["settings"], trace="MVMC_CHAIN_TRACE" in env)
+                require(layouts.setdefault(threads, actual) == actual,
                         f"Could not verify placement for {threads} host threads")
                 with configured(env):
                     data, values = observe(current, work, build / "tool", None, False, seed,
                                            stored=replay)
-                chains = chain_reports(work, args.chains, trace="MVMC_CHAIN_TRACE" in env)
-                require(all(step["backend"] == "cpu" for step in chains["steps"]),
-                        "Expected host-only chain execution")
                 if not case.get("training"):
                     values["chain_energy"] = np.asarray(chains["energy"])
                 history = digest([[(s["accepted"], s["refreshes"]) for s in chains["steps"]],

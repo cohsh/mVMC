@@ -49,6 +49,32 @@ class Protocol(BenchmarkCase):
     def evaluate(self):
         return evaluate(self.plan, self.block, self.pairs)
 
+    def test_observed_walker_layout(self):
+        from campaign import verified_walkers
+        work = self.workspace()
+        log = work / "run.log"
+        team = "MVMC_TEAM 0 2 3\nMVMC_TEAM 1 2 5\n"
+        log.write_text(team)
+        args = (work, 4, 2, dict(blas_threads=1))
+        steps = [dict(backend="cuda"), dict(backend="cuda")]
+        with patch("environment.topology", return_value=[(3, 0, 0, 0), (5, 1, 0, 0)]), \
+             patch("campaign.chain_reports", return_value=dict(steps=steps)), \
+             patch.dict("os.environ", CUDA_VISIBLE_DEVICES="0"):
+            layout, _ = verified_walkers(*args, "cuda")
+            self.assertEqual((layout["gpu_count"], layout["thread_masks"]), (1, [[3], [5]]))
+            with patch.dict("os.environ", CUDA_VISIBLE_DEVICES="0,1"), self.assertRaises(ValueError):
+                verified_walkers(*args, "cuda")
+            steps[1]["backend"] = "fallback"
+            with self.assertRaises(ValueError):
+                verified_walkers(*args, "cuda")
+            for step in steps:
+                step["backend"] = "cpu"
+            layout, _ = verified_walkers(*args, "cpu")
+            self.assertEqual(layout["gpu_count"], 0)
+            log.write_text("")
+            with self.assertRaises(ValueError):
+                verified_walkers(*args, "cpu")
+
     def test_profile_excludes_warmup_and_concurrent_work(self):
         from profiling import campaign_samples
         from results import scored_groups, timer_samples
