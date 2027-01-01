@@ -71,6 +71,11 @@ def main():
     run.add_argument("--candidate", type=Path, required=True, help="Candidate CMake build")
     import chain_pilot
     import chain_precision
+    profile = actions.add_parser("profile", help="Rank experiments for a single recorded workload")
+    profile.add_argument("source", type=Path, help="Completed campaign directory or chain precision JSON")
+    profile.add_argument("--case", help="One case in a completed campaign")
+    profile.add_argument("--proposals", type=Path, help="JSON array of speedup-toolkit proposals")
+    profile.add_argument("--ledger", type=Path, help="JSON array of attempted experiments with unique IDs")
     device_build(chain_precision.add_parser(actions))
     audit = actions.add_parser("chain-audit", help="Audit all ordered traces in a completed validation panel")
     audit.add_argument("directory", type=Path)
@@ -172,6 +177,10 @@ def main():
     pages.add_argument("--repo", type=Path, default=ROOT, help="Checkout with the current develop branch")
     pages.add_argument("--public-revision", action="append", default=[])
     args = parser.parse_args()
+    if args.action == "profile":
+        from profiling import review
+        print(encoded(review(args.source, args.case, args.proposals, args.ledger)))
+        return 0
     if args.action in ("run", "auto", "chain-pilot") or getattr(args, "device_trial", False):
         toolkit()
     if args.action == "chain-audit":

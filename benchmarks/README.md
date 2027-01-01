@@ -149,6 +149,41 @@ available strict subsets on the same build. Check the following fields.
 These files are private working reports. Only the
 [archive procedure](#maintain-the-public-record) creates public records.
 
+## Rank the next experiment
+
+Run `profile` after a measurement and again after accepting a change.
+Choose a single case from a completed campaign, or supply the
+`precision.json` from one chain comparison.
+
+~~~sh
+python3 benchmarks/bench.py profile paired-standard --case hubbard-6x6-direct
+python3 benchmarks/bench.py profile paired/precision.json \
+  --proposals proposals.json --ledger attempts.json
+~~~
+
+Both optional inputs are JSON arrays. An example proposal is
+`{"id":"reuse","stage":"sampling","method":"reuse a table","stage_speedup":1.2}`.
+Use a measured stage name from the first invocation. The factor is a
+hypothesis. Keep each attempted ID in the ledger once, including rejected
+changes and trials awaiting results. The toolkit ranks remaining proposals
+by their estimated effect on elapsed time and returns `next_candidate`.
+A null choice means there are no remaining proposals in this list.
+
+The report uses aligned candidate times from scored rounds. Timers
+overlap and are never added across stages. Timer 3 for batched walkers
+includes observation kernels. The report lists zero and missing samples
+under `excluded`. Concurrent replica timers represent work across processes
+and cannot supply an elapsed fraction. A campaign profile checks the trial
+journal through replay. A standalone precision summary is descriptive
+and cannot certify the original artifacts. The source digest identifies
+the evidence, and the original status and reasons stay visible.
+
+Use the ranking to select one experiment. Keep the incumbent fixed
+until the planned paired checks, memory limits and scientific criteria
+pass. A timing estimate cannot resolve a precision warning or an
+incomplete panel. Obtain a new profile from the accepted revision
+before selecting another change.
+
 ## Use prepared builds
 
 Use separate, clean CMake Release builds with the same toolchain and

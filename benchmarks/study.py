@@ -93,9 +93,9 @@ def mismatch(left, right, name):
     return None
 
 
-def phases(row):
-    """Use distinct top-level rank-zero timers and report nested costs separately."""
-    optimize = row["stage"] == "optimization"
+def phase_labels(stage):
+    """Keep top-level rank-zero timers distinct from nested costs."""
+    optimize = stage == "optimization"
     main = {3: "sampling", 4: "measurement", 5: "SR solve", 20: "trial state", 21: "averaging"}
     detail = {34: "sampling rebuild", 40: "measurement rebuild", 41: "local energy",
               42: "derivatives" if optimize else "Green functions",
@@ -103,6 +103,11 @@ def phases(row):
               66: "exchange Pfaffian", 68: "exchange inverse"}
     if optimize:
         detail.update({45: "stored SR product", 51: "SR kernel"})
+    return main, detail
+
+
+def phases(row):
+    main, detail = phase_labels(row["stage"])
     times = [{t["number"]: t["seconds"] for t in row[k]["timers"]} for k in ARMS]
 
     def largest(labels):

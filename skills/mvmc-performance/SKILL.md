@@ -11,6 +11,12 @@ at startup and between studies. Use the shared schedule, cost policy and
 descriptive statistics via the driver. Keep the original harness for
 resumed work. Send reusable changes to the toolkit with a synthetic test.
 
+Use [the experiment ranking](../../benchmarks/README.md#rank-the-next-experiment)
+for a measured case. Keep the proposal and attempt IDs stable. Record
+the original revision, measured work, new and replayed pairs and any
+failures before choosing the next experiment. Reprofile an accepted
+revision and confirm the selection directly against the original.
+
 Record the solver and submodule revisions, compiler flags, libraries, node type,
 affinity, MPI ranks, OpenMP team size and BLAS threads. Freeze the Hamiltonian,
 trial parameters, output list and projection grid. Keep input generation, SR

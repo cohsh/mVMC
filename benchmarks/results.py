@@ -86,6 +86,17 @@ def check_pairs(plan, block, trials):
     return maxima
 
 
+def scored_groups(policy, trials):
+    """Keep the replicas of each scored round together, excluding warmups."""
+    return [[pair for pair in trials if pair["round"] == r] for r in range(policy["repeats"])]
+
+
+def timer_samples(rounds):
+    """Sum rank-zero work over replicas, retaining every repetition."""
+    return {k: [math.fsum(t["timers"][k] for t in group) for group in rounds]
+            for k in rounds[0][0]["timers"]}
+
+
 def summarize_arm(block, groups, arm):
     rounds = [[p[arm] for p in group] for group in groups]
     times = []
@@ -105,9 +116,8 @@ def summarize_arm(block, groups, arm):
                   workers=block["ranks"] * block["threads"], rss_scope=rounds[0][0]["cost"]["rss_scope"])
     if block["stage"] == "generation":
         return result
-    timer_ids = rounds[0][0]["timers"]
-    result["timers"] = {k: median(math.fsum(t["timers"][k] for t in group)
-                                  for group in rounds) for k in timer_ids}
+    result["timers"] = {k: dispersion(values, stage=True)["median"]
+                        for k, values in timer_samples(rounds).items()}
     result["proposals"] = [sum(move["trials"] for t in group
                                for move in t["acceptance"]["moves"].values()) for group in rounds]
     result["acceptance"] = [t["acceptance"] for t in rounds[0]]
@@ -153,7 +163,7 @@ def ratios(base, candidate):
 def evaluate(plan, block, trials):
     maxima = check_pairs(plan, block, trials)
     policy = plan["policy"]
-    groups = [[pair for pair in trials if pair["round"] == r] for r in range(policy["repeats"])]
+    groups = scored_groups(policy, trials)
     arms = {key: summarize_arm(block, groups, key) for key in ARMS}
     base, candidate = arms.values()
     precision = {}

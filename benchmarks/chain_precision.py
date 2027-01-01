@@ -17,7 +17,7 @@ from ensemble import RHAT_LIMIT, calibrated_tests, reversal_test, split_rhat, st
 from environment import hardware, placement
 from metadata_schema import load_unique
 from provenance import describe_build, digest, encoded, protocol, require
-from regression import chain_reports, update_modpara
+from regression import chain_reports, read_timers, update_modpara
 from report import positive, precision_cost
 from results import ARMS, budget, dispersion, recorded_pairs, recorded_plan
 from run_checkpoint import (Journal, analysis_tools, checked_cost, checkpoint, exclusive,
@@ -378,6 +378,11 @@ def measure_budgets(args, plan, builds, templates, out, journal):
             pair[k] = v
         journal.commit(pair, paths)
         if not traced and turn >= 0:
+            # Timers are diagnostic. Read them from the checked artifacts
+            # outside the timed interval and keep them out of the journal.
+            for k, path in zip(order, paths):
+                timer = path / "output/zvo_CalcTimer.dat"
+                pair[k]["timers"] = {str(i): t for i, t in read_timers(timer).items()} if timer.exists() else {}
             scored.append(pair)
     return scored
 
@@ -432,6 +437,8 @@ def summarize(args, build, out, targets, pairs):
         assessment = assess(measured, targets, wall["median"])
         summaries[k] = dict(time=wall, rss=memory, means=first["means"],
                             precision=assessment, reversal=reversal)
+        if "timers" in first:
+            summaries[k]["timers"] = [p[k]["timers"] for p in pairs]
         if controls:
             summaries[k].update(fit_seconds=dispersion(fits),
                                 production_time=dispersion([p[k]["cost"]["wall_seconds"] for p in pairs]),

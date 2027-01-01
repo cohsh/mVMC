@@ -49,6 +49,47 @@ class Protocol(BenchmarkCase):
     def evaluate(self):
         return evaluate(self.plan, self.block, self.pairs)
 
+    def test_profile_excludes_warmup_and_concurrent_work(self):
+        from profiling import campaign_samples
+        from results import scored_groups, timer_samples
+        for pair in self.pairs:
+            pair["candidate"]["timers"] = {"3": 20 if pair["round"] < 0 else .5}
+        groups = scored_groups(self.plan["policy"], self.pairs)
+        self.assertEqual(timer_samples([[p["candidate"] for p in g] for g in groups])["3"],
+                         [.5 * len(self.block["seeds"])] * self.plan["policy"]["repeats"])
+        self.block["concurrent_seeds"] = True
+        with patch("profiling.recorded_plan", return_value=self.plan), \
+             patch("profiling.recorded_pairs", return_value=self.pairs), \
+             patch("profiling.replay", return_value=dict(cases=[dict(name=self.block["name"], status="within_budget")])):
+            with self.assertRaisesRegex(ValueError, "Concurrent"):
+                campaign_samples(self.workspace(), self.block["name"])
+
+    def test_profile_reloads_attempts_and_timings(self):
+        from profiling import review
+        from results import dispersion
+        work = self.workspace()
+        source, proposals, ledger = (work / name for name in ("precision.json", "ideas.json", "attempts.json"))
+        candidate = dict(time=dispersion([4., 8.]),
+                         timers=[{"3": 3., "4": 0., "21": 1.}, {"3": 6., "4": 1.}])
+        record = dict(arms=dict(base=dict(time=dispersion([10., 12.])), candidate=candidate),
+                      status="inconclusive", reasons=["mixing"])
+        save(source, record)
+        save(proposals, [dict(id=k, method=k, stage="sampling", stage_speedup=f)
+                         for k, f in (("x", 2), ("y", 3))])
+        save(ledger, [dict(id="y")])
+        result = review(source, proposals=proposals, ledger=ledger)
+        self.assertTrue(result["diagnostic_only"])
+        self.assertEqual(result["evidence"]["reasons"], ["mixing"])
+        self.assertEqual(result["next_candidate"], "x")
+        self.assertEqual(result["excluded"], {"measurement": "zero duration", "averaging": "missing"})
+        self.assertEqual(result["stages"]["sampling"]["wall_fraction"]["median"], .75)
+        ledger.write_text(encoded([dict(id="x"), dict(id="y")]))
+        self.assertIsNone(review(source, proposals=proposals, ledger=ledger)["next_candidate"])
+        candidate["time"]["median"] = 9
+        source.write_text(encoded(record))
+        with self.assertRaisesRegex(ValueError, "timing summary"):
+            review(source)
+
     def device_pairs(self, plan):
         plan["build"] = dict(revision="a"*40)
         case, = plan["cases"]
