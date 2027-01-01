@@ -107,6 +107,8 @@ def build_fields(build, *, cuda=False):
     selected.update("CMAKE_CACHE_" + part + "_VERSION" for part in ("MAJOR", "MINOR", "PATCH"))
     selected.update("CMAKE_" + lang + "_FLAGS" + suffix
                     for lang in ENVIRONMENT["compilers"] for suffix in ("", "_RELEASE"))
+    if cuda:
+        selected.add("CUDA_cublas_LIBRARY")
     cache = cmake_fields(build, selected)
     # Existing suites describe CPU execution only. Keep the same identity
     # for older builds without this option and new builds with it disabled.
@@ -175,8 +177,11 @@ PROVIDERS = {
 
 def libraries(exe, cache):
     records = {k: dict(provider=UNKNOWN, version=UNKNOWN, evidence=UNKNOWN) for k in LIBRARIES}
-    paths = dynamic_paths(exe)
-    require(paths, "Cannot identify dynamic libraries")
+    linked = dynamic_paths(exe)
+    require(linked, "Cannot identify dynamic libraries")
+    loaded = Path(cache.get("CUDA_cublas_LIBRARY", ""))
+    late = loaded.is_file() and loaded.resolve() not in {p.resolve() for p in linked}
+    paths = linked + [loaded] * late
     for path in paths:
         for prefix, (name, provider) in PROVIDERS.items():
             if not path.name.lower().startswith("lib" + prefix):
@@ -188,7 +193,8 @@ def libraries(exe, cache):
                 match = re.search(r"\(Open (?:MPI|OpenRTE)\)\s+(\d+\.\d+\.\d+)", line)
                 if match:
                     provider, release = "Open MPI", version(match[1])
-            records[name] = dict(provider=provider, version=release, evidence="linked")
+            records[name] = dict(provider=provider, version=release,
+                                 evidence="linked" if path in linked else "configured")
             break
     for name in ("blas", "lapack"):
         if records[name]["evidence"] != UNKNOWN:

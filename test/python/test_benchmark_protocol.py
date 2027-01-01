@@ -49,6 +49,28 @@ class Protocol(BenchmarkCase):
     def evaluate(self):
         return evaluate(self.plan, self.block, self.pairs)
 
+    def test_configured_device_library_identity(self):
+        from environment import build_fields, libraries
+        folder = self.workspace()
+        runtime, blas = folder / "libcudart.so", folder / "libcublas.so"
+        runtime.write_bytes(b"runtime")
+        blas.write_bytes(b"first")
+        (folder / "CMakeCache.txt").write_text(
+            f"MVMC_CUDA:BOOL=ON\nCUDA_cublas_LIBRARY:FILEPATH={blas}\n")
+        fields = build_fields(folder, cuda=True)
+        exe = folder / "vmc.out"
+        with patch("environment.query", return_value=""), \
+             patch("environment.dynamic_paths", return_value=[runtime]) as linked:
+            records, before = libraries(exe, fields)
+            self.assertEqual(records["cublas"]["evidence"], "configured")
+            blas.write_bytes(b"second")
+            _, after = libraries(exe, fields)
+            self.assertNotEqual(before, after)
+            linked.return_value = [runtime, blas]
+            records, direct = libraries(exe, fields)
+            self.assertEqual(records["cublas"]["evidence"], "linked")
+            self.assertEqual(direct, after)
+
     def test_observed_walker_layout(self):
         from campaign import verified_walkers
         work = self.workspace()
