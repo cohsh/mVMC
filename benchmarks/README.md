@@ -167,7 +167,11 @@ Use a measured stage name from the first invocation. The factor is a
 hypothesis. Keep each attempted ID in the ledger once, including rejected
 changes and trials awaiting results. The toolkit ranks remaining proposals
 by their estimated effect on elapsed time and returns `next_candidate`.
-A null choice means there are no remaining proposals in this list.
+Proposals without usable stage timings appear under `unmeasured` and
+cannot win. A null choice means no untried proposal has a measured stage.
+Keep the diagnostic JSON to [rank saved profiles](https://github.com/cohsh/speedup-toolkit/blob/main/docs/profiling.md#reuse-saved-profiles)
+again when the proposals change. Combine cases only for the same build
+and environment.
 
 The report uses aligned candidate times from scored rounds. Timers
 overlap and are never added across stages. Timer 3 for batched walkers

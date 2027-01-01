@@ -122,13 +122,15 @@ class Protocol(BenchmarkCase):
         record = dict(arms=dict(base=dict(time=dispersion([10., 12.])), candidate=candidate),
                       status="inconclusive", reasons=["mixing"])
         save(source, record)
-        save(proposals, [dict(id=k, method=k, stage="sampling", stage_speedup=f)
-                         for k, f in (("x", 2), ("y", 3))])
+        save(proposals, [dict(id=k, method=k, stage=stage, stage_speedup=f)
+                         for k, stage, f in (("x", "sampling", 2), ("y", "sampling", 3),
+                                             ("z", "averaging", 10), ("w", "unknown", 20))])
         save(ledger, [dict(id="y")])
         result = review(source, proposals=proposals, ledger=ledger)
         self.assertTrue(result["diagnostic_only"])
         self.assertEqual(result["evidence"]["reasons"], ["mixing"])
         self.assertEqual(result["next_candidate"], "x")
+        self.assertEqual(result["unmeasured"], ["z", "w"])
         self.assertEqual(result["excluded"], {"measurement": "zero duration", "averaging": "missing"})
         self.assertEqual(result["stages"]["sampling"]["wall_fraction"]["median"], .75)
         ledger.write_text(encoded([dict(id="x"), dict(id="y")]))

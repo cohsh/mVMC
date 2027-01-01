@@ -30,8 +30,9 @@ def rank(wall, stages, proposals=(), attempted=()):
         else:
             usable[name] = values
     require(usable, "No complete positive stage timings for this workload")
-    profile = shared.profile(wall_seconds=wall, stages=usable, proposals=proposals, attempted=attempted)
-    return dict(profile, excluded=excluded, toolkit=pin)
+    profile = shared.profile(wall_seconds=wall, stages=usable)
+    plan = shared.rank_profiles(cases={"candidate": profile}, proposals=proposals, attempted=attempted)
+    return dict(plan["cases"]["candidate"], excluded=excluded, toolkit=pin)
 
 
 def campaign_samples(directory, name):
